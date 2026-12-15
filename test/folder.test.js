@@ -533,6 +533,18 @@ test("two files whose ids differ only past 2^53, as NTFS ids do, are two files",
   }
 });
 
+test("a stopped run names its folder and the hidden folder it left from ./ when they are relative, so a folder named like an option, as -x, reads as a path there, and one given from ../ or by its whole path as it was given", () => {
+  const { stoppedText } = require("../skills/reframekit/scripts/reframekit");
+  const base = outDir("stopped-names");
+  const stage = (folder) => path.join(base, folder, ".reframekit-0123abcd");
+  assert.deepEqual(stoppedText("SIGTERM", [{ shown: "-x", stage: stage("-x"), gone: true }, { shown: "--out=y", stage: stage("--out=y"), gone: false }, { shown: path.join("..", "-z"), stage: stage("-z"), gone: true }, { shown: path.join(base, "-w"), stage: stage("-w"), gone: true }]), [
+    `stopped by SIGTERM, so .${path.sep}-x is as it was`,
+    `stopped by SIGTERM, so .${path.sep}--out=y is as it was but for .${path.sep}${path.join("--out=y", ".reframekit-0123abcd")}, which could not be removed and which the next run there removes`,
+    `stopped by SIGTERM, so ${path.join("..", "-z")} is as it was`,
+    `stopped by SIGTERM, so ${path.join(base, "-w")} is as it was`,
+  ]);
+});
+
 test("a run stopped by a signal ends by that signal, and leaves no stack trace, when part of its hidden folder cannot be removed, and the program that runs it is told so", { skip: process.platform === "win32" || (process.getuid && process.getuid() === 0) }, () => {
   const base = outDir("held");
   fs.mkdirSync(base, { recursive: true });
@@ -563,7 +575,7 @@ setTimeout(() => {}, 10000);
     const { stopped } = JSON.parse(told.stderr);
     assert.deepEqual(stopped.map((s) => [s.shown, s.gone]), [["out", false]]);
     const { stoppedText } = require("../skills/reframekit/scripts/reframekit");
-    assert.deepEqual(stoppedText("SIGTERM", stopped), [`stopped by SIGTERM, so out is as it was but for ${path.join("out", path.basename(stopped[0].stage))}, which could not be removed and which the next run there removes`]);
+    assert.deepEqual(stoppedText("SIGTERM", stopped), [`stopped by SIGTERM, so .${path.sep}out is as it was but for .${path.sep}${path.join("out", path.basename(stopped[0].stage))}, which could not be removed and which the next run there removes`]);
     assert.deepEqual(stoppedText("SIGINT", []), ["stopped by SIGINT, so nothing was written"]);
     // What is left keeps its owner file, so the next run there removes it
     // once it can, and a run there meanwhile is not stopped by it.

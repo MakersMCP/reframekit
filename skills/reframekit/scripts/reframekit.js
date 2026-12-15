@@ -562,10 +562,13 @@ function checkSummary(r) {
 
 // What a run or a check stopped by a signal says, a line for each run it
 // stopped (folder.js drop()), or that nothing was written when none had
-// begun writing, as a check, which writes only once it has measured.
+// begun writing, as a check, which writes only once it has measured. The
+// folder and its hidden folder are named from ./ when they are relative,
+// as the summaries name a path, so a folder named like an option, as -x,
+// reads as a path there.
 function stoppedText(signal, stopped) {
   if (!stopped.length) return [`stopped by ${signal}, so nothing was written`];
-  return stopped.map(({ shown, stage, gone }) => (gone ? `stopped by ${signal}, so ${shown} is as it was` : `stopped by ${signal}, so ${shown} is as it was but for ${path.join(shown, path.basename(stage))}, which could not be removed and which the next run there removes`));
+  return stopped.map(({ shown, stage, gone }) => (gone ? `stopped by ${signal}, so ${readable(shown)} is as it was` : `stopped by ${signal}, so ${readable(shown)} is as it was but for ${readable(path.join(shown, path.basename(stage)))}, which could not be removed and which the next run there removes`));
 }
 
 // Written whole at once, as a signal ends the process next: a pipe a
