@@ -208,6 +208,54 @@ test("a run reframekit suggests names each path from the folder it was started i
   assert.equal(fromStart(path.join(process.cwd(), "film.mp4")), "./film.mp4");
 });
 
+// The work a call takes, as the time the thread itself ran for it, which a
+// busy machine does not lengthen (kit lessons 8.17).
+function workOf(call) {
+  const before = process.threadCpuUsage();
+  const value = call();
+  const used = process.threadCpuUsage(before);
+  return { value, ms: (used.user + used.system) / 1000 };
+}
+
+test("a path of thousands of folders outside the start folder is named from it in one walk up its folders, where a walk up from each of them took 20 s for 3.9 KiB, and names it as before", { skip: process.platform === "win32" }, () => {
+  const { fromStart } = require("../skills/reframekit/scripts/lib/folder");
+  const top = outDir("from-start-deep");
+  const start = path.join(top, "start");
+  const outer = path.join(top, "outer");
+  for (const folder of [start, path.join(outer, "in")]) fs.mkdirSync(folder, { recursive: true });
+  // Inside it, a link back to the start folder, whose folders below it are
+  // named from there.
+  fs.symlinkSync(start, path.join(outer, "in", "back"));
+  const levels = "a/".repeat(1950);
+  for (const [file, named] of [
+    [path.join(outer, levels, "film.mp4"), `../outer/${levels}film.mp4`],
+    [path.join(outer, "in", "back", levels, "film.mp4"), `./${levels}film.mp4`],
+  ]) {
+    assert.ok(Buffer.byteLength(file) > 3900, file.length);
+    const { value, ms } = workOf(() => fromStart(file, start));
+    assert.equal(value, named);
+    assert.ok(ms < 2000, `${ms} ms`);
+  }
+});
+
+test("--for is read in one pass: 32,000 sizes take no longer than reading them, where looking each up among those before it took 2.6 s, and are refused in the same words", () => {
+  const { parsePlaces } = require("../skills/reframekit/scripts/lib/places");
+  const sizes = [];
+  for (let w = 64; sizes.length < 32000; w += 2) for (let h = 64; h <= 4 * w && h <= 4096 && sizes.length < 32000; h += 2) if (w <= 4 * h) sizes.push(`${w}x${h}`);
+  const { value, ms } = workOf(() => {
+    try {
+      parsePlaces(sizes.join(","));
+      return null;
+    } catch (err) {
+      return err.message;
+    }
+  });
+  assert.equal(value, "--for takes at most 12 places in one run, not 32000");
+  assert.ok(ms < 1000, `${ms} ms`);
+  // A place named twice is one place, in the order first given.
+  assert.deepEqual(parsePlaces("square,TikTok,all,square, tiktok").map((p) => p.name), ["square", "tiktok", "reels", "shorts", "youtube", "x", "linkedin", "feed"]);
+});
+
 test("the command to render again on Windows reaches Git Bash, as Claude Code runs it there, with every name whole and nothing in a name run", { skip: process.platform === "win32" }, () => {
   const { nextCommand } = require("../skills/reframekit/scripts/lib/report");
   const here = outDir("win-bash");

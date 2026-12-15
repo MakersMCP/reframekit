@@ -185,16 +185,71 @@ function fromStart(file, start = process.cwd()) {
   const shown = (rel) => (!rel ? "." : up(rel) ? rel : `.${path.sep}${rel}`);
   const named = path.relative(path.resolve(start), full);
   if (!up(named)) return shown(named);
-  if (realOf(full) === home) return ".";
-  let under = null;
+  const reals = realsOf(full);
+  if (reals.get(full) === home) return ".";
+  // Whether a real place is the start folder or lies under it, as
+  // path.relative() from that folder tells it, which on Windows compares
+  // the names in any letters: told by its start, so each folder on the way
+  // costs no more than its name, and only the highest is given a route.
+  const fold = path.sep === "\\" ? (p) => p.toLowerCase() : (p) => p;
+  const inHome = fold(home);
+  const inside = (real) => {
+    const p = fold(real);
+    return p === inHome || p.startsWith(inHome.endsWith(path.sep) ? inHome : `${inHome}${path.sep}`);
+  };
+  const folders = [];
   for (let at = path.dirname(full); ; at = path.dirname(at)) {
-    const rel = path.relative(home, realOf(at));
-    if (!up(rel)) under = path.join(rel, path.relative(at, full));
+    folders.push(at);
     if (path.dirname(at) === at) break;
   }
-  if (under !== null) return shown(under);
-  const rel = path.relative(home, path.join(realOf(path.dirname(full)), path.basename(full)));
+  const highest = folders.reverse().find((at) => inside(reals.get(at)));
+  if (highest !== undefined) return shown(path.join(path.relative(home, reals.get(highest)), path.relative(highest, full)));
+  const rel = path.relative(home, path.join(reals.get(path.dirname(full)), path.basename(full)));
   return path.isAbsolute(rel) ? full : shown(rel);
+}
+
+// realOf() of `full` and of every folder on its way to the root, by path,
+// found in one walk up: the nearest of them the system resolves gives its
+// real path, each below it that path and the names below, and each above
+// it its own, as realOf() gives them. A path outside the start folder made
+// fromStart() call realOf() for each folder on its way, and realOf() walk
+// up again from there, so a path of 2,000 folders that are not there took
+// 20 s, and one of the 128 KiB a command line's word may hold, hours.
+function realsOf(full) {
+  const chain = [];
+  for (let at = full; ; at = path.dirname(at)) {
+    chain.push(at);
+    if (path.dirname(at) === at) break;
+  }
+  const reals = new Map();
+  let found = chain.length;
+  for (let i = 0; i < chain.length; i++) {
+    try {
+      reals.set(chain[i], fs.realpathSync.native(chain[i]));
+      found = i;
+      break;
+    } catch {
+      // Not there: the nearest folder above it that is says.
+    }
+  }
+  if (found === chain.length) {
+    for (const at of chain) reals.set(at, at);
+    return reals;
+  }
+  // Below it, its real path and the rest of the path's own names, which
+  // path.join() would join to the same text: they are the names of a path
+  // made whole, with no . or .. among them and one separator between each
+  // two. Joined so, rather than by path.join() for each folder, which built
+  // a text of thousands of pieces for each.
+  const base = chain[found];
+  const real = reals.get(base);
+  const from = base.endsWith(path.sep) ? base.length : base.length + 1;
+  for (let i = found - 1; i >= 0; i--) {
+    const rest = chain[i].slice(from);
+    reals.set(chain[i], real.endsWith(path.sep) ? `${real}${rest}` : `${real}${path.sep}${rest}`);
+  }
+  for (let i = found + 1; i < chain.length; i++) reals.set(chain[i], realOf(chain[i]));
+  return reals;
 }
 
 // What a file holds, to tell later whether it changed: { bytes, hash },
