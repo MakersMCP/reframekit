@@ -75,17 +75,17 @@ Check options:
 
 The options can come as one JSON object instead, alone on the command
 line: --params - reads it from stdin, --params-once <file> reads it from
-a file and removes the file before any other work, and --params <file>
-reads it and keeps the file. Such a file is read only as a regular file,
-not a link, owned by the user who runs reframekit, which is not checked
-on Windows. Its members are command (reframe, the default, or check),
-video, target (what check measures), plan (true or false) and each
-option by its flag's name without the two dashes, as {"video":
-"film.mp4", "for": "tiktok,square", "lufs": -16}: for takes a text or a
-list of places, seconds, cover, lufs and fps a text or a number, and a
-switch true or false. On the command line -- ends the options: the word
-after it is the video, or what check measures, also one whose name
-starts with a dash.
+a file and removes the file once it takes them, before any other work,
+leaving a file it refuses as it was, and --params <file> reads it and
+keeps the file. Such a file is read only as a regular file, not a link,
+owned by the user who runs reframekit, which is not checked on Windows.
+Its members are command (reframe, the default, or check), video, target
+(what check measures), plan (true or false) and each option by its
+flag's name without the two dashes, as {"video": "film.mp4", "for":
+"tiktok,square", "lufs": -16}: for takes a text or a list of places,
+seconds, cover, lufs and fps a text or a number, and a switch true or
+false. On the command line -- ends the options: the word after it is the
+video, or what check measures, also one whose name starts with a dash.
 
 Needs Node 22 or newer and ffmpeg 4.4 or newer in a build made with
 --enable-gpl, as Ubuntu's is; set FFMPEG_PATH and FFPROBE_PATH to pick them.`;
@@ -568,10 +568,13 @@ function stoppedText(signal, stopped) {
   return stopped.map(({ shown, stage, gone }) => (gone ? `stopped by ${signal}, so ${shown} is as it was` : `stopped by ${signal}, so ${shown} is as it was but for ${path.join(shown, path.basename(stage))}, which could not be removed and which the next run there removes`));
 }
 
-// Written at once: a pipe can be asynchronous, and the process ends next.
+// Written whole at once, as a signal ends the process next: a pipe a
+// reader reads slowly refuses a write when it is full, and writeAll writes
+// on until all of it went (lib/params.js). An error but EAGAIN, as when
+// nobody reads any more, ends the writing.
 function say(fd, text) {
   try {
-    fs.writeSync(fd, text);
+    require("./lib/params").writeAll(fd, text);
   } catch {
     // Nobody is reading.
   }
@@ -579,31 +582,37 @@ function say(fd, text) {
 
 async function main() {
   const argv = process.argv.slice(2);
-  const { spellingAt, paramsForm, readParams } = require("./lib/params");
+  const { spellingAt, paramsForm, takeParams, removedWords } = require("./lib/params");
   let options;
+  let form = null;
   // Asked for JSON by --json before any --, or by json in the parameters.
   let json = (argv.includes("--") ? argv.slice(0, argv.indexOf("--")) : argv).includes("--json");
   // A run made with one of the parameters' spellings, which a program or an
   // assistant writes: its refusals come without the usage of the flags.
   const params = spellingAt(argv, VALUED) >= 0;
   try {
-    // The parameters as one JSON object, read before any other work: a
-    // --params-once file is gone before the folder is looked at and before
-    // any program starts.
-    const form = paramsForm(argv, VALUED);
+    // The parameters as one JSON object, read and taken before any other
+    // work: a --params-once file goes once they are taken, before the
+    // folder is looked at and before any program starts, and stays where
+    // the kit refuses them (lib/params.js takeParams()).
+    form = paramsForm(argv, VALUED);
     if (form) {
-      const object = await readParams(form);
-      json = object.json === true;
-      options = build(readObject(object));
+      options = await takeParams(form, (object) => {
+        json = object.json === true;
+        return build(readObject(object));
+      });
     } else options = parse(argv);
   } catch (err) {
     // Asked for JSON, a caller reading stdout gets a wrong argument as JSON
     // too, as it gets any other failure. The usage of the flags follows on
     // stderr after a run made with flags, for the person who typed them,
     // and not after one made with the parameters.
+    // The process ends once both are written, as a reader that reads
+    // slowly gets all of a refusal (an exit here cut stdout at 64 KiB).
     if (json) process.stdout.write(toJson({ ok: false, error: escaped(err.message) }) + "\n");
     process.stderr.write(params ? `${terminal(`reframekit: ${err.message}`)}\n` : `${terminal(`reframekit: ${err.message}`)}\n\n${USAGE}\n`);
-    process.exit(2);
+    process.exitCode = 2;
+    return;
   }
   if (options.help) return void process.stdout.write(`${USAGE}\n`);
   if (options.version) return void process.stdout.write(`${version}\n`);
@@ -662,9 +671,15 @@ async function main() {
     // says it was stopped and ends by that signal.
     await turn();
     if (stoppedLately()) await new Promise((resolve) => setTimeout(resolve, 1000));
-    if (options.json) process.stdout.write(toJson({ ok: false, error: escaped(err.message) }) + "\n");
-    process.stderr.write(`${terminal(`reframekit: ${err.message}`)}\n`);
-    process.exit(1);
+    // A --params-once file was removed once its parameters were taken,
+    // and the message says so. The process ends once the words are
+    // written, as a reader that reads slowly gets all of them (an exit
+    // here cut stdout at 64 KiB); no ffmpeg or ffprobe the run started is
+    // still going then, as the run fails only once those under way ended.
+    const message = removedWords(err.message, form);
+    if (options.json) process.stdout.write(toJson({ ok: false, error: escaped(message) }) + "\n");
+    process.stderr.write(`${terminal(`reframekit: ${message}`)}\n`);
+    process.exitCode = 1;
   }
 }
 

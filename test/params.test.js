@@ -109,7 +109,8 @@ test("with any of the three spellings nothing else stands on the command line: w
   ]) {
     const r = kit(argv, { input: "{}" });
     assert.equal(r.status, 2, r.stderr);
-    assert.equal(r.stderr, `reframekit: ${flag} takes nothing else on the command line, and ${named} with it: put every option in the parameters\n`);
+    const left = flag === "--params-once" ? `, and ${asNamed(file)} was left as it was` : "";
+    assert.equal(r.stderr, `reframekit: ${flag} takes nothing else on the command line, and ${named} with it: put every option in the parameters${left}\n`);
   }
   assert.ok(fs.existsSync(file));
   for (const [argv, said] of [
@@ -117,7 +118,7 @@ test("with any of the three spellings nothing else stands on the command line: w
     [["--params", "--json"], "--params needs a value: the file that holds the parameters, or \"-\" to read them from stdin"],
     [["--params-once"], "--params-once needs a value: a file that holds the parameters"],
     [["--params-once="], "--params-once needs a value: a file that holds the parameters"],
-    [["--params-once", "-"], "--params-once takes a file, which it removes once read; --params - reads the parameters from stdin"],
+    [["--params-once", "-"], "--params-once takes a file, which it removes once it takes the parameters; --params - reads the parameters from stdin"],
   ]) {
     const r = kit(argv, { input: "{}" });
     assert.equal(r.status, 2, r.stderr);
@@ -205,7 +206,7 @@ test("--params - is refused with exit 2 past 64 MiB on stdin, when stdin has not
   assert.match(tty.stdout, /reframekit: --params - reads the parameters from stdin, and stdin is a terminal here: pipe them in, or give them in a file with --params-once or --params\r?\n/);
 });
 
-test("--params-once and --params read only a regular file of the user who runs the kit, opened without following a link and without waiting: a link, a folder, a named pipe, a file past 64 MiB, a missing one and another user's are refused with exit 2 before any read, and left as they were", (t) => {
+test("--params-once and --params read only a regular file of the user who runs the kit, opened without following a link and without waiting: a link, a folder, a named pipe, a file past 64 MiB, a missing one and another user's are refused with exit 2 before any read, and left as they were, as a refusal of --params-once says", (t) => {
   const good = write("good.json", { video: "no-film.mp4", "dry-run": true });
   const link = path.join(dir, "params-link.json");
   fs.symlinkSync(good, link);
@@ -226,11 +227,19 @@ test("--params-once and --params read only a regular file of the user who runs t
       const r = kit([flag, file], { timeout: 120000, killSignal: "SIGKILL" });
       assert.equal(r.signal, null, `${flag} ${file}: held`);
       assert.equal(r.status, 2, `${flag} ${file}: ${r.stderr}`);
-      assert.equal(first(r.stderr), `reframekit: ${flag} ${asNamed(file)} ${said}`);
+      assert.equal(first(r.stderr), `reframekit: ${flag} ${asNamed(file)} ${said}${flag === "--params-once" ? `, and ${asNamed(file)} was left as it was` : ""}`);
     }
+    // A file that is not there, or that no name of a path can give, as
+    // one under a file or one of a name too long: nothing to leave or
+    // remove.
     const missing = kit([flag, path.join(dir, "no-params.json")]);
     assert.equal(missing.status, 2, missing.stderr);
     assert.equal(first(missing.stderr), `reframekit: Cannot read ${asNamed(path.join(dir, "no-params.json"))}: no such file`);
+    for (const [file, said] of [[path.join(good, "params.json"), "no such file"], ["p".repeat(5000), "its name is too long"]]) {
+      const r = kit([flag, file]);
+      assert.equal(r.status, 2, r.stderr);
+      assert.equal(r.stderr, `reframekit: Cannot read ${asNamed(file)}: ${said}\n`);
+    }
   }
   for (const f of [link, good, folder, fifo, big]) assert.ok(fs.lstatSync(f), f);
   assert.ok(fs.lstatSync(link).isSymbolicLink());
@@ -245,7 +254,7 @@ test("--params-once and --params read only a regular file of the user who runs t
     const mine = write("mine.json", { video: "no-film.mp4", "dry-run": true });
     const r = spawnSync(process.execPath, ["--require", other, CLI, flag, mine], { cwd: dir, encoding: "utf8", timeout: 120000, killSignal: "SIGKILL", env: { ...process.env, OTHER_UID: String(process.getuid() + 1) } });
     assert.equal(r.status, 2, r.stderr);
-    assert.equal(first(r.stderr), `reframekit: ${flag} ${asNamed(mine)} belongs to another user: reframekit reads parameters only from a file of the user it runs as`);
+    assert.equal(first(r.stderr), `reframekit: ${flag} ${asNamed(mine)} belongs to another user: reframekit reads parameters only from a file of the user it runs as${flag === "--params-once" ? `, and ${asNamed(mine)} was left as it was` : ""}`);
     assert.ok(fs.existsSync(mine));
   }
   // And a file of another user of this machine, where it has one this user
@@ -265,22 +274,30 @@ test("--params-once and --params read only a regular file of the user who runs t
   for (const flag of ["--params-once", "--params"]) {
     const r = kit([flag, theirs]);
     assert.equal(r.status, 2, r.stderr);
-    assert.equal(first(r.stderr), `reframekit: ${flag} ${asNamed(theirs)} belongs to another user: reframekit reads parameters only from a file of the user it runs as`);
+    assert.equal(first(r.stderr), `reframekit: ${flag} ${asNamed(theirs)} belongs to another user: reframekit reads parameters only from a file of the user it runs as${flag === "--params-once" ? `, and ${asNamed(theirs)} was left as it was` : ""}`);
   }
   assert.ok(fs.existsSync(theirs));
 });
 
-test("a --params-once file that cannot be removed refuses the run with exit 2 before any work, and one swapped for another while it is opened or read is not read or not removed", (t) => {
+test("a --params-once file that cannot be removed refuses the run with exit 2 before any work, and one swapped for another while it is opened, or between the read and the removal, is not read or not removed: the file there is left as it was, and the refusal says so", (t) => {
   const swap = path.join(__dirname, "fixtures", "swap.js");
   for (const at of ["open", "close"]) {
     const file = write(`swap-${at}.json`, { video: "no-film.mp4", "dry-run": true });
     const other = write(`swap-${at}-other.json`, { video: "other.mp4", "dry-run": true });
     const r = spawnSync(process.execPath, ["--require", swap, CLI, "--params-once", file], { cwd: dir, encoding: "utf8", env: { ...process.env, SWAP_AT: at, SWAP_FROM: other, SWAP_TO: file } });
     assert.equal(r.status, 2, r.stderr);
-    assert.equal(first(r.stderr), at === "open" ? `reframekit: --params-once ${asNamed(file)} changed while it was opened, so it is not read` : `reframekit: --params-once ${asNamed(file)} changed while it was read, so it is not removed, and the run is refused`);
-    // What was put in its place is left as it is.
+    assert.equal(first(r.stderr), at === "open" ? `reframekit: --params-once ${asNamed(file)} changed while it was opened, so it is not read, and ${asNamed(file)} was left as it was` : `reframekit: --params-once ${asNamed(file)} changed while it was read, so the run is refused, and ${asNamed(file)} was left as it was`);
+    // What was put in its place is left as it is, and no work was done.
     assert.match(fs.readFileSync(file, "utf8"), /other\.mp4/);
+    assert.equal(r.stdout, "");
   }
+  // One taken away between the read and the removal: the run is refused,
+  // with nothing left to say was left.
+  const gone = write("swap-gone.json", { video: "no-film.mp4", "dry-run": true });
+  const taken = spawnSync(process.execPath, ["--require", swap, CLI, "--params-once", gone], { cwd: dir, encoding: "utf8", env: { ...process.env, SWAP_AT: "close", SWAP_FROM: "", SWAP_TO: gone } });
+  assert.equal(taken.status, 2, taken.stderr);
+  assert.equal(taken.stderr, `reframekit: --params-once ${asNamed(gone)} was taken away while it was read, so the run is refused\n`);
+  assert.equal(taken.stdout, "");
   // A named pipe swapped in as it is opened is not waited on, and a link
   // swapped in then is not followed.
   for (const kind of ["pipe", "link"]) {
@@ -291,7 +308,7 @@ test("a --params-once file that cannot be removed refuses the run with exit 2 be
     const r = spawnSync(process.execPath, ["--require", swap, CLI, "--params-once", file], { cwd: dir, encoding: "utf8", timeout: 120000, killSignal: "SIGKILL", env: { ...process.env, SWAP_AT: "open", SWAP_FROM: other, SWAP_TO: file } });
     assert.equal(r.signal, null, `${kind}: held`);
     assert.equal(r.status, 2, r.stderr);
-    assert.equal(first(r.stderr), kind === "pipe" ? `reframekit: --params-once ${asNamed(file)} changed while it was opened, so it is not read` : `reframekit: Cannot read ${asNamed(file)}: it is a link`);
+    assert.equal(first(r.stderr), `${kind === "pipe" ? `reframekit: --params-once ${asNamed(file)} changed while it was opened, so it is not read` : `reframekit: Cannot read ${asNamed(file)}: it is a link`}, and ${asNamed(file)} was left as it was`);
   }
   // Where a folder's mode keeps no file from being removed (root, Windows,
   // a disk that keeps no modes, as Docker Desktop's bind mounts), no file
@@ -323,7 +340,7 @@ test("a --params-once file that cannot be removed refuses the run with exit 2 be
   try {
     const r = kit(["--params-once", file]);
     assert.equal(r.status, 2, r.stderr);
-    assert.equal(first(r.stderr), `reframekit: --params-once ${asNamed(file)} could not be removed (permission denied), and the run is refused: --params-once removes its file before any other work, so give one in a folder you may write to, or keep the file with --params`);
+    assert.equal(first(r.stderr), `reframekit: --params-once ${asNamed(file)} could not be removed (permission denied), so the run is refused, and ${asNamed(file)} was left as it was: --params-once removes its file once it takes the parameters, so give one in a folder you may write to, or keep the file with --params`);
     assert.ok(fs.existsSync(file));
     assert.ok(!fs.existsSync(out));
   } finally {
@@ -336,10 +353,10 @@ test("a refusal before any work is its one line on stderr after a run made with 
   for (const [argv, input, said] of [
     [["--params", "-"], JSON.stringify({ video: "a.mp4", wat: 1 }), "Unknown option: --wat"],
     [["--params", "-"], JSON.stringify({ video: "a.mp4", wat: 1, json: true }), "Unknown option: --wat"],
-    [["--params-once", file("usage-once.json")], "", "Unknown option: --wat"],
+    [["--params-once", file("usage-once.json")], "", `Unknown option: --wat, and ${asNamed(path.join(dir, "usage-once.json"))} was left as it was`],
     [["--params", file("usage-kept.json")], "", "Unknown option: --wat"],
     [["--params"], "", '--params needs a value: the file that holds the parameters, or "-" to read them from stdin'],
-    [["--params-once", "-"], "", "--params-once takes a file, which it removes once read; --params - reads the parameters from stdin"],
+    [["--params-once", "-"], "", "--params-once takes a file, which it removes once it takes the parameters; --params - reads the parameters from stdin"],
   ]) {
     const r = kit(argv, { input });
     assert.equal(r.status, 2, r.stderr);
@@ -352,24 +369,287 @@ test("a refusal before any work is its one line on stderr after a run made with 
   }
 });
 
-test("a --params-once file is gone before the run starts its first program, and a dry run starts none", () => {
+test("a --params-once file whose parameters the kit takes is gone before the run looks at its video or any folder and before it starts its first program, and a dry run starts none", () => {
   const out = path.join(dir, "once-plan");
-  for (const [name, object] of [["dry", { video: fixture("twoShots"), for: "180x320", "dry-run": true }], ["plan", { video: fixture("twoShots"), for: "180x320", plan: true, out }]]) {
+  const checked = path.join(dir, "once-check");
+  const spawns = /^\S+ (spawn|spawnSync|execFile|execFileSync|exec|execSync|fork) /;
+  for (const [name, object] of [["dry", { video: fixture("twoShots"), for: "180x320", "dry-run": true }], ["plan", { video: fixture("twoShots"), for: "180x320", plan: true, out }], ["check", { command: "check", target: fixture("twoShots"), for: "square", out: checked }]]) {
     const file = write(`once-${name}.json`, object);
     const log = path.join(dir, `once-${name}.log`);
     const r = spawnSync(process.execPath, ["--require", path.join(__dirname, "fixtures", "spawned.js"), CLI, "--params-once", file], { cwd: dir, encoding: "utf8", env: { ...process.env, SPAWNED_WATCH: file, SPAWNED_LOG: log }, timeout: 300000 });
     assert.equal(r.status, 0, r.stderr);
     assert.ok(!fs.existsSync(file));
     const lines = fs.existsSync(log) ? fs.readFileSync(log, "utf8").trim().split("\n").filter(Boolean) : [];
-    if (name === "dry") {
-      assert.deepEqual(lines, []);
-      continue;
-    }
-    // ffmpeg and ffprobe asked their versions, and the plan's own reads.
-    assert.ok(lines.length >= 4, lines.join("\n"));
+    // The video looked at, the folder it would go to, and for the plan and
+    // the check ffmpeg and ffprobe asked their versions and their reads:
+    // each once the file was gone.
+    assert.ok(lines.some((l) => / (existsSync|statSync) /.test(l) && l.includes(JSON.stringify(fixture("twoShots")))), lines.join("\n"));
     assert.deepEqual(lines.filter((l) => !l.startsWith("gone ")), []);
+    if (name === "dry") assert.deepEqual(lines.filter((l) => spawns.test(l)), []);
+    else assert.ok(lines.filter((l) => spawns.test(l)).length >= 3, lines.join("\n"));
   }
   assert.ok(fs.existsSync(path.join(out, "crop.json")));
+  assert.ok(fs.existsSync(path.join(checked, "CHECK.md")));
+});
+
+test("a file --params-once refuses is left as it was, byte for byte, and the refusal says so: a video and the kit's own crop.json, edited by hand, and check.json given there by mistake, a text that is no JSON, no object or nested too deep, a member no option has and a value out of bounds, on stderr and in JSON", () => {
+  // A video, and the files a plan and a check write, as an assistant could
+  // give one of them by mistake.
+  const film = path.join(dir, "left-film.mp4");
+  fs.copyFileSync(fixture("twoShots"), film);
+  const planned = outDir("left-plan");
+  const plan = kit([fixture("twoShots"), "--for", "180x320", "--plan", "--out", planned]);
+  assert.equal(plan.status, 0, plan.stderr);
+  // crop.json with a window moved, as a reader edits it.
+  const crop = path.join(planned, "crop.json");
+  const edited = JSON.parse(fs.readFileSync(crop, "utf8"));
+  Object.values(edited.shots[0].windows)[0].path[0][1] += 2;
+  fs.writeFileSync(crop, `${JSON.stringify(edited, null, 2)}\n`);
+  const checked = outDir("left-check");
+  assert.equal(kit(["check", fixture("twoShots"), "--for", "square", "--out", checked]).status, 0);
+  const report = path.join(checked, "check.json");
+  const firstMember = (file) => Object.keys(JSON.parse(fs.readFileSync(file, "utf8")))[0];
+  const cases = [
+    [film, `--params-once ${asNamed(film)} is not JSON: ${HOW}`],
+    [crop, "Unknown option: --reframekit"],
+    [report, `Unknown option: --${firstMember(report)}`],
+    [write("left-empty.json", ""), `--params-once ${asNamed(path.join(dir, "left-empty.json"))} is not JSON: ${HOW}`],
+    [write("left-list.json", "[1]"), `--params-once ${asNamed(path.join(dir, "left-list.json"))} holds a list, not one JSON object: ${HOW}`],
+    [write("left-deep.json", `{"for": ${"[".repeat(8)}"square"${"]".repeat(8)}}`), `--params-once ${asNamed(path.join(dir, "left-deep.json"))} is nested more than 8 levels deep, deeper than any parameters go`],
+    [write("left-member.json", { video: "a.mp4", wat: 1 }), "Unknown option: --wat"],
+    [write("left-help.json", { help: true }), "--help is not an option of the parameters; see reframekit --help"],
+    [write("left-lufs.json", { video: "a.mp4", lufs: -4 }), "--lufs takes -40 to -5, for example -14 or -16"],
+    [write("left-for.json", { video: "a.mp4", for: "1081x1920" }), /must be even/],
+    [write("left-path.json", { video: "a".repeat(5000) }), `The video's path is 5000 bytes, longer than any file's path can be: ${"a".repeat(100)}...`],
+    // A refusal that ends a sentence: the words come before its period.
+    [write("left-period.json", { video: "a\u0007.mp4" }), "The video, a\\x07.mp4, holds a line break or a control character (U+0007), which reframekit prints as it is: rename it, or the folder on its path that holds it, or copy it to a path without it."],
+  ];
+  for (const [file, said] of cases) {
+    const before = fs.readFileSync(file);
+    const r = kit(["--params-once", file]);
+    assert.equal(r.status, 2, `${file}: ${r.stderr}`);
+    const left = `, and ${asNamed(file)} was left as it was`;
+    const line = first(r.stderr);
+    if (said instanceof RegExp) {
+      assert.match(line, said);
+      assert.ok(line.endsWith(left), line);
+    } else assert.equal(line, `reframekit: ${said.endsWith(".") ? `${said.slice(0, -1)}${left}.` : `${said}${left}`}`);
+    assert.ok(fs.readFileSync(file).equals(before), `${file} changed`);
+  }
+  // Asked for JSON, the refusal on stdout says so too.
+  const asked = write("left-json.json", { json: true, video: "a.mp4", wat: 1 });
+  const r = kit(["--params-once", asked]);
+  assert.equal(r.status, 2, r.stderr);
+  assert.deepEqual(JSON.parse(r.stdout), { ok: false, error: `Unknown option: --wat, and ${asNamed(asked)} was left as it was` });
+  assert.ok(fs.existsSync(asked));
+});
+
+test("a --params-once run that fails once it took its parameters says the file was removed, on stderr and in JSON", () => {
+  for (const json of [false, true]) {
+    const file = write(`removed-${json}.json`, { video: "no-such-film.mp4", for: "180x320", plan: true, out: outDir(`removed-${json}`), json });
+    const r = kit(["--params-once", file]);
+    assert.equal(r.status, 1, r.stderr);
+    const said = `Cannot read no-such-film.mp4: no such file, and ${asNamed(file)} was removed`;
+    assert.equal(r.stderr, `reframekit: ${said}\n`);
+    assert.equal(r.stdout, json ? `${JSON.stringify({ ok: false, error: said })}\n` : "");
+    assert.ok(!fs.existsSync(file));
+  }
+});
+
+test("a text nested more than 8 levels deep is refused before JSON.parse meets it, by one pass that skips each string with its escapes: 60 MB of brackets is refused in well under a second of the thread's time within a heap of 256 MB, where JSON.parse took 15 s and 3.2 GB, and as much inside a string passes that pass", () => {
+  const { outOfBounds, DEEPEST } = require("../skills/reframekit/scripts/lib/params");
+  assert.equal(DEEPEST, 8);
+  for (const [text, deep] of [
+    // Eight levels are taken, nine are not.
+    [`{"a": ${"[".repeat(7)}1${"]".repeat(7)}}`, false],
+    [`{"a": ${"[".repeat(8)}1${"]".repeat(8)}}`, true],
+    // A bracket inside a string, as after an escaped quote or an escaped
+    // backslash, or in a member's name, is no level.
+    [`{"a": "${"[".repeat(20)}"}`, false],
+    [`{"a": "\\\\\\"${"[".repeat(20)}"}`, false],
+    [`{"a\\"${"[".repeat(20)}": 1}`, false],
+    // A string that ends after an escaped backslash, or two, ends there.
+    [`{"a": "\\\\", "b": ${"[".repeat(8)}1${"]".repeat(8)}}`, true],
+    [`{"a": "x\\\\\\\\", "b": ${"[".repeat(8)}1${"]".repeat(8)}}`, true],
+    // Many on one level are one level.
+    [`[${"{}, ".repeat(100)}{}]`, false],
+    // A string with no end, which JSON.parse refuses.
+    [`{"a": "${"[".repeat(20)}`, false],
+  ]) assert.equal(outOfBounds(text), deep ? "nested" : null, text);
+  // Through the kit, in a process of its own with a heap of 256 MB.
+  const used = path.join(__dirname, "fixtures", "used.js");
+  const log = path.join(dir, "deep-used.json");
+  for (const [text, said] of [
+    [`${"[".repeat(30e6)}${"]".repeat(30e6)}`, "What --params - read on stdin is nested more than 8 levels deep, deeper than any parameters go"],
+    [JSON.stringify({ video: `${"[".repeat(30e6)}${"]".repeat(30e6)}` }), `The video's path is 60000000 bytes, longer than any file's path can be: ${"[".repeat(100)}...`],
+  ]) {
+    fs.rmSync(log, { force: true });
+    const r = spawnSync(process.execPath, ["--max-old-space-size=256", "--require", used, CLI, "--params", "-"], { cwd: dir, input: text, encoding: "utf8", timeout: 300000, killSignal: "SIGKILL", env: { ...process.env, USED_LOG: log } });
+    assert.equal(r.signal, null, said);
+    assert.equal(r.status, 2, `${said}\n${r.stderr.slice(0, 600)}`);
+    assert.equal(first(r.stderr), `reframekit: ${said}`);
+    const { ms, rss } = JSON.parse(fs.readFileSync(log, "utf8"));
+    assert.ok(ms < 1000, `${said}: ${ms} ms`);
+    assert.ok(rss < 512 * 1048576, `${said}: ${rss} bytes`);
+  }
+});
+
+test("an object of more than 64 members is refused before JSON.parse meets it, by the same pass, which counts the colons on its first level: 5.2 million members in 60 MB are refused in well under a second of the thread's time within a heap of 256 MB, where JSON.parse and the check of each member took 27 s and 1.56 GB, and an object of 64 members is still read", () => {
+  const { outOfBounds, MEMBERS } = require("../skills/reframekit/scripts/lib/params");
+  assert.equal(MEMBERS, 64);
+  const object = (n) => `{${Array.from({ length: n }, (_, i) => `"m${i}": {"a": 1, "b": [1, 2], "c": "x:y"}`).join(", ")}}`;
+  assert.equal(outOfBounds(object(64)), null);
+  assert.equal(outOfBounds(object(65)), "members");
+  // A list's members, the members of an object inside, and a colon in a
+  // string or a name are not counted.
+  assert.equal(outOfBounds(`[${Array.from({ length: 100 }, () => '{"a": 1}').join(", ")}]`), null);
+  assert.equal(outOfBounds(`{"a": "${":".repeat(100)}", "b": {${Array.from({ length: 100 }, (_, i) => `"n${i}": 1`).join(", ")}}, "c\\":${":".repeat(100)}": 1}`), null);
+  // Through the kit, in a process of its own with a heap of 256 MB.
+  const file = path.join(dir, "members.json");
+  const parts = [];
+  for (let i = 0; i < 5.2e6; i++) parts.push(`"${i.toString(36).padStart(5, "0")}":123`);
+  fs.writeFileSync(file, `{${parts.join(",")}}`);
+  parts.length = 0;
+  const log = path.join(dir, "members-used.json");
+  try {
+    const r = spawnSync(process.execPath, ["--max-old-space-size=256", "--require", path.join(__dirname, "fixtures", "used.js"), CLI, "--params", file], { cwd: dir, encoding: "utf8", timeout: 300000, killSignal: "SIGKILL", env: { ...process.env, USED_LOG: log } });
+    assert.equal(r.signal, null);
+    assert.equal(r.status, 2, r.stderr.slice(0, 600));
+    assert.equal(first(r.stderr), `reframekit: --params ${asNamed(file)} holds more than 64 members, more than any parameters have`);
+    const { ms, rss } = JSON.parse(fs.readFileSync(log, "utf8"));
+    assert.ok(ms < 1000, `${ms} ms`);
+    assert.ok(rss < 512 * 1048576, `${rss} bytes`);
+  } finally {
+    fs.rmSync(file, { force: true });
+  }
+  // 64 members are read, here one member given again and again, as
+  // JSON.parse keeps the last; 65 are not.
+  const many = (n) => `{"video": "a.mp4", "dry-run": true${', "for": "square"'.repeat(n - 2)}}`;
+  const at = params(many(64));
+  assert.equal(at.status, 0, at.stderr);
+  assert.match(at.stdout, /^reframekit would reframe a\.mp4 in reframekit-a:\n {2}square {5}1080x1080\n/);
+  const over = params(many(65));
+  assert.equal(over.status, 2, over.stderr);
+  assert.equal(over.stderr, "reframekit: What --params - read on stdin holds more than 64 members, more than any parameters have\n");
+});
+
+// Runs the kit with its stdout read slowly: nothing is read until the run
+// has said its refusal on stderr and half a second more, then a chunk every
+// 20 ms, as a reader busy with other work takes it. Resolves { status,
+// signal, stdout, stderr }.
+function readSlowly(argv) {
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath, [CLI, ...argv], { cwd: dir, stdio: ["ignore", "pipe", "pipe"] });
+    const chunks = [];
+    let stderr = "";
+    let reading = false;
+    child.stdout.pause();
+    const read = () => {
+      if (reading) return;
+      reading = true;
+      setTimeout(() => {
+        child.stdout.on("data", (chunk) => {
+          chunks.push(chunk);
+          child.stdout.pause();
+          setTimeout(() => child.stdout.resume(), 20);
+        });
+        child.stdout.resume();
+      }, 500);
+    };
+    child.stderr.on("data", (d) => {
+      stderr += d;
+      if (stderr.includes("\n")) read();
+    });
+    child.on("exit", read);
+    child.on("close", (status, signal) => resolve({ status, signal, stdout: Buffer.concat(chunks).toString("utf8"), stderr }));
+  });
+}
+
+test("a refusal of 500 KB asked for as JSON reaches a reader that reads stdout slowly whole, where an exit right after the write cut it at 64 KiB, and says the --params-once file was removed", async () => {
+  // 50,000 cuts past the end of a video of 4 s, which the refusal lists.
+  const late = Array.from({ length: 50000 }, (_, i) => String(1000.5 + i));
+  const file = write("late-cuts.json", { video: fixture("twoShots"), for: "180x320", plan: true, out: outDir("late-cuts"), cuts: late.join(","), json: true });
+  const r = await readSlowly(["--params-once", file]);
+  assert.equal(r.status, 1, r.stderr.slice(0, 600));
+  const { ok, error } = JSON.parse(r.stdout);
+  assert.equal(ok, false);
+  assert.ok(Buffer.byteLength(r.stdout) > 500000, `${Buffer.byteLength(r.stdout)} bytes`);
+  assert.ok(error.startsWith(`--cuts gives no cut inside the video, which is 4.00 s long (${late.slice(0, -1).map((t) => `${t} s`).join(", ")} and ${late.at(-1)} s are at or past its end)`), error.slice(0, 200));
+  assert.ok(error.endsWith(`, and ${asNamed(file)} was removed.`), error.slice(-200));
+  assert.equal(r.stderr, `reframekit: ${error}\n`);
+  assert.ok(!fs.existsSync(file));
+});
+
+// A reader of stdin, a pipe that does not wait, in a process of its own: it
+// starts after the ms of its first argument, then takes 4 KiB each time the
+// ms of its second have passed, and prints how much it took.
+const SLOW_READER = `
+const fs = require("node:fs");
+const [start, every] = process.argv.slice(1).map(Number);
+const buf = Buffer.alloc(4096);
+const pause = new Int32Array(new SharedArrayBuffer(4));
+let got = 0;
+Atomics.wait(pause, 0, 0, start);
+for (;;) {
+  let n;
+  try {
+    n = fs.readSync(0, buf, 0, buf.length, null);
+  } catch (err) {
+    if (err.code !== "EAGAIN") throw err;
+    Atomics.wait(pause, 0, 0, every);
+    continue;
+  }
+  if (!n) break;
+  got += n;
+  Atomics.wait(pause, 0, 0, every);
+}
+process.stdout.write(String(got));
+`;
+
+test("writeAll, which the last words before a signal ends the run go through, writes all of a text into a pipe that is full while its reader takes what is there, and gives up once the reader has taken nothing for its wait", { skip: process.platform === "win32" && "named pipes" }, async () => {
+  const { writeAll } = require("../skills/reframekit/scripts/lib/params");
+  const fifo = path.join(dir, "write-all-fifo");
+  assert.equal(spawnSync("mkfifo", [fifo]).status, 0);
+  const { O_RDONLY, O_WRONLY, O_NONBLOCK } = fs.constants;
+  const reader = fs.openSync(fifo, O_RDONLY | O_NONBLOCK);
+  const writer = fs.openSync(fifo, O_WRONLY | O_NONBLOCK);
+  // The pipe filled first, as a reader busy elsewhere leaves it.
+  let filled = 0;
+  for (;;) {
+    try {
+      filled += fs.writeSync(writer, Buffer.alloc(4096, 0x2e));
+    } catch (err) {
+      if (err.code !== "EAGAIN") throw err;
+      break;
+    }
+  }
+  // Nobody reads: it gives up once its wait is over, and holds no longer.
+  const started = Date.now();
+  assert.equal(writeAll(writer, "words", 300), false);
+  assert.ok(Date.now() - started < 5000, `${Date.now() - started} ms`);
+  // A reader that reads slowly gets every byte, though it takes it longer
+  // than the wait, here 1 s, as the wait starts again with each write that
+  // went: 4 KiB every 20 ms take it about 1.4 s.
+  const child = spawn(process.execPath, ["-e", SLOW_READER, "100", "20"], { stdio: [reader, "pipe", "inherit"] });
+  fs.closeSync(reader);
+  let took = "";
+  child.stdout.on("data", (d) => (took += d));
+  const ended = new Promise((resolve) => child.on("close", resolve));
+  const text = "w".repeat(200000);
+  const began = Date.now();
+  let wrote;
+  let spent;
+  try {
+    wrote = writeAll(writer, text, 1000);
+    spent = Date.now() - began;
+  } finally {
+    // The reader ends once the pipe is closed, whatever writeAll did.
+    fs.closeSync(writer);
+  }
+  assert.equal(wrote, true);
+  assert.ok(spent > 1000, `${spent} ms`);
+  assert.equal(await ended, 0);
+  assert.equal(Number(took), filled + text.length);
 });
 
 // The refusals of the flags' own tests (cli.test.js), each a command line

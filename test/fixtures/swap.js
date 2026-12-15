@@ -2,8 +2,8 @@
 
 // Loaded with --require before the kit: renames SWAP_FROM over SWAP_TO, a
 // --params-once file, as another program could swap it while the run reads
-// it. With SWAP_AT=open just before the run opens it, with SWAP_AT=close
-// once the run has read it and closed it.
+// it, or with no SWAP_FROM removes it. With SWAP_AT=open just before the run
+// opens it, with SWAP_AT=close once the run has read it and closed it.
 
 const fs = require("node:fs");
 
@@ -14,7 +14,8 @@ let done = false;
 let fd = null;
 const swap = () => {
   done = true;
-  fs.renameSync(from, to);
+  if (from) fs.renameSync(from, to);
+  else fs.unlinkSync(to);
 };
 fs.openSync = function (file, ...rest) {
   if (!done && at === "open" && String(file) === to) swap();

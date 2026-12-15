@@ -1781,6 +1781,78 @@ test("a check stopped while ffprobe reads a file, by a signal to its process gro
   }
 });
 
+test("the words of a run stopped by a signal reach whole a reader that let the pipe of stdout fill up, as the run writes on while the reader takes what is there before it ends by that signal, where a write that met the full pipe lost them", { skip: process.platform === "win32" }, async () => {
+  const out = outDir("stopped-full");
+  // stdout is a named pipe this test reads, filled before the run starts,
+  // as a reader busy elsewhere leaves it.
+  const bin = outDir("stopped-full-bin");
+  fs.mkdirSync(bin, { recursive: true });
+  const fifo = path.join(bin, "stdout");
+  assert.equal(spawnSync("mkfifo", [fifo]).status, 0);
+  const { O_RDONLY, O_WRONLY, O_NONBLOCK } = fs.constants;
+  const reader = fs.openSync(fifo, O_RDONLY | O_NONBLOCK);
+  const writer = fs.openSync(fifo, O_WRONLY | O_NONBLOCK);
+  let filled = 0;
+  for (;;) {
+    try {
+      filled += fs.writeSync(writer, Buffer.alloc(4096, 0x2e));
+    } catch (err) {
+      if (err.code !== "EAGAIN") throw err;
+      break;
+    }
+  }
+  const child = require("node:child_process").spawn(process.execPath, [CLI, fixture("twoShots"), "--for", "180x320", "--json", "--out", out], { stdio: ["ignore", writer, "pipe"] });
+  fs.closeSync(writer);
+  let stderr = "";
+  child.stderr.on("data", (chunk) => (stderr += chunk));
+  const ended = new Promise((resolve) => child.on("close", (code, signal) => resolve({ code, signal })));
+  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  // Stopped while ffmpeg encodes, as its hidden folder's sound file tells,
+  // when the run hears a signal at once and writes its words then.
+  const encoding = () => {
+    try {
+      return fs.readdirSync(out).some((name) => name.startsWith(".reframekit-") && fs.readdirSync(path.join(out, name, ".work")).some((n) => n.startsWith("sound-")));
+    } catch {
+      return false;
+    }
+  };
+  const got = [];
+  try {
+    for (let i = 0; i < 3000 && !encoding(); i++) await sleep(10);
+    assert.ok(encoding(), `the run never encoded: ${stderr}`);
+    child.kill("SIGTERM");
+    // Read once the run has written what it had to, half a second on: 4
+    // KiB every 10 ms, to the end.
+    await sleep(500);
+    const buf = Buffer.alloc(4096);
+    for (;;) {
+      let n;
+      try {
+        n = fs.readSync(reader, buf, 0, buf.length, null);
+      } catch (err) {
+        if (err.code !== "EAGAIN") throw err;
+        await sleep(10);
+        continue;
+      }
+      if (!n) break;
+      got.push(Buffer.from(buf.subarray(0, n)));
+      await sleep(10);
+    }
+  } finally {
+    // A run the test failed before is not left waiting on the pipe.
+    if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+    fs.closeSync(reader);
+  }
+  const r = await ended;
+  assert.deepEqual([r.code, r.signal], [null, "SIGTERM"], stderr);
+  const text = Buffer.concat(got).toString("utf8");
+  assert.equal(text.slice(0, filled), ".".repeat(filled));
+  const said = `stopped by SIGTERM, so ${out} is as it was`;
+  assert.equal(text.slice(filled), `${JSON.stringify({ ok: false, error: said })}\n`);
+  assert.equal(stderr, `reframekit: ${said}\n`);
+  assert.ok(!fs.existsSync(out), `${out} is still there`);
+});
+
 test("a run stopped while ffprobe reads the video, or says which version it is, ends by that signal and says nothing was written, not that the video or ffprobe failed", { skip: process.platform === "win32" }, async () => {
   const cases = [
     ["reading", "*-show_format*", 3],
