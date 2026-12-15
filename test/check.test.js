@@ -877,6 +877,25 @@ test("captions burned near the bottom fail a 9:16 place's safe area; centered on
   assert.match(fs.readFileSync(path.join(out, "CHECK.md"), "utf8"), /\| an SRT file does not say where its text sits/);
 });
 
+test("a caption outside the safe area is written in CHECK.md as Markdown on one line, cut after 80 characters by code points, so no escape, bidi control, link, HTML comment, code or emphasis of a caption file reaches it raw, and no emoji is split", () => {
+  const out = outDir("captioned-forged");
+  assert.equal(cli([fixture("twoShots"), "--for", "tiktok", "--out", out]).status, 0);
+  const ass = (lines) => `[Script Info]\nScriptType: v4.00+\nPlayResX: 1080\nPlayResY: 1920\n\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\nStyle: Default,Inter,64,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,3,0,2,80,80,120,1\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n${lines.join("\n")}\n`;
+  const forged = "zq\u001b[2J\u202e [zq link](https://example.com/x) <!-- zq --> `zq code` *zq*";
+  // 79 letters and an emoji, then more: the emoji is the 80th character.
+  const long = `${"a".repeat(79)}\ud83d\ude00${"b".repeat(20)}`;
+  const file = path.join(dir, "forged-captions.ass");
+  fs.writeFileSync(file, ass([`Dialogue: 0,0:00:00.50,0:00:01.50,Default,,0,0,0,,${forged}`, `Dialogue: 0,0:00:01.50,0:00:03.00,Default,,0,0,0,,${long}`]));
+  const r = cli(["check", out, "--captions", file]);
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  const md = fs.readFileSync(path.join(out, "CHECK.md"), "utf8");
+  const list = md.slice(md.indexOf("Captions outside the safe area:"));
+  assert.doesNotMatch(md, /\u001b|\u202e|\[zq link\]\(|<!--|`zq code`|[^\\]\*zq/);
+  assert.ok(list.includes(" margin: zq?\\[2J? \\[zq link\\](https://example.com/x) \\<\\!-- zq --\\> \\`zq code\\` \\*zq\\*\n"), list);
+  assert.ok(list.includes(` margin: ${"a".repeat(79)}\ud83d\ude00...\n`), list);
+  assert.doesNotMatch(md, /\ud83d(?!\ude00)/);
+});
+
 test("caption boxes are read from ASS styles, override tags and line breaks", () => {
   const file = path.join(dir, "boxes.ass");
   fs.writeFileSync(file, "[Script Info]\nPlayResX: 1000\nPlayResY: 1000\n[V4+ Styles]\nFormat: Name, Fontsize, Outline, Shadow, Alignment, MarginL, MarginR, MarginV\nStyle: Default,50,0,0,8,100,100,50\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,ten chars!\\Nline two\nDialogue: 0,0:00:02.00,0:00:03.00,Default,,0,0,0,,{\\an1\\pos(10,990)\\fs20}x\nDialogue: 0,0:00:03.00,0:00:04.00,Default,,0,0,0,,{\\p1}m 0 0 l 100 0 100 100\nDialogue: 0,0:00:04.00,0:00:05.00,Default,,0,0,0,,{\\an5\\pos(500,500)}字幕です\n");

@@ -17,6 +17,7 @@ const { slug, readJson, marked, pathFrom, real, unwritable, reportWritten, first
 const { layoutOf, cutText, strayText, MOST } = require("./mp4");
 const { whereItBreaks } = require("./json");
 const { md } = require("./text");
+const { cut } = require("./params");
 
 // ─── the checks ────────────────────────────────────────────────────────────
 
@@ -441,7 +442,10 @@ function checkMarkdown(r) {
     for (const c of x.checks) lines.push(`| ${c.name} | ${c.status} | ${c.expected || ""} | ${c.found} | ${c.source && Object.hasOwn(SOURCES, c.source) ? `[${SOURCES[c.source].name}](${SOURCES[c.source].url})` : ""} |`);
     if (x.outside.length) {
       lines.push("", "Captions outside the safe area:", "");
-      for (const o of x.outside.slice(0, 20)) lines.push(`- ${secs(o.start)} to ${secs(o.end)}, into the ${o.sides.join(" and ")} margin: ${o.text.slice(0, 80)}`);
+      // A caption's text as Markdown on one line, cut after 80 characters
+      // by code points, so it splits no emoji and adds no line, link,
+      // comment or code of its own to CHECK.md (kit lessons 3.18).
+      for (const o of x.outside.slice(0, 20)) lines.push(`- ${secs(o.start)} to ${secs(o.end)}, into the ${o.sides.join(" and ")} margin: ${md(cut(o.text, 80))}`);
       if (x.outside.length > 20) lines.push(`- and ${x.outside.length - 20} more`);
     }
     lines.push("");
