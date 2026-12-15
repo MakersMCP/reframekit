@@ -1084,9 +1084,14 @@ test("the hostile set of I8 in every member of the parameters, --for as a list t
 // ffmpeg or ffprobe, the one place I3 lets a local run's file names go. A
 // process that holds it is named by its pid, its program and the argument
 // or the variable that holds it, never by their text, which would carry the
-// machine's own variables into a test's log.
+// machine's own variables into a test's log. It also counts what shows it
+// looked where the runs were: the kit's own processes it read (`kits`, by
+// pid) and the ffmpeg and ffprobe runs it read with the canary in an
+// absolute path (`tolerated`).
 function watcher(canary) {
   const seen = [];
+  const kits = new Set();
+  let tolerated = 0;
   let looks = 0;
   const look = () => {
     looks++;
@@ -1110,10 +1115,12 @@ function watcher(canary) {
         // Another user's.
       }
       const program = path.basename(cmdline[0]);
+      if (cmdline.includes(CLI)) kits.add(pid);
       for (const variable of environ.split("\0")) if (variable.includes(canary)) seen.push(`${pid} ${program}: variable ${variable.split("=")[0]}`);
       if (!cmdline.some((a) => a.includes(canary))) continue;
-      const tolerated = /^ff(mpeg|probe)$/.test(program) && cmdline.every((a) => !a.includes(canary) || path.isAbsolute(a));
-      if (!tolerated) cmdline.forEach((a, i) => a.includes(canary) && seen.push(`${pid} ${program}: argument ${i}`));
+      const ok = /^ff(mpeg|probe)$/.test(program) && cmdline.every((a) => !a.includes(canary) || path.isAbsolute(a));
+      if (ok) tolerated++;
+      else cmdline.forEach((a, i) => a.includes(canary) && seen.push(`${pid} ${program}: argument ${i}`));
     }
   };
   look();
@@ -1121,7 +1128,7 @@ function watcher(canary) {
   return () => {
     clearInterval(timer);
     look();
-    return { seen, looks };
+    return { seen, looks, kits: kits.size, tolerated };
   };
 }
 
@@ -1203,7 +1210,13 @@ test("the canary of I9: a dry run, a plan, a render of its crop.json and a check
     seen = stop();
   }
   assert.deepEqual(seen.seen, []);
+  // It looked while the runs went on: it read the kit's own processes, of
+  // the plan and the render at least, and ffmpeg or ffprobe given the
+  // canary in an absolute path, so a canary anywhere else in them would
+  // have been seen.
   assert.ok(seen.looks > 2, `${seen.looks} looks`);
+  assert.ok(seen.kits >= 2, `${seen.kits} of the kit's processes read`);
+  assert.ok(seen.tolerated >= 1, `${seen.tolerated} ffmpeg or ffprobe runs read with the canary`);
   // No program the runs started held it, of the ffmpeg and ffprobe runs a
   // plan, a render and a check start, which were given the canary in the
   // absolute paths of the video and the files made.

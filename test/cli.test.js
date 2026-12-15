@@ -997,7 +997,9 @@ function handled(magic) {
 // bytes, and which of the lines it prints comes first can change from one
 // run to the next, as some bytes make it run commands at once.
 const escaped = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-const shellRead = (variable, file, tool) => new RegExp(`^${escaped(pointsTo(variable, file, "\0"))}$`.replace(escaped("\0"), `did not run as ${tool}: it printed "${escaped(file)}: .*" and (exited with \\d+|was stopped by SIG\\w+)`));
+// The shell's words start with the file's path, which the run's words
+// leave out of a line past 200 characters, as a long TMPDIR makes it.
+const shellRead = (variable, file, tool) => new RegExp(`^${escaped(pointsTo(variable, file, "\0"))}$`.replace(escaped("\0"), `did not run as ${tool}: it printed (?:"${escaped(file)}: .*"|its path and then ".*") and (exited with \\d+|was stopped by SIG\\w+)`));
 
 // Runs reframekit with `env` and each of a render, a plan and a check, or
 // the one `only` names, and holds that each stops before any work with
@@ -1023,6 +1025,8 @@ function stopsBeforeWork(name, env, message, only = null) {
 }
 
 test("an ffmpeg or an ffprobe that cannot be started, or that does not answer as one when asked its version, stops a run before any work with the variable or PATH that gives it, its path, what the system or the program said and how to get one", { skip: process.platform !== "linux" ? "the ways a program cannot start are Linux's here" : false }, () => {
+  const { quoted } = require("../skills/reframekit/scripts/lib/tools");
+  const fits = (line) => Buffer.byteLength(line) <= 255;
   const root = outDir("unstarted");
   const at = (...names) => path.join(root, ...names);
   const real = { ffmpeg: realTool("ffmpeg"), ffprobe: realTool("ffprobe") };
@@ -1094,11 +1098,15 @@ test("an ffmpeg or an ffprobe that cannot be started, or that does not answer as
       [`${tool} text with no #!`, ...given(text, printed(text, tool))],
       [`${tool} a script with no #! line whose program is not there`, ...given(bare, printed(bare, tool))],
       [`${tool} #! of a missing program`, ...given(script, lacking(tool, "#!/nonexistent/interpreter"))],
-      [`${tool} #! of a script whose #! program is missing`, ...given(nested, lacking(tool, `#!${script}`))],
+      // A #! line that names a path in this test's folder is tried where
+      // the system reads it whole, 255 bytes at most on Linux since 5.1,
+      // which a very long TMPDIR passes; a first line is quoted as the run
+      // quotes it, its middle left out past 200 characters.
+      ...(fits(`#!${script}`) ? [[`${tool} #! of a script whose #! program is missing`, ...given(nested, lacking(tool, `#!${script}`))]] : []),
       [`${tool} #! line ending in a carriage return`, ...given(crlf, lacking(tool, "#!/bin/sh\r"))],
-      [`${tool} #! of itself`, ...given(self, `did not run as ${tool}: the system could not start it: too many symbolic links encountered; its first line is "#!${self}"`)],
-      [`${tool} #! of a file that may not be run`, ...given(put("fileinterp", tool, `#!${at("not-a-program")}\n`), `did not run as ${tool}: the system could not start it: permission denied; its first line is "#!${at("not-a-program")}"`)],
-      [`${tool} #! of a folder`, ...given(put("dirinterp", tool, `#!${root}\n`), `did not run as ${tool}: the system could not start it: permission denied; its first line is "#!${root}"`)],
+      ...(fits(`#!${self}`) ? [[`${tool} #! of itself`, ...given(self, `did not run as ${tool}: the system could not start it: too many symbolic links encountered; its first line is ${quoted(`#!${self}`)}`)]] : []),
+      ...(fits(`#!${at("not-a-program")}`) ? [[`${tool} #! of a file that may not be run`, ...given(put("fileinterp", tool, `#!${at("not-a-program")}\n`), `did not run as ${tool}: the system could not start it: permission denied; its first line is ${quoted(`#!${at("not-a-program")}`)}`)]] : []),
+      ...(fits(`#!${root}`) ? [[`${tool} #! of a folder`, ...given(put("dirinterp", tool, `#!${root}\n`), `did not run as ${tool}: the system could not start it: permission denied; its first line is ${quoted(`#!${root}`)}`)]] : []),
       [`${tool} #! of a program env does not find`, ...given(viaEnv, printed(viaEnv, tool))],
       [`${tool} for Windows`, ...(handled("4d5a") ? given(windows, printed(windows, tool)) : [{ ...env, [variable]: windows }, shellRead(variable, windows, tool)])],
       [`${tool} for macOS`, { ...env, [variable]: put("macho", tool, Buffer.concat([Buffer.from("cffaedfe07000001030000000200000000", "hex"), Buffer.alloc(4096)])) }, shellRead(variable, at("macho", tool), tool)],
@@ -1110,9 +1118,11 @@ test("an ffmpeg or an ffprobe that cannot be started, or that does not answer as
       [`${tool} printing a line, then more than 1 MB`, ...given(flood, `did not run as ${tool}: it printed "first words" and went on past 1 MB, so it was stopped`)],
     );
     // What the program printed names the cause: env the program it did not
-    // find, the shell the program that is not there.
+    // find, the shell the program that is not there, after the script's
+    // path, which the run's words leave out of a line past 200 characters,
+    // as a long TMPDIR makes it.
     assert.match(printed(viaEnv, tool), /^did not run as \w+: it printed "[^"]*nothing-such-program/);
-    assert.match(printed(bare, tool), /^did not run as \w+: it printed "[^"]*\/nonexistent\/bin\/ffmpeg[^"]*" and exited with 127$/);
+    assert.match(printed(bare, tool), /^did not run as \w+: it printed (?:its path and then )?"[^"]*\/nonexistent\/bin\/ffmpeg[^"]*" and exited with 127$/);
     assert.match(printed(real[other], tool), new RegExp(`^did not run as ${tool}: it printed "${other} version `));
     // Execute bits this user may not use, and a folder this user may not
     // enter, which hold nothing back from root.
@@ -1146,7 +1156,12 @@ test("an ffmpeg or an ffprobe that cannot be started, or that does not answer as
         made.write(needed[0].replace("libavdevice", "libavdevicX"), needed.index, "latin1");
         const missing = put("libmiss", tool, made);
         const wrapper = put("wrap", tool, `#!/bin/sh\nexec "${missing}" "$@"\n`);
-        assert.match(printed(wrapper, tool), new RegExp(`it printed "${missing.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}: error while loading shared libraries: libavdevicX`));
+        // The loader's words name the file that is missing a library, as
+        // the system prints them, read whole: the run's quote of them keeps
+        // the start and the end of a line past 200 characters, which a
+        // long TMPDIR makes it.
+        const said = spawnSync(wrapper, ["-hide_banner", "-version"], { encoding: "utf8" }).stderr;
+        assert.ok(said.includes(`${missing}: error while loading shared libraries: libavdevicX`), said);
         cases.push([`${tool} needing a library that is not there`, ...given(missing, printed(missing, tool))], [`${tool} behind a wrapper, needing a library that is not there`, ...given(wrapper, printed(wrapper, tool))]);
       }
     }
@@ -1188,7 +1203,8 @@ test("an ffmpeg or an ffprobe that cannot be started, or that does not answer as
     ["a file that may not be run on PATH", { ...rest, PATH: `${at("ffmpeg-only")}:${at("plain")}` }, onPathIs("ffprobe", at("plain", "ffprobe"), "is not executable")],
     ["a link that leads nowhere on PATH", { ...rest, PATH: `${at("dangling")}:${at("probe-only")}` }, onPathIs("ffmpeg", at("dangling", "ffmpeg"), `is a link to ${at("nowhere", "ffmpeg")}, which is not there`)],
     ["a #! line ending in a carriage return on PATH", { ...rest, PATH: `${at("crlf")}:${at("probe-only")}` }, onPathIs("ffmpeg", crlf, lacking("ffmpeg", "#!/bin/sh\r"))],
-    ["a #! of a script whose #! program is missing on PATH", { ...rest, PATH: `${at("nested")}:${at("probe-only")}` }, onPathIs("ffmpeg", at("nested", "ffmpeg"), lacking("ffmpeg", `#!${at("badinterp", "ffmpeg")}`))],
+    // Where the system reads the nested script's #! line whole, as above.
+    ...(fits(`#!${at("badinterp", "ffmpeg")}`) ? [["a #! of a script whose #! program is missing on PATH", { ...rest, PATH: `${at("nested")}:${at("probe-only")}` }, onPathIs("ffmpeg", at("nested", "ffmpeg"), lacking("ffmpeg", `#!${at("badinterp", "ffmpeg")}`))]] : []),
     ["a folder, then a loop of links on PATH", { ...rest, PATH: `${at("folder")}:${at("loop")}:${path.dirname(real.ffmpeg)}` }, onPathIs("ffmpeg", at("loop", "ffmpeg"), "is a link that leads back to itself")],
     ["a text file first on PATH", { ...rest, PATH: `${at("text")}:${path.dirname(real.ffmpeg)}` }, onPathIs("ffmpeg", at("text", "ffmpeg"), printed(at("text", "ffmpeg")))],
   );
