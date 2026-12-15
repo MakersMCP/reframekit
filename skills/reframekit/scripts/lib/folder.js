@@ -482,14 +482,33 @@ function startOf(pid) {
   }
 }
 
+// Whether a process runs reframekit, as its command line tells: a word of
+// it is reframekit.js's path or reframekit's, as node, npx and the command
+// installed start it. null where that cannot be told.
+const KIT_WORD = /(?:^|[\\/])reframekit(?:\.js)?$/;
+function runsKit(pid) {
+  try {
+    if (process.platform === "linux") return fs.readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0").some((word) => KIT_WORD.test(word));
+    if (process.platform === "win32") return null;
+    const r = require("node:child_process").spawnSync("ps", ["-o", "command=", "-p", String(pid)], { encoding: "utf8", timeout: 10_000 });
+    return r.status === 0 ? r.stdout.trim().split(/\s+/).some((word) => KIT_WORD.test(word)) : null;
+  } catch {
+    return null;
+  }
+}
+
 // Whether the run an owner file names is still going on: its process is
-// there, on this machine, and it is that process, not a later one that
-// took its id after the run was killed (after a restart, say).
+// there, on this machine, it started when the owner file says, and it runs
+// reframekit. So neither a later process that took the id of a killed run
+// (after a restart, say) nor an owner file that says no start, or names
+// another process, as one put there with {"pid": 1} to stop every run in
+// the folder, counts: its hidden folder is removed as a killed run's. On
+// Windows, where a process's start cannot be told, a process of that id
+// counts, as a run there writes no start.
 function going(owner) {
   if (!owner || owner.host !== os.hostname() || typeof owner.pid !== "number" || owner.pid === process.pid || !alive(owner.pid)) return false;
-  if (typeof owner.started !== "string") return true;
-  const now = startOf(owner.pid);
-  return now === null || now === owner.started;
+  if (process.platform === "win32") return true;
+  return typeof owner.started === "string" && startOf(owner.pid) === owner.started && runsKit(owner.pid) === true;
 }
 
 // The hidden folders in `folder`: its folders named like one, never a
