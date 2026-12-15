@@ -11,7 +11,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
 const { probe, measureLength } = require("./ffmpeg");
-const { SOURCES, placeFor, NAMES, PLACES, shapeOf, safeAreaFor } = require("./places");
+const { SOURCES, placeFor, parsePlaces, NAMES, PLACES, shapeOf, safeAreaFor } = require("./places");
 const { readCaptions, boxesFor } = require("./captions");
 const { slug, readJson, marked, pathFrom, real, unwritable, reportWritten, firstMissing, removeCreated, turn, WHY } = require("./folder");
 const { layoutOf, cutText, strayText, MOST } = require("./mp4");
@@ -72,8 +72,9 @@ function checkFile(file, place, { info = null, layout = null } = {}) {
     add("size", ok ? "pass" : level(L.size), `${L.size.minWidth}x${L.size.minHeight} to ${L.size.maxWidth}x${L.size.maxHeight}`, `${w}x${h}`, L.size);
   }
   if (L.width) add("width", w <= L.width.max ? "pass" : level(L.width), `${L.width.max} px at most`, `${w} px`, L.width);
-  if (place.custom) add("size", w === place.width && h === place.height ? "pass" : "warn", `${place.width}x${place.height}`, `${w}x${h}`, null);
-  else if (!L.side && !L.size && !L.width) add("size", w >= place.width * 0.66 || h >= place.height * 0.66 ? "pass" : "warn", `about ${place.width}x${place.height}`, `${w}x${h}`, null);
+  if (place.custom) {
+    if (place.width) add("size", w === place.width && h === place.height ? "pass" : "warn", `${place.width}x${place.height}`, `${w}x${h}`, null);
+  } else if (!L.side && !L.size && !L.width) add("size", w >= place.width * 0.66 || h >= place.height * 0.66 ? "pass" : "warn", `about ${place.width}x${place.height}`, `${w}x${h}`, null);
   if (v.sar !== "1:1") add("square pixels", "warn", "1:1", v.sar, null);
   if (v.rotation) add("rotation", "warn", "none: the picture stored upright", `${v.rotation} degrees in the metadata`, null);
 
@@ -290,6 +291,25 @@ function writeReports(dir, report, md, target, shown = dir) {
   return json;
 }
 
+// The place a checked folder's formats.json gives a file: one of PLACES,
+// or a size as WxH, read as --for reads it (parsePlaces()), as a run reads
+// the places of the files it keeps (reframe.js keptEntry()), with that
+// size; any other is checked with no size asked for, by its name and its
+// label as formats.json gives them, which the reports write escaped. No
+// width or height formats.json gives is taken: they stood in CHECK.md's
+// table as they were, line breaks and links and all.
+function listedPlace(name, label) {
+  if (typeof name === "string" && Object.hasOwn(PLACES, name)) return placeFor(name);
+  if (typeof name === "string" && /^\d{2,5}x\d{2,5}$/.test(name)) {
+    try {
+      return parsePlaces(name)[0];
+    } catch {
+      // A size reframekit does not make, checked as any other name.
+    }
+  }
+  return { name: String(name), label: String(label || name), width: null, height: null, limits: {}, custom: true };
+}
+
 // The files a formats.json lists, each with the place to check it for
 // ([{ file, place }]), only those of `places` when given, or why they
 // cannot be read. Reads no video, so the dry run stops where the check
@@ -316,7 +336,7 @@ function listedFiles(formats, places = null) {
     // and no other.
     if (!f || typeof f.file !== "string" || !f.file) throw new Error(`${formats}: file ${i + 1} has no file name`);
     if (places && !places.some((p) => p.name === f.place)) continue;
-    const place = places ? places.find((p) => p.name === f.place) : Object.hasOwn(PLACES, f.place) ? placeFor(f.place) : { name: String(f.place), label: String(f.label || f.place), width: f.width, height: f.height, limits: {}, custom: true };
+    const place = places ? places.find((p) => p.name === f.place) : listedPlace(f.place, f.label);
     files.push({ file: path.join(base, path.basename(f.file)), place });
   }
   if (!files.length) throw new Error(`${formats} lists no file for ${places ? places.map((p) => p.name).join(", ") : "any place"}`);

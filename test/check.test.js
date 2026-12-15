@@ -1052,6 +1052,41 @@ test("a formats.json names files in its own folder only", () => {
   assert.match(bad.stderr, /file 1 has no file name/);
 });
 
+test("a checked folder's formats.json gives a file's size only by a place named as a size, read as --for reads it, and no width or height it gives is taken: what they hold reaches neither CHECK.md nor the summary nor check.json, and a place reframekit does not make is checked with no size asked for", () => {
+  const out = outDir("listed-sizes");
+  assert.equal(cli([fixture("twoShots"), "--for", "180x320", "--out", out]).status, 0);
+  const formats = JSON.parse(fs.readFileSync(path.join(out, "formats.json"), "utf8"));
+  const { file } = formats.files[0];
+  assert.equal(formats.files[0].place, "180x320");
+  // A width and a height that hold a line break, a Markdown heading and a
+  // link, an escape, a BEL and a bidi control, beside the place named as
+  // a size; and a copy of the file for a place reframekit does not make,
+  // with such a width.
+  const forged = "1\n# zq Heading [zq link](https://example.com/x) \x1b[2J\x07\u202e";
+  formats.files[0].width = forged;
+  formats.files[0].height = forged;
+  fs.copyFileSync(path.join(out, file), path.join(out, "other.mp4"));
+  formats.files.push({ file: "other.mp4", place: "zq", label: "zq", width: forged, height: 2 });
+  fs.writeFileSync(path.join(out, "formats.json"), JSON.stringify(formats, null, 2));
+  const raw = /zq Heading|zq link|\x1b|\x07|\u202e/;
+  for (const extra of [[], ["--json"]]) {
+    const r = cli(["check", out, ...extra]);
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.doesNotMatch(r.stdout + r.stderr, raw, extra.join(" "));
+  }
+  const md = fs.readFileSync(path.join(out, "CHECK.md"), "utf8");
+  assert.doesNotMatch(md, raw);
+  // The size asked for is the one the place's name gives, and the file
+  // has it; the place reframekit does not make asks for none.
+  assert.ok(md.includes(`## ${file} for 180x320: pass`), md);
+  assert.ok(md.includes("| size | pass | 180x320 | 180x320 |  |"), md);
+  const results = JSON.parse(fs.readFileSync(path.join(out, "check.json"), "utf8")).results;
+  assert.doesNotMatch(JSON.stringify(results), raw);
+  const other = results.find((x) => x.file === "other.mp4");
+  assert.deepEqual([other.place, other.label, other.pass], ["zq", "zq", true]);
+  assert.deepEqual(other.checks.filter((c) => /size|shape/.test(c.name) && c.name !== "file size"), []);
+});
+
 test("caption boxes follow libass when the script's PlayRes has another shape than the video, and emoji joined into one count once", () => {
   const { boxesFor, widthOf } = require("../skills/reframekit/scripts/lib/captions");
   // As ffmpeg writes an SRT out as ASS: 384x288, margins of 10.
