@@ -162,6 +162,18 @@ function normHex(value) {
   return `#${h.toLowerCase()}`;
 }
 
+// A file of the brand kit, read, or the refusal that names it: a
+// brand.json or a _brand.yml that is a folder, or that cannot be read,
+// refused in words that name it, where the system's own words name none.
+function brandText(file) {
+  try {
+    return fs.readFileSync(file, "utf8");
+  } catch (err) {
+    const { WHY } = require("./folder");
+    throw new Error(`Cannot read ${file}: ${err.code === "EISDIR" ? "it is a folder" : err.code === "ENOENT" ? "no such file" : WHY[err.code] || err.code || err.message}`);
+  }
+}
+
 // The background color of a brand kit: brand.json's surface color (the
 // page's ground) or _brand.yml's color.background. Given the folder, the
 // file or either file's path.
@@ -177,7 +189,7 @@ function brandColor(given) {
   const yml = file && /\.ya?ml$/i.test(file) ? file : path.join(dir, "_brand.yml");
   if (fs.existsSync(json) && (!file || file === json)) {
     let raw;
-    const text = fs.readFileSync(json, "utf8");
+    const text = brandText(json);
     try {
       raw = JSON.parse(text);
     } catch {
@@ -192,7 +204,7 @@ function brandColor(given) {
     if (logo) return { hex: logo, from: `${path.basename(json)} (the ground its logo sits on)` };
   }
   if (fs.existsSync(yml) && (!file || file === yml)) {
-    const text = fs.readFileSync(yml, "utf8");
+    const text = brandText(yml);
     // color: ... background: "#f6f5f1", at the color block's own level.
     const block = /^color:\s*\n((?:[ \t]+.*\n?|\s*\n)*)/m.exec(text);
     const m = block && /^[ \t]{2}background:\s*["']?(#?[0-9a-fA-F]{3,6})["']?\s*$/m.exec(block[1]);

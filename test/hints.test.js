@@ -180,6 +180,21 @@ test("the notes on a steps.json call it by its own name when that ends in .json,
   assert.deepEqual(stepsFor(video, { duration: 4, width: 640, height: 360 }), { file: path.join(dir, "named", "steps.json"), name: "steps.json", ignored: "its length, 9 s, is not the video's" });
 });
 
+test("a brand.json or a _brand.yml that is a folder is refused by its name, where the system's words named no file", () => {
+  for (const name of ["brand.json", "_brand.yml"]) {
+    const kit = path.join(dir, `folder-${name}`);
+    fs.mkdirSync(path.join(kit, name), { recursive: true });
+    assert.throws(() => brandColor(kit), { message: `Cannot read ${path.join(kit, name)}: it is a folder` });
+  }
+  // Through the kit, as --brand gives it.
+  const here = path.join(dir, "brand-folder-run");
+  fs.mkdirSync(path.join(here, "kit", "brand.json"), { recursive: true });
+  fs.copyFileSync(fixture("twoShots"), path.join(here, "film.mp4"));
+  const r = cli(["film.mp4", "--brand", "kit", "--pad", "brand", "--for", "180x180", "--out", "out"], { cwd: here });
+  assert.equal(r.status, 1, r.stderr);
+  assert.match(r.stderr, /^reframekit: Cannot read kit[\\/]brand\.json: it is a folder$/m);
+});
+
 test("the brand's background: brand.json's surface, else _brand.yml's color.background", () => {
   write("kit/brand.json", { version: 1, colors: [{ hex: "#1A6B45", role: "logo" }, { hex: "#F6F5F1", role: "surface" }] });
   assert.equal(brandColor(path.join(dir, "kit")).hex, "#f6f5f1");
