@@ -194,7 +194,9 @@ function otherCheck(dir, target, out = null) {
   if (!marked(earlier) || checkOf(earlier, dir, target)) return null;
   const shown = (file) => path.relative(process.cwd(), file) || file;
   const was = typeof earlier.checked === "string" ? shown(path.resolve(real(dir), earlier.checked)) : String((Array.isArray(earlier.results) && earlier.results[0] && earlier.results[0].file) || "another file");
-  return `${out || shown(dir)} holds the check of ${was}, not of ${shown(path.resolve(target))}. Give --out another folder.`;
+  // Cut as a refusal cuts a value of the parameters: check.json gives the
+  // first, and one written by hand can make it 100 KB long.
+  return `${out || shown(dir)} holds the check of ${cut(was)}, not of ${cut(shown(path.resolve(target)))}. Give --out another folder.`;
 }
 
 // Whether a check.json reframekit wrote in `dir` is of `target`: by where

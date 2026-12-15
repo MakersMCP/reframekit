@@ -303,6 +303,31 @@ test("two films of one name from two folders, as launch-film names every film, g
   assert.match(forced.stderr, /reframekit-film holds a run for acme\/film\.mp4, not for beta\/film\.mp4/);
 });
 
+test("the earlier run or check a folder holds is named in a refusal cut as a value of the parameters is cut, so a crop.json or a check.json written by hand that names a file of 100 KB gives a refusal of a few hundred bytes, on stderr and as JSON, where it gave one of 100 KB", () => {
+  const here = outDir("long-names");
+  fs.mkdirSync(here, { recursive: true });
+  fs.copyFileSync(fixture("twoShots"), path.join(here, "film.mp4"));
+  assert.equal(cli(["film.mp4", "--for", "360x640", "--plan", "--out", "plan"], { cwd: here }).status, 0);
+  const crop = path.join(here, "plan", "crop.json");
+  const raw = JSON.parse(fs.readFileSync(crop, "utf8"));
+  raw.source.file = `${"x".repeat(100000)}.mp4`;
+  fs.writeFileSync(crop, JSON.stringify(raw, null, 2));
+  fs.mkdirSync(path.join(here, "checks"));
+  fs.writeFileSync(path.join(here, "checks", "check.json"), JSON.stringify({ reframekit: "0.2.0", checked: `../${"y".repeat(100000)}.mp4` }));
+  for (const [args, said] of [
+    [["film.mp4", "--for", "360x640", "--plan", "--out", "plan"], `plan holds a run for ${path.join("plan", "x".repeat(95))}..., not for film.mp4. Pick another folder with --out.`],
+    [["check", "film.mp4", "--for", "youtube", "--out", "checks"], `checks holds the check of ${"y".repeat(100)}..., not of film.mp4. Give --out another folder.`],
+  ]) {
+    for (const json of [[], ["--json"]]) {
+      const r = cli([...args, ...json], { cwd: here });
+      assert.equal(r.status, 1, r.stderr.slice(0, 300));
+      assert.ok(r.stderr.endsWith(`reframekit: ${said}\n`), r.stderr.slice(-400));
+      assert.ok(r.stderr.length < 1000, `${r.stderr.length} bytes`);
+      assert.equal(r.stdout, json.length ? `${JSON.stringify({ ok: false, error: said })}\n` : "");
+    }
+  }
+});
+
 test("a video made again in its place keeps its folder, and the files made before it changed are said to be so", () => {
   const here = outDir("remade");
   fs.mkdirSync(here, { recursive: true });

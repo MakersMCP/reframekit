@@ -33,6 +33,7 @@ const path = require("node:path");
 const crypto = require("node:crypto");
 // What a run says when the system has no file descriptor to give it.
 const { SHORT } = require("./tools");
+const { cut } = require("./params");
 
 const STAGE = ".reframekit-";
 const SHEET = /^sheet(-\d+)?\.png$/;
@@ -553,13 +554,15 @@ const idOf = (file) => {
 // When the run a folder holds is of another video than `video`: that
 // video and this one, as the refusal names them, else null. The run's
 // video by where it is, so a film.mp4 of another folder is another video;
-// a run that recorded only the name, by its name.
+// a run that recorded only the name, by its name. Each is cut as a
+// refusal cuts a value of the parameters, as the folder's own files give
+// the first, and a crop.json written by hand can make it 100 KB long.
 function otherVideo(run, full, video) {
   const other = run.file ? run.file !== pathFrom(full, video) : Boolean(run.video) && run.video !== path.basename(video);
   if (!other) return null;
   const was = run.file ? path.relative(process.cwd(), path.resolve(real(full), run.file)) || run.file : run.video;
   const now = run.file ? path.relative(process.cwd(), path.resolve(video)) || video : path.basename(video);
-  return { was, now };
+  return { was: cut(was), now: cut(now) };
 }
 
 // Before any work: whether a run may write in `dir`. `writes(name)` gives
