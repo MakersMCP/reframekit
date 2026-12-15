@@ -364,6 +364,16 @@ test("README's Limits and SKILL.md say a path holding a control character, a lin
   assert.ok(skill.includes("- \"holds a line break or a control character\", \"a bidi control\", \"a tag character\" or \"a lone half of a surrogate pair\": reframekit prints the paths it is given as they are, so it refuses before any work a path that holds one, and writes it in the refusal as its escape, as `\\x0a` for a line feed. Ask the user to rename the file or the folder that holds it, or to copy the file to a path without it; for `--out`, give another folder."), "SKILL.md");
 });
 
+test("on POSIX a folder whose name ends in a backslash keeps it in the crop.json the run to render again names, a backslash being a letter of a POSIX name, and on Windows either separator at the end of a folder's path comes off", () => {
+  const { nextCommand } = require("../skills/reframekit/scripts/lib/report");
+  assert.equal(nextCommand({ program: "reframekit", video: "./film.mp4", dir: "./x\\", places: ["square"], platform: "linux" }), "reframekit ./film.mp4 --crop './x\\/crop.json' --for square --out './x\\'");
+  assert.equal(nextCommand({ program: "reframekit", video: "./film.mp4", dir: "./x/", places: ["square"], platform: "linux" }), "reframekit ./film.mp4 --crop ./x/crop.json --for square --out ./x/");
+  // On Windows a folder's path ends in either separator, and both come
+  // off.
+  assert.equal(nextCommand({ program: "reframekit", video: ".\\film.mp4", dir: ".\\x\\", places: ["square"], platform: "win32" }), "reframekit \".\\film.mp4\" --crop \".\\x\\crop.json\" --for square --out '.\\x\\'");
+  assert.equal(nextCommand({ program: "reframekit", video: ".\\film.mp4", dir: "./x/", places: ["square"], platform: "win32" }), "reframekit \".\\film.mp4\" --crop \"./x\\crop.json\" --for square --out ./x/");
+});
+
 test("options: places, sizes, times and the rest", () => {
   const o = parse(["film.mp4", "--for", "tiktok,1080x1350,Square", "--mode", "PAD", "--pad", "#0F172A", "--seconds", "1:30", "--lufs", "-16", "--fps", "30000/1001", "--cover=4.5s", "--no-trim", "--out", "x", "--json"]);
   assert.deepEqual(o.places.map((p) => p.name), ["tiktok", "1080x1350", "square"]);

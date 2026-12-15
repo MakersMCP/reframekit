@@ -731,6 +731,21 @@ test("the run FORMATS.md and the summary give keeps a name with a space, a quote
   assert.deepEqual(fs.readdirSync(start).sort(), ["--out=it's", "-h brand", "-it's my film"]);
 });
 
+test("on POSIX a folder whose name ends in a backslash keeps it in the run FORMATS.md gives, and made from the folder the plan was started in, that run renders crop.json into it", { skip: process.platform === "win32" }, () => {
+  const start = outDir("from-start-backslash");
+  fs.mkdirSync(start, { recursive: true });
+  fs.copyFileSync(fixture("twoShots"), path.join(start, "film.mp4"));
+  const plan = cli(["film.mp4", "--for", "180x180", "--plan", "--out", "x\\"], { cwd: start });
+  assert.equal(plan.status, 0, plan.stderr);
+  const next = plan.stdout.trim().split("\n").pop().trim();
+  assert.deepEqual(shellWords(next).slice(2), ["./film.mp4", "--crop", "./x\\/crop.json", "--for", "180x180", "--out", "./x\\"], next);
+  assert.ok(fs.readFileSync(path.join(start, "x\\", "FORMATS.md"), "utf8").includes(`- Then render, from the folder this plan was started in: \`${next}\`.\n`));
+  const made = madeFrom(start, next);
+  assert.equal(made.status, 0, `${next}\n${made.stderr}`);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(start, "x\\", "formats.json"), "utf8")).files.map((f) => f.file), ["180x180.mp4"]);
+  assert.deepEqual(fs.readdirSync(start).sort(), ["film.mp4", "x\\"]);
+});
+
 test("README and SKILL.md say the run a plan or a render prints is made from the folder it was started in, with its paths from there, and show it as a plan prints it", { skip: process.platform === "win32" }, () => {
   const readme = fs.readFileSync(path.join(__dirname, "..", "README.md"), "utf8").replace(/\s+/g, " ");
   const skill = fs.readFileSync(path.join(__dirname, "..", "skills", "reframekit", "SKILL.md"), "utf8").replace(/\s+/g, " ");

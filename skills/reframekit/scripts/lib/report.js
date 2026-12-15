@@ -124,10 +124,12 @@ const codeSpan = (text) => {
 // the files come out as this run made them: what goes behind a padded
 // picture, the length, the loudness and the frame rate. crop.json's path
 // is the folder's and its name, after the separator of the system the
-// command is for. A plan made with --mode fit needs no --mode, since its
-// crop.json says fit.
+// command is for, with the separators that end the folder's path taken
+// off first: / on POSIX, where a backslash is a letter of a name, as in a
+// folder named x\, and \ or / on Windows. A plan made with --mode fit
+// needs no --mode, since its crop.json says fit.
 function nextCommand({ program = "reframekit", video, dir, places, pad = null, brand = null, seconds = null, trim = true, lufs = null, fps = null, platform = process.platform }) {
-  const crop = `${dir.replace(/[\\/]+$/, "")}${platform === "win32" ? "\\" : "/"}crop.json`;
+  const crop = platform === "win32" ? `${dir.replace(/[\\/]+$/, "")}\\crop.json` : `${dir.replace(/\/+$/, "")}/crop.json`;
   const q = (word) => quote(word, platform);
   const words = [program, q(video), "--crop", q(crop), "--for", q(places.join(",")), "--out", q(dir)];
   if (brand) words.push("--brand", q(brand));
