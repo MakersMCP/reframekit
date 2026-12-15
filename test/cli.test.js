@@ -576,6 +576,47 @@ test("the names a folder's own files give, an earlier run's formats.json or crop
   }
 });
 
+test("the video's name in FORMATS.md's titles, its first line and its note on files made before the video changed, a plan's and a render's, and the captions file's name in CHECK.md are written as Markdown on one line, so a name that holds a link, code, emphasis, HTML or a heading's # adds none of them there (kit lessons 3.18)", { skip: process.platform === "win32" }, () => {
+  const here = outDir("markdown-names");
+  fs.mkdirSync(here, { recursive: true });
+  const name = "film [zq](zq.html) `zq` #1 *zq* <b>.mp4";
+  const written = "film \\[zq\\](zq.html) \\`zq\\` \\#1 \\*zq\\* \\<b\\>.mp4";
+  fs.copyFileSync(fixture("twoShots"), path.join(here, name));
+  // Each line of a report but those of its json block, which Markdown
+  // reads as code.
+  const prose = (file) => fs.readFileSync(file, "utf8").replace(/```json\n[^`]*```\n/g, "").split("\n");
+  const raw = /\[zq\]\(|`zq`|[^\\]\*zq|<b>/;
+  const formats = path.join(here, "out-md");
+  // A render, then the video made again in its place, a render of one of
+  // its places and a plan.
+  assert.equal(cli([name, "--for", "64x64,96x64", "--out", formats], { cwd: here }).status, 0);
+  let lines = prose(path.join(formats, "FORMATS.md"));
+  assert.equal(lines[0], `# ${written} for 2 places`);
+  assert.ok(lines.some((l) => l.startsWith(`From ${written}: `)), lines.join("\n"));
+  assert.deepEqual(lines.filter((l) => raw.test(l)), []);
+  ffmpeg(["-i", fixture("twoShots"), "-t", "3", "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p", "-c:a", "aac", "-y", path.join(here, name)]);
+  assert.equal(cli([name, "--for", "96x64", "--out", formats], { cwd: here }).status, 0);
+  lines = prose(path.join(formats, "FORMATS.md"));
+  assert.ok(lines.includes(`64x64.mp4 was made before ${written} changed, so it shows the video as it was then.`), lines.join("\n"));
+  assert.deepEqual(lines.filter((l) => raw.test(l)), []);
+  assert.equal(cli([name, "--for", "96x64", "--plan", "--out", formats], { cwd: here }).status, 0);
+  lines = prose(path.join(formats, "FORMATS.md"));
+  assert.equal(lines[0], `# The plan for ${written}`);
+  assert.ok(lines.some((l) => l.includes(`were made before ${written} changed.`)), lines.join("\n"));
+  assert.deepEqual(lines.filter((l) => raw.test(l)), []);
+  // The captions file's name in CHECK.md, for its timing alone (an SRT
+  // file) and for its place too (an ASS file).
+  for (const [file, text] of [["subs [zq](zq.html) `zq` *zq*.srt", "1\n00:00:00,500 --> 00:00:01,500\nHello\n"], ["subs [zq](zq.html) `zq` *zq*.ass", "[Script Info]\nPlayResX: 1080\nPlayResY: 1920\n[V4+ Styles]\nFormat: Name, Fontsize, Outline, Shadow, Alignment, MarginL, MarginR, MarginV\nStyle: Default,64,0,0,5,80,80,120\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:00.50,0:00:01.50,Default,,0,0,0,,Hello\n"]]) {
+    fs.writeFileSync(path.join(here, file), text);
+    const checked = path.join(here, `check-${path.extname(file).slice(1)}`);
+    const r = cli(["check", path.join(here, name), "--for", "tiktok", "--captions", file, "--out", checked], { cwd: here });
+    assert.ok([0, 1].includes(r.status), r.stdout + r.stderr);
+    const report = prose(path.join(checked, "CHECK.md"));
+    assert.ok(report.some((l) => l.includes("subs \\[zq\\](zq.html) \\`zq\\` \\*zq\\*.")), report.join("\n"));
+    assert.deepEqual(report.filter((l) => raw.test(l)), [], file);
+  }
+});
+
 test("README's Limits and SKILL.md say a path holding a control character, a line or paragraph separator, a bidi control, a tag character or a lone half of a surrogate pair is refused before any work, and SKILL.md has the assistant ask the user to rename it", () => {
   const readme = fs.readFileSync(path.join(__dirname, "..", "README.md"), "utf8").replace(/\s+/g, " ");
   const skill = fs.readFileSync(path.join(__dirname, "..", "skills", "reframekit", "SKILL.md"), "utf8").replace(/\s+/g, " ");

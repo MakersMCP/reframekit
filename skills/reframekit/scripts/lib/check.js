@@ -435,7 +435,9 @@ function checkMarkdown(r) {
   // one and the file says where its text sits (an ASS file); else only
   // their timing is checked.
   const placed = r.results.some((x) => x.checks.some((c) => c.name === "captions in the safe area" && c.status !== "info"));
-  const captions = !r.captions ? "" : placed ? `, and ${r.captions} for its timing and, for each 9:16 place, against its safe area` : `, and the timing of ${r.captions}`;
+  // The captions file as it was given, which can hold Markdown, on one
+  // line (kit lessons 3.18).
+  const captions = !r.captions ? "" : placed ? `, and ${md(r.captions)} for its timing and, for each 9:16 place, against its safe area` : `, and the timing of ${md(r.captions)}`;
   lines.push(`Each file was measured against its place's limits, as the place's own pages state them${captions}. Loudness, black, still and silent stretches are not checked here: launch-film's check measures them.`, "");
   for (const x of r.results) {
     const warned = x.checks.filter((c) => c.status === "warn").length;

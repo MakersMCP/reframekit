@@ -283,9 +283,11 @@ function formatsMarkdown(r, { modeNotes = [], next = null, program = "reframekit
   const lines = [];
   const made = r.files.filter((f) => !f.earlier);
   const kept = r.files.filter((f) => f.earlier);
-  lines.push(`# ${r.video} for ${made.length} ${made.length === 1 ? "place" : "places"}`, "");
+  // The video's name, which is the user's and can hold Markdown, written
+  // as the names a folder's files give are (kit lessons 3.18).
+  lines.push(`# ${md(r.video)} for ${made.length} ${made.length === 1 ? "place" : "places"}`, "");
   const s = r.source;
-  lines.push(`From ${r.video}: ${s.width}x${s.height} at ${s.fps} fps, ${secs(s.seconds)}, ${r.shots.length} ${r.shots.length === 1 ? "shot" : "shots"}${s.sound ? "" : ", no sound"}. ${r.mode === "fit" ? "Each file keeps the picture's own shape (--mode fit), as large as the place's frame allows." : `The windows follow what moves in each shot, not faces or objects, so look at ${names(sheets)} before the files go out.`}`, "");
+  lines.push(`From ${md(r.video)}: ${s.width}x${s.height} at ${s.fps} fps, ${secs(s.seconds)}, ${r.shots.length} ${r.shots.length === 1 ? "shot" : "shots"}${s.sound ? "" : ", no sound"}. ${r.mode === "fit" ? "Each file keeps the picture's own shape (--mode fit), as large as the place's frame allows." : `The windows follow what moves in each shot, not faces or objects, so look at ${names(sheets)} before the files go out.`}`, "");
   lines.push("| File | For | Size | Length | File size | Loudness | Limits |", "| --- | --- | --- | --- | --- | --- | --- |");
   for (const f of r.files) {
     const loud = f.lufs === null || f.lufs === undefined ? (s.sound ? "silent" : "no sound") : `${f.lufs.toFixed(1)} LUFS, ${f.truePeak.toFixed(1)} dBTP`;
@@ -311,7 +313,7 @@ function formatsMarkdown(r, { modeNotes = [], next = null, program = "reframekit
   if (made.length) lines.push("", [`Each file has a cover next to it, like ${made[0].cover}: the frame at ${secs(r.cover)} of that file.`, ...early.map((f) => `${f.file}'s cover is from ${secs(f.coverAt)}, ${coverWhy(f)}.`)].join(" "));
   if (kept.length) lines.push("", `${names(kept.map((f) => md(f.file)))} ${kept.length === 1 ? "was" : "were"} not made again: ${kept.length === 1 ? "it is" : "they are"} from an earlier run in this folder, for ${kept.length === 1 ? "a place" : "places"} this run was not asked for, and may come from other windows than these. Give ${kept.length === 1 ? "its place" : "their places"} in --for to make ${kept.length === 1 ? "it" : "them"} again.`);
   const before = kept.filter((f) => madeBefore(f, r));
-  if (before.length) lines.push("", `${names(before.map((f) => md(f.file)))} ${before.length === 1 ? "was" : "were"} made before ${r.video} changed, so ${before.length === 1 ? "it shows" : "they show"} the video as it was then.`);
+  if (before.length) lines.push("", `${names(before.map((f) => md(f.file)))} ${before.length === 1 ? "was" : "were"} made before ${md(r.video)} changed, so ${before.length === 1 ? "it shows" : "they show"} the video as it was then.`);
   if (removed.length) lines.push("", `Removed from the earlier run in this folder: ${names(removed.map(md))}${removed.some((n) => /^check\.json$|^CHECK\.md$|^reframekit-check-/.test(n)) ? " (its check was of the files made before this run; run reframekit check again)" : ""}.`);
   lines.push("");
 
@@ -436,13 +438,13 @@ function limitNotes(r) {
 function planMarkdown({ video, info, shots, shapes, cover, notes, mode, sheets, next, program = "reframekit", rendered = [], before = [], given = [] }) {
   const lines = [];
   const files = sheets.pages.map((s) => s.file);
-  lines.push(`# The plan for ${video}`, "");
+  lines.push(`# The plan for ${md(video)}`, "");
   lines.push(`${info.video.displayWidth}x${info.video.displayHeight}, ${secs(info.duration)}, ${shots.length} ${shots.length === 1 ? "shot" : "shots"}. Nothing was rendered for this plan.`, "");
   const frames = sheets.many ? "one of its frames" : shots.some((s) => s.end - s.start < 1.2) ? "one to three of its frames (one for a shot under 1.2 s)" : "three of its frames";
   lines.push(`Look at ${names(files)}: ${sheets.note ? `${sheets.drawn} of the shots` : "every shot"}, with each shape's window drawn on ${frames}. The windows follow what moves in each shot, not faces or objects, so check that each one holds what matters.${sheets.note ? ` ${sheets.note}` : ""}`, "");
   if (mode === "fit") lines.push("With --mode fit the windows are not used: every file keeps the picture's shape, as large as each place's frame allows. crop.json says so with its top mode, and renders that way with --crop; set that mode to windows to render the windows instead.", "");
   lines.push(`The covers will be the frame at ${secs(cover)}.`, "");
-  if (rendered.length) lines.push(`The files of an earlier render are still in this folder (${names(rendered.map(md))}). They were made before this plan; rendering it replaces those of the places it renders.${before.length ? ` ${names(before.map(md))} ${before.length === 1 ? "was" : "were"} made before ${video} changed.` : ""}`, "");
+  if (rendered.length) lines.push(`The files of an earlier render are still in this folder (${names(rendered.map(md))}). They were made before this plan; rendering it replaces those of the places it renders.${before.length ? ` ${names(before.map(md))} ${before.length === 1 ? "was" : "were"} made before ${md(video)} changed.` : ""}`, "");
   if (notes.length) {
     lines.push("## Notes", "");
     for (const n of notes) lines.push(`- ${n}`);
