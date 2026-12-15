@@ -101,10 +101,11 @@ claude plugin marketplace add MakersMCP/reframekit
 claude plugin install reframekit@reframekit
 ```
 
-In Codex it is a plugin as well:
+In Codex it is a plugin as well, in two steps:
 
 ```bash
 codex plugin marketplace add MakersMCP/reframekit
+codex plugin add reframekit@reframekit
 ```
 
 In GitHub Copilot CLI it takes the same two steps:

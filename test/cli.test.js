@@ -52,9 +52,10 @@ test("Claude Code's plugin manifest names the plugin as its marketplace entry an
   const gemini = require("../gemini-extension.json");
   assert.deepEqual(Object.keys(gemini), ["name", "version", "description"]);
   assert.deepEqual([gemini.name, gemini.description], [pkg.name, pkg.description]);
-  // README's install lines for Claude Code's and Codex's command lines.
+  // README's install lines for Claude Code's and Codex's command lines:
+  // the marketplace, then the plugin from it, each a line of its own.
   const readme = fs.readFileSync(path.join(__dirname, "..", "README.md"), "utf8");
-  for (const line of ["claude plugin marketplace add MakersMCP/reframekit", "codex plugin marketplace add MakersMCP/reframekit"]) assert.match(readme, new RegExp(`^${line}$`, "m"), line);
+  for (const lines of [["claude plugin marketplace add MakersMCP/reframekit", "claude plugin install reframekit@reframekit"], ["codex plugin marketplace add MakersMCP/reframekit", "codex plugin add reframekit@reframekit"]]) assert.match(readme, new RegExp(`^${lines.join("\n").replace(/[.*+?^${}()|[\]\\/]/g, "\\$&")}$`, "m"), lines.join(" then "));
 });
 
 test("the Agent Plugins manifest keeps to its closed schema", () => {
