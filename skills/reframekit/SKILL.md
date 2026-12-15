@@ -23,6 +23,8 @@ node <skill>/scripts/reframekit.js --params-once <that file>
 
 Every run goes this way: the parameters in a new file you write with your own file tool, and `--params-once` with that file's path, alone on the command line; reframekit reads the file and removes it before any other work, so write a new one for each run. Never type a name, a path or words from the user, a page or a file into a shell command. Each option below is the member named by its flag without the two dashes, its value as text or a number, a switch as true: `--for` is `for`, `--lufs -16` is `"lufs": -16`, `--no-trim` is `"no-trim": true` and `--plan` is `"plan": true`. `video` is the video's path; `command` is `check` for the check further down, with what it measures as `target`, and a reframe when left out.
 
+reframekit reads files on the disk, so a video at an address is one to have as a file first: ask the user to download it, or fetch it with your own fetch tool where that saves a file, and never type the address into a shell command, as with curl.
+
 `<skill>` is this skill's folder. The script needs Node 22 or newer and ffmpeg 4.4 or newer on the machine, in a build made with `--enable-gpl`, as Ubuntu's is; it installs nothing and needs no API key. Rendering is the slow part: a 20 second 1080p film takes about half a minute for all eight places on a fast machine, and a long video longer.
 
 - `for` takes tiktok, reels, shorts, youtube, x, linkedin, feed (4:5), square, all (the default) or a size such as 1080x1350, as text with commas between them or as a list.
