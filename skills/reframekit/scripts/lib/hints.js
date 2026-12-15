@@ -72,7 +72,9 @@ function timelineFor(video, duration) {
     return null;
   }
   if (!raw || !Array.isArray(raw.clips) || !raw.clips.length) return null;
-  if (Number(raw.seconds) > 0 && Math.abs(Number(raw.seconds) - duration) > 0.5) return { file, ignored: `its length, ${raw.seconds} s, is not the video's` };
+  // The length as the number it reads as, never as the file writes it, in
+  // which a line break and white space can stand around the digits.
+  if (Number(raw.seconds) > 0 && Math.abs(Number(raw.seconds) - duration) > 0.5) return { file, ignored: `its length, ${Number(raw.seconds)} s, is not the video's` };
   const cuts = raw.clips.map((c) => Number(c && c.start)).filter((t) => Number.isFinite(t) && t > 0.05 && t < duration - 0.05);
   return { file, cuts: cuts.map((at) => ({ at, span: LAUNCH_FILM_FADE, from: "timeline" })), clips: raw.clips };
 }
@@ -111,8 +113,9 @@ function stepsFor(video, { given = "", read = null, duration, width, height } = 
   const vw = Number(raw.video.width) || width;
   const vh = Number(raw.video.height) || height;
   if (Math.abs(Number(raw.video.duration) - duration) > 0.5) {
-    if (!given) return { file, name, ignored: `its length, ${raw.video.duration} s, is not the video's` };
-    notes.push(`${name} says the demo is ${raw.video.duration} s long, the video is ${duration.toFixed(2)} s; its times are used as they are.`);
+    const length = Number(raw.video.duration);
+    if (!given) return { file, name, ignored: `its length, ${length} s, is not the video's` };
+    notes.push(`${name} says the demo is ${length} s long, the video is ${duration.toFixed(2)} s; its times are used as they are.`);
   }
   // Its pixels scaled to the video's, when the video was resized since.
   const kx = width / vw;

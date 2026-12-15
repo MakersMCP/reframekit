@@ -142,6 +142,20 @@ test("the note on presses whose place is not two numbers names their steps by th
   assert.doesNotMatch(md + r.stdout, /zq|\u202e|\ud83d/);
 });
 
+test("a length a timeline or a steps.json gives is said as the number it reads as, never as the file writes it, where a line break and white space can stand around its digits", () => {
+  const film = path.join(dir, "lengths", "film.mp4");
+  fs.mkdirSync(path.dirname(film), { recursive: true });
+  // A length that reads as no number is not compared.
+  write("lengths/film.timeline.json", { seconds: "\n\n9\n# zq", clips: [{ start: 0 }] });
+  assert.equal(timelineFor(film, 4).ignored, undefined);
+  write("lengths/film.timeline.json", { seconds: "\n\n9\n", clips: [{ start: 0 }, { start: 2 }] });
+  assert.equal(timelineFor(film, 4).ignored, "its length, 9 s, is not the video's");
+  const raw = { kind: "demo", video: { file: "film.mp4", width: 640, height: 360, duration: " \t9\r\n" }, pages: [{ start: 0 }], steps: [] };
+  assert.deepEqual(stepsFor(film, { given: "/dev/fd/63", read: raw, duration: 4, width: 640, height: 360 }).notes, ["steps.json says the demo is 9 s long, the video is 4.00 s; its times are used as they are."]);
+  write("lengths/steps.json", raw);
+  assert.equal(stepsFor(film, { duration: 4, width: 640, height: 360 }).ignored, "its length, 9 s, is not the video's");
+});
+
 test("a steps.json given with --steps through a pipe, as <(...) gives one, is read once and used, by a dry run and a run alike", { skip: process.platform === "win32" }, () => {
   const video = path.join(dir, "piped", "vid.mp4");
   fs.mkdirSync(path.dirname(video), { recursive: true });
