@@ -94,6 +94,19 @@ That covers Claude Code, Codex, Cursor and the other agents the [`skills`](https
 /plugin install reframekit@reframekit
 ```
 
+or from a shell:
+
+```bash
+claude plugin marketplace add MakersMCP/reframekit
+claude plugin install reframekit@reframekit
+```
+
+In Codex it is a plugin as well:
+
+```bash
+codex plugin marketplace add MakersMCP/reframekit
+```
+
 In GitHub Copilot CLI it takes the same two steps:
 
 ```bash

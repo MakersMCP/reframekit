@@ -18,10 +18,44 @@ test("the skill folder carries its own version, the same as the package's and ev
   assert.equal(version, require("../package-lock.json").version);
   assert.equal(version, require("../package-lock.json").packages[""].version);
   assert.equal(version, require("../.claude-plugin/marketplace.json").plugins[0].version);
+  // Claude Code's own manifest, whose version wins over the marketplace
+  // entry's, beside it, and Gemini CLI's extension file.
+  assert.equal(version, require("../.claude-plugin/plugin.json").version);
+  assert.equal(version, require("../gemini-extension.json").version);
   assert.equal(version, require("../.codex-plugin/plugin.json").version);
   assert.equal(version, require("../plugin.json").version);
+  // publish.yml holds each of them to the release's tag.
+  const publish = fs.readFileSync(path.join(__dirname, "..", ".github", "workflows", "publish.yml"), "utf8");
+  assert.ok(publish.includes("for file in .claude-plugin/marketplace.json .claude-plugin/plugin.json .codex-plugin/plugin.json plugin.json gemini-extension.json; do"), "publish.yml's tag check");
 });
 
+test("Claude Code's plugin manifest names the plugin as its marketplace entry and the package do, with no component of its own, and Gemini CLI's extension file names it as the package does", () => {
+  const manifest = require("../.claude-plugin/plugin.json");
+  const entry = require("../.claude-plugin/marketplace.json").plugins[0];
+  const pkg = require("../package.json");
+  assert.deepEqual(Object.keys(manifest), ["name", "version", "description", "author", "homepage", "repository", "license", "keywords"]);
+  assert.equal(manifest.name, pkg.name);
+  assert.equal(manifest.name, entry.name);
+  assert.equal(manifest.description, pkg.description);
+  assert.deepEqual(manifest.author, { name: "Emin Budak", url: "https://eminbudak.com" });
+  assert.equal(manifest.homepage, entry.homepage);
+  assert.equal(manifest.repository, entry.repository);
+  assert.equal(manifest.license, pkg.license);
+  assert.deepEqual(manifest.keywords, require("../plugin.json").keywords);
+  // The skill comes from the marketplace entry's skills, which Claude Code
+  // adds to a manifest that declares none; strict: false beside them is a
+  // conflict Claude Code refuses to load the plugin for.
+  assert.deepEqual(entry.skills, ["./skills/reframekit"]);
+  assert.equal("strict" in entry, false);
+  assert.ok(fs.existsSync(path.join(__dirname, "..", "skills", "reframekit", "SKILL.md")));
+  // Gemini CLI reads the skills/ folder beside its extension file.
+  const gemini = require("../gemini-extension.json");
+  assert.deepEqual(Object.keys(gemini), ["name", "version", "description"]);
+  assert.deepEqual([gemini.name, gemini.description], [pkg.name, pkg.description]);
+  // README's install lines for Claude Code's and Codex's command lines.
+  const readme = fs.readFileSync(path.join(__dirname, "..", "README.md"), "utf8");
+  for (const line of ["claude plugin marketplace add MakersMCP/reframekit", "codex plugin marketplace add MakersMCP/reframekit"]) assert.match(readme, new RegExp(`^${line}$`, "m"), line);
+});
 
 test("the Agent Plugins manifest keeps to its closed schema", () => {
   const manifest = require("../plugin.json");
