@@ -4,9 +4,15 @@
 
 Turn one finished video into the version each place takes: 9:16 for TikTok, Reels and Shorts, 4:5 for the feeds, 1:1, and 16:9 for YouTube, X and LinkedIn. In each shot the crop follows what moves; a shot whose action or words are wider than the crop is shown whole on a blurred copy of itself instead. Every file is cut at a shot change to the place's length, kept under its file size limit and set to -14 LUFS, and gets a cover.
 
-```bash
-npx reframekit@latest film.mp4
+```json
+{"video": "film.mp4"}
 ```
+
+```bash
+npx reframekit@latest --params-once job.json
+```
+
+The parameters go as one JSON object in a file, here job.json, which `--params-once` reads and removes before any other work, so the names of your files and folders stay off every command line, where other users of the machine can read them and a shell would act on them; the run is the same in bash, PowerShell and cmd.exe, as the file's name is yours. The absolute paths of your files and of the output folder can still stand on the command lines of the ffprobe and ffmpeg it runs, which take files by their paths. An assistant writes that file with its own file tool and never types a value from you, a page or a file into a shell. Each option is the member named by its flag without the two dashes, as `for` for `--for` or `"no-trim": true` for `--no-trim`; `video` is the video, and `command` is `check` for the check, with what it measures as `target`. People typing their own file names can give the same as flags, as Use it from the command line shows.
 
 ![One launch film in 16:9, 9:16, 4:5 and 1:1: the title shot padded, the logo shot cropped](.github/assets/formats.jpg)
 
@@ -99,7 +105,7 @@ Then ask as usual:
 
 > Make the TikTok, Reels and square versions of launch.mp4
 
-The skill carries its own script, so it installs nothing else and needs no API key.
+The skill carries its own script, so it installs nothing else and needs no API key, and has your agent run it with `--params-once`, as above.
 
 ## Use it from the command line
 
@@ -107,6 +113,7 @@ The skill carries its own script, so it installs nothing else and needs no API k
 npx reframekit@latest <video> [options]
 npx reframekit@latest <video> --plan [options]
 npx reframekit@latest check <folder|formats.json|file.mp4> [options]
+npx reframekit@latest --params - | --params-once <file> | --params <file>
 
 Options:
   --for <places>     any of tiktok, reels, shorts, youtube, x, linkedin,
@@ -161,9 +168,11 @@ Check options:
   It exits with 1 when a file fails a place's limits.
 ```
 
-Quote a color that starts with `#`, as `--pad '#0f172a'`: a shell takes an unquoted `#` for the start of a comment and drops the rest.
+The options can come as one JSON object instead, alone on the command line: `--params -` reads it from stdin, `--params-once <file>` from a file it removes before any other work, and `--params <file>` from a file it keeps, as a job file of your own. Its members are `command` (`reframe`, the default, or `check`), `video`, `target` (what a check measures), `plan` and each option by its flag's name without the two dashes, a value as text, `for` as text or a list of places, `seconds`, `cover`, `lufs` and `fps` as text or a number (a time as that many seconds) and a switch as true or false, so `{"video": "film.mp4", "for": ["tiktok", "square"], "lufs": -16, "plan": true}` is `film.mp4 --for tiktok,square --lufs -16 --plan` and `{"command": "check", "target": "reframekit-film", "captions": "captions.ass"}` is `check reframekit-film --captions captions.ass`; a member no option has, `help`, `version` and a value of another kind are refused with exit code 2, in the words the flag's own refusal uses, on one line with no usage after it; asked for JSON (`"json": true`, or `--json` before any `--`), a refusal goes to stdout as JSON too, after flags as well since 0.2.0. stdin is read to its end within 120 s and 64 MiB, and never from a terminal; a file only as a regular file of 64 MiB at most, not a link, owned by the user who runs reframekit (on Windows the owner is not checked); and a `--params-once` file that cannot be removed refuses the run. A value from the parameters is never read as an option, so a video named `-h` or `--out=x` is that video. Before any other check, a path of more than 4096 bytes, which names no file, `--for` of more than 4096 bytes and `--cuts` given as seconds of more than 1 MiB are refused, a flag's value as the parameters', where a word of a command line could hold 128 KiB and the parameters hold 64 MiB. `--` ends the options on the command line: the word after it is the video, or what a check measures, so a name that starts with a dash, or a video named `check`, can follow it, where 0.1.5 refused `--` and took `-h`, `--help`, `-v` and `--version` for the help and the version wherever they stood. Before it they still are, and any other name that starts with a dash is refused as an option reframekit does not know.
 
-Some runs:
+Quote a color that starts with `#`, as `--pad '#0f172a'`: a shell takes an unquoted `#` for the start of a comment and drops the rest. In the parameters it is text like any other, as `"pad": "#0f172a"`.
+
+Some runs, typed with the names of your own files:
 
 ```bash
 npx reframekit@latest film.mp4 --for tiktok,reels,square
