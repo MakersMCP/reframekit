@@ -731,6 +731,26 @@ test("the run FORMATS.md and the summary give keeps a name with a space, a quote
   assert.deepEqual(fs.readdirSync(start).sort(), ["--out=it's", "-h brand", "-it's my film"]);
 });
 
+test("README and SKILL.md say the run a plan or a render prints is made from the folder it was started in, with its paths from there, and show it as a plan prints it", { skip: process.platform === "win32" }, () => {
+  const readme = fs.readFileSync(path.join(__dirname, "..", "README.md"), "utf8").replace(/\s+/g, " ");
+  const skill = fs.readFileSync(path.join(__dirname, "..", "skills", "reframekit", "SKILL.md"), "utf8").replace(/\s+/g, " ");
+  assert.ok(readme.includes("Then render it again with the command the run printed, which `FORMATS.md` gives too, from the folder the run was started in."), "README");
+  assert.ok(readme.includes("gives the video, crop.json, the folder and the brand kit by their paths from that folder, each after `./`, or `../` where it leads out of that folder (`.\\` and `..\\` on Windows, where a file on another drive keeps its whole path), so it names none of the folders above that one and no name reads as an option,"), "README");
+  assert.ok(skill.includes("4. Render with the edited plan, using the command the plan printed (FORMATS.md gives it too), from the folder the plan was started in. It starts with node and this script's path, gives the video, crop.json, the folder and any `--brand` by their paths from that folder, each after `./`, or `../` where it leads out of it,"), "SKILL.md");
+  // The runs they show are those a plan of film.mp4 prints, started in the
+  // folder that holds it, with the program as each of them names it.
+  const here = outDir("docs-runs");
+  fs.mkdirSync(here, { recursive: true });
+  fs.copyFileSync(fixture("twoShots"), path.join(here, "film.mp4"));
+  const printed = (args) => {
+    const r = cli(["film.mp4", ...args, "--plan"], { cwd: here });
+    assert.equal(r.status, 0, r.stderr);
+    return shellWords(r.stdout.trim().split("\n").pop().trim()).slice(2).join(" ");
+  };
+  assert.ok(readme.includes(`\`reframekit ${printed(["--for", "tiktok,square", "--lufs", "-16"])}\``), "README's run");
+  assert.ok(skill.includes(`\`node <skill>/scripts/reframekit.js ${printed(["--for", "tiktok,reels,square", "--out", "video/formats"])}\``), "SKILL.md's run");
+});
+
 test("a file too short for its place is said to be so, not cut; a video cut short is refused, and one whose index states a length its picture and sound do not reach gets a note", () => {
   const out = outDir("short-reels");
   const short = path.join(dir, "short2.mp4");
