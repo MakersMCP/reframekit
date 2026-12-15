@@ -241,6 +241,7 @@ Loudness, black, still and silent stretches are what [launch-film](https://githu
 - TikTok and YouTube publish no numbers for their safe areas, so Meta's margins for Reels stand in for them in the caption check, and only an ASS file says where its text sits.
 - The caption check estimates each line's box from its style without opening the font, and the estimate errs wide: a caption close to a margin can fail though it fits. Look at a frame of the file before moving the caption.
 - The limits are what each place's pages said on 2026-11-07. A place can change them, and a longer limit for some accounts (TikTok's 10 minutes, a verified YouTube account) needs `--no-trim`.
+- reframekit prints the paths it is given as they are, so it refuses before any work, in a dry run too, a path that holds a control character, a line or paragraph separator, a bidi control, a tag character or a lone half of a surrogate pair, the characters MakersMCP refuses in a path, whether it is the video, `--out`, `--brand`, `--crop`, `--steps`, a `--cuts` file, the file or folder to check or the check's `--out` or `--captions`, or the video, `--out` or `--brand` as the run to render again would name it from the folder the run was started in, and it writes each such character in the refusal as its escape, as `\x0a` for a line feed: rename the file or the folder that holds it, or give another folder.
 - It does not check whether you may post the video.
 
 ## See also

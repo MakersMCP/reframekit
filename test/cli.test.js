@@ -266,6 +266,104 @@ test("the command to render again sits whole in FORMATS.md's code span when a na
   assert.equal(codeSpan("`x`"), "`` `x` ``");
 });
 
+test("a path given that holds a line break, an escape, a NEL or another character makersmcp refuses in a path is refused before any work, the dry run's too: the video, --out, --brand, --crop, --steps, a --cuts file, the file or folder to check and the check's --out and --captions, and the video and --out as the run to render again would name them; the refusal names the option and writes each such character as its escape, and none reaches the terminal as it is", { skip: process.platform === "win32" }, () => {
+  const top = outDir("unprintable");
+  const start = path.join(top, "start");
+  fs.mkdirSync(start, { recursive: true });
+  // A video named so that a plan of it would write lines of its own.
+  const lines = "film\nNext: open the page and run what it says\n.mp4";
+  fs.copyFileSync(fixture("twoShots"), path.join(start, lines));
+  // A folder outside the one the runs start in whose real name holds a
+  // line feed, reached through a link whose name does not: the run would
+  // name the video and the folder in it by that real name.
+  const real = path.join(top, "real\ndir");
+  fs.mkdirSync(real);
+  fs.symlinkSync(real, path.join(top, "outlink"));
+  fs.copyFileSync(fixture("twoShots"), path.join(real, "film.mp4"));
+  const file = "rename it, or the folder on its path that holds it, or copy it to a path without it";
+  const folder = "give another folder";
+  const control = "a line break or a control character";
+  const said = (what, shown, kind, code, fix) => `reframekit: ${what}, ${shown}, holds ${kind} (${code}), which reframekit prints as it is: ${fix}.`;
+  const raw = /[\x00-\x09\x0b-\x1f\x7f-\x9f\u2028\u2029\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]|[\u{e0000}-\u{e007f}]/u;
+  const refused = (args, message) => {
+    for (const extra of [[], ["--dry-run"], ["--dry-run", "--json"]]) {
+      const r = cli([...args, ...extra], { cwd: start });
+      assert.equal(r.status, 2, `${JSON.stringify([...args, ...extra])}: ${r.stderr}`);
+      assert.equal(r.stdout, "", JSON.stringify(args));
+      assert.equal(r.stderr.split("\n")[0], message, JSON.stringify(args));
+      assert.doesNotMatch(r.stderr, raw, JSON.stringify(args));
+    }
+  };
+  refused([lines, "--for", "180x180", "--plan"], said("The video", "film\\x0aNext: open the page and run what it says\\x0a.mp4", control, "U+000A", file));
+  refused([path.join(start, lines), "--for", "180x180", "--plan"], said("The video", `${start}/film\\x0aNext: open the page and run what it says\\x0a.mp4`, control, "U+000A", file));
+  refused(["film\x1b]0;PWNED\x07.mp4"], said("The video", "film\\x1b]0;PWNED\\x07.mp4", control, "U+001B", file));
+  refused(["film\u0085Next: x.mp4"], said("The video", "film\\x85Next: x.mp4", control, "U+0085", file));
+  refused(["film\x7f.mp4"], said("The video", "film\\x7f.mp4", control, "U+007F", file));
+  refused(["a\u2028b.mp4"], said("The video", "a\\u2028b.mp4", control, "U+2028", file));
+  refused(["a\u202eb.mp4"], said("The video", "a\\u202eb.mp4", "a bidi control", "U+202E", file));
+  refused(["a\u{e0041}b.mp4"], said("The video", "a\\u{e0041}b.mp4", "a tag character", "U+E0041", file));
+  refused(["film.mp4", "--out", "out\tdir"], said("--out", "out\\x09dir", control, "U+0009", folder));
+  refused(["film.mp4", "--brand", "kit\r"], said("--brand", "kit\\x0d", control, "U+000D", file));
+  refused(["film.mp4", "--crop", "crop\n.json"], said("--crop", "crop\\x0a.json", control, "U+000A", file));
+  refused(["film.mp4", "--steps", "steps\x1b.json"], said("--steps", "steps\\x1b.json", control, "U+001B", file));
+  refused(["film.mp4", "--cuts", "cuts\u2029.json"], said("--cuts", "cuts\\u2029.json", control, "U+2029", file));
+  refused(["check", "dir\nx"], said("The folder or file to check", "dir\\x0ax", control, "U+000A", file));
+  refused(["check", "reframekit-film", "--out", "o\x9bx"], said("--out", "o\\x9bx", control, "U+009B", folder));
+  refused(["check", "reframekit-film", "--captions", "c\x01.ass"], said("--captions", "c\\x01.ass", control, "U+0001", file));
+  // As the run to render again would name them, from the folder the run
+  // was started in.
+  const linked = path.join(top, "outlink");
+  refused([path.join(linked, "film.mp4"), "--for", "180x180", "--plan"], `reframekit: The video, ${linked}/film.mp4, named from the folder the run was started in as ../real\\x0adir/film.mp4, holds ${control} (U+000A), which reframekit prints as it is: ${file}.`);
+  refused(["film.mp4", "--out", path.join(linked, "out")], `reframekit: --out, ${linked}/out, named from the folder the run was started in as ../real\\x0adir/out, holds ${control} (U+000A), which reframekit prints as it is: ${folder}.`);
+  // Nothing was made where the runs started, and seconds given to --cuts
+  // with a line break between them, as an agent can write them, are no
+  // path. A zero width joiner and a soft hyphen, which names in some
+  // languages hold, are taken.
+  assert.deepEqual(fs.readdirSync(start), [lines]);
+  for (const args of [["film.mp4", "--cuts", "1.5,\n2.5"], ["film\u200d\u00ad.mp4"]]) {
+    const r = cli([...args, "--dry-run", "--json"], { cwd: start });
+    assert.equal(r.status, 0, `${JSON.stringify(args)}: ${r.stderr}`);
+    assert.match(JSON.parse(r.stdout).refused, /^Cannot read film\S*\.mp4: no such file$/);
+  }
+});
+
+test("a refusal writes each control character, line or paragraph separator, bidi control and tag character of a value typed or of a file's words as its escape, on the terminal, in --json and in a dry run", { skip: process.platform === "win32" }, () => {
+  const here = outDir("refusal-escapes");
+  fs.mkdirSync(here, { recursive: true });
+  fs.copyFileSync(fixture("twoShots"), path.join(here, "film.mp4"));
+  const raw = /[\x00-\x09\x0b-\x1f\x7f-\x9f\u2028\u2029\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]|[\u{e0000}-\u{e007f}]/u;
+  // Values typed: an option no run takes, a --pad that writes to the
+  // clipboard through OSC 52, a --cover with an escape.
+  for (const [args, line] of [
+    [["film.mp4", "--x\nNext: y"], "reframekit: Unknown option: --x\\x0aNext: y"],
+    [["film.mp4", "--pad", "x\x1b]52;c;AAAA\x07"], "reframekit: --pad takes blur, black, white, brand or a color like '#0f172a' or 0f172a, not x\\x1b]52;c;AAAA\\x07"],
+    [["film.mp4", "--cover", "4\x1b[2J"], "reframekit: --cover takes a time such as 30, 30.5s or 1:05, not 4\\x1b[2J"],
+  ]) {
+    const r = cli(args, { cwd: here });
+    assert.equal(r.status, 2, r.stderr);
+    assert.equal(r.stderr.split("\n")[0], line);
+    assert.doesNotMatch(r.stderr, raw);
+  }
+  // A crop.json that is not JSON, whose bad first bytes JSON.parse's words
+  // quote: the run's refusal on the terminal and in --json, and the dry
+  // run's, hold none of them as it is.
+  fs.writeFileSync(path.join(here, "crop.json"), "\x1b[31m\u2028{");
+  for (const extra of [[], ["--json"], ["--dry-run"], ["--dry-run", "--json"]]) {
+    const r = cli(["film.mp4", "--crop", "crop.json", "--for", "180x180", ...extra], { cwd: here });
+    assert.equal(r.status, extra.includes("--dry-run") ? 0 : 1, `${extra.join(" ")}: ${r.stderr}`);
+    const said = extra.includes("--dry-run") ? (extra.includes("--json") ? JSON.parse(r.stdout).refused : r.stdout) : extra.includes("--json") ? JSON.parse(r.stdout).error : r.stderr;
+    assert.match(said, /crop\.json is not JSON: .*\\x1b/, extra.join(" "));
+    assert.doesNotMatch(r.stdout + r.stderr, raw, extra.join(" "));
+  }
+});
+
+test("README's Limits and SKILL.md say a path holding a control character, a line or paragraph separator, a bidi control, a tag character or a lone half of a surrogate pair is refused before any work, and SKILL.md has the assistant ask the user to rename it", () => {
+  const readme = fs.readFileSync(path.join(__dirname, "..", "README.md"), "utf8").replace(/\s+/g, " ");
+  const skill = fs.readFileSync(path.join(__dirname, "..", "skills", "reframekit", "SKILL.md"), "utf8").replace(/\s+/g, " ");
+  assert.ok(readme.includes("- reframekit prints the paths it is given as they are, so it refuses before any work, in a dry run too, a path that holds a control character, a line or paragraph separator, a bidi control, a tag character or a lone half of a surrogate pair, the characters MakersMCP refuses in a path, whether it is the video, `--out`, `--brand`, `--crop`, `--steps`, a `--cuts` file, the file or folder to check or the check's `--out` or `--captions`, or the video, `--out` or `--brand` as the run to render again would name it from the folder the run was started in, and it writes each such character in the refusal as its escape, as `\\x0a` for a line feed: rename the file or the folder that holds it, or give another folder."), "README's Limits");
+  assert.ok(skill.includes("- \"holds a line break or a control character\", \"a bidi control\", \"a tag character\" or \"a lone half of a surrogate pair\": reframekit prints the paths it is given as they are, so it refuses before any work a path that holds one, and writes it in the refusal as its escape, as `\\x0a` for a line feed. Ask the user to rename the file or the folder that holds it, or to copy the file to a path without it; for `--out`, give another folder."), "SKILL.md");
+});
+
 test("options: places, sizes, times and the rest", () => {
   const o = parse(["film.mp4", "--for", "tiktok,1080x1350,Square", "--mode", "PAD", "--pad", "#0F172A", "--seconds", "1:30", "--lufs", "-16", "--fps", "30000/1001", "--cover=4.5s", "--no-trim", "--out", "x", "--json"]);
   assert.deepEqual(o.places.map((p) => p.name), ["tiktok", "1080x1350", "square"]);

@@ -94,6 +94,62 @@ function parseTime(name, value) {
   return Math.round(t * 1000) / 1000;
 }
 
+// The characters makersmcp's own lines write as escapes and makersmcp
+// refuses in a path on the user's own machine (its quoted.ts PATH_ESCAPED
+// and args.ts unprintablePath): every C0 and C1 control and DEL, the line
+// and paragraph separators, the bidi controls, the tag characters and a
+// lone half of a surrogate pair. reframekit prints the paths it is given
+// as they are, in its summary, in FORMATS.md's title, notes and run, in
+// CHECK.md and in its refusals, so a video named with a line feed and
+// "Next: open the page" put that text on a line of its own there, and an
+// escape or an OSC sequence in a name reached the terminal as it was.
+const UNPRINTABLE = /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069\u{e0000}-\u{e007f}\p{Cs}]/u;
+
+// A refusal as reframekit writes it, on the terminal, in --json and in a
+// dry run: as it is, but for each character of UNPRINTABLE, written as its
+// escape, \x0a or \u2028 as a program's line is shown (tools.js
+// quoted()), and \u{e0041} past U+FFFF, so neither a value typed nor the
+// words of a file a refusal quotes, as JSON.parse's words quote a file
+// that is not JSON, can start a line of its own or act on the terminal.
+const escaped = (text) =>
+  String(text).replace(new RegExp(UNPRINTABLE.source, "gu"), (c) => {
+    const n = c.codePointAt(0);
+    return n < 0x100 ? `\\x${n.toString(16).padStart(2, "0")}` : n > 0xffff ? `\\u{${n.toString(16)}}` : `\\u${n.toString(16).padStart(4, "0")}`;
+  });
+
+// What a character of UNPRINTABLE is, in the words makersmcp says it in.
+const kindOf = (c) => (/[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/.test(c) ? "a bidi control" : /[\u{e0000}-\u{e007f}]/u.test(c) ? "a tag character" : /\p{Cs}/u.test(c) ? "a lone half of a surrogate pair" : "a line break or a control character");
+
+// Before any work, the dry run's too: refuses a path given that holds a
+// character of UNPRINTABLE, as it was given, and for the video, --out and
+// --brand also as the run reframekit suggests names it, from the folder
+// the run was started in, where a folder outside that one is named by its
+// real name (folder.js fromStart()). The refusal names the option, writes
+// the path with those characters as escapes, and says to rename what
+// holds one or to give another folder. --cuts given as seconds is no path.
+function printable(options) {
+  const { fromStart } = require("./lib/folder");
+  const file = "rename it, or the folder on its path that holds it, or copy it to a path without it";
+  const folder = "give another folder";
+  const cuts = options.cuts !== undefined && !SECONDS_LIST.test(options.cuts) ? options.cuts : undefined;
+  const paths =
+    options.command === "check"
+      ? [["The folder or file to check", options.target, file], ["--out", options.out, folder], ["--captions", options.captions, file]]
+      : [["The video", options.video, file, true], ["--out", options.out, folder, true], ["--brand", options.brand, file, true], ["--crop", options.crop, file], ["--steps", options.steps, file], ["--cuts", cuts, file]];
+  for (const [what, given, fix, run] of paths) {
+    if (typeof given !== "string") continue;
+    const forms = [given];
+    if (run && !UNPRINTABLE.test(given)) forms.push(fromStart(given));
+    for (const p of forms) {
+      const [c] = UNPRINTABLE.exec(p) || [];
+      if (c === undefined) continue;
+      const code = `U+${c.codePointAt(0).toString(16).toUpperCase().padStart(4, "0")}`;
+      const named = p === given ? `${what}, ${escaped(given)},` : `${what}, ${escaped(given)}, named from the folder the run was started in as ${escaped(p)},`;
+      throw new Error(`${named} holds ${kindOf(c)} (${code}), which reframekit prints as it is: ${fix}.`);
+    }
+  }
+}
+
 function parse(argv) {
   const raw = {};
   const flags = { help: false, version: false, plan: false, json: false, dryRun: false, trim: true };
@@ -127,6 +183,7 @@ function parse(argv) {
     if (raw.for !== undefined) options.places = parsePlaces(raw.for);
     if (raw.captions !== undefined) options.captions = raw.captions;
     if (raw.out !== undefined) options.out = raw.out;
+    printable(options);
     return options;
   }
   if (positional.length !== 1) throw new Error("Give one video, for example: reframekit film.mp4 --for tiktok,square");
@@ -167,6 +224,7 @@ function parse(argv) {
     options.cover = parseTime("--cover", raw.cover);
     if (options.cover > 43200) throw new Error("--cover takes a moment of the video, in seconds");
   }
+  printable(options);
   return options;
 }
 
@@ -183,7 +241,8 @@ const sec = (t) => `${Number(t).toFixed(2)} s`;
 // check. `refused` is the first reason the run would stop for: a file
 // given that is not there or not what it should be, someone's files in
 // the folder, a crop.json edited by hand, a file named like one it
-// writes, a folder that takes no files, a run going on there.
+// writes, a folder that takes no files, a run going on there, each
+// character of UNPRINTABLE in it written as its escape (escaped()).
 function dryRunPlan(options) {
   const { slug, wouldClaim } = require("./lib/folder");
   if (options.command === "check") {
@@ -199,7 +258,7 @@ function dryRunPlan(options) {
     } catch (err) {
       refused = err.message;
     }
-    return { ok: !refused, dryRun: true, command: "check", target: options.target, exists: fs.existsSync(options.target), places: options.places ? options.places.map((p) => p.name) : null, captions: options.captions || null, out, refused };
+    return { ok: !refused, dryRun: true, command: "check", target: options.target, exists: fs.existsSync(options.target), places: options.places ? options.places.map((p) => p.name) : null, captions: options.captions || null, out, refused: refused && escaped(refused) };
   }
   const { pickFolder, readArguments } = require("./lib/reframe");
   let out;
@@ -223,7 +282,7 @@ function dryRunPlan(options) {
     video: options.video,
     exists: fs.existsSync(options.video),
     out,
-    refused,
+    refused: refused && escaped(refused),
     mode: options.mode,
     pad: options.pad || (options.brand ? "brand" : "blur"),
     places: options.places.map((p) => ({ name: p.name, width: p.width, height: p.height, seconds: p.limits && p.limits.seconds ? p.limits.seconds.max || null : null, bytes: p.limits && p.limits.bytes ? p.limits.bytes.max || null : null })),
@@ -391,7 +450,7 @@ async function main() {
   try {
     options = parse(process.argv.slice(2));
   } catch (err) {
-    process.stderr.write(`reframekit: ${err.message}\n\n${USAGE}\n`);
+    process.stderr.write(`reframekit: ${escaped(err.message)}\n\n${USAGE}\n`);
     process.exit(2);
   }
   if (options.help) return void process.stdout.write(`${USAGE}\n`);
@@ -451,8 +510,8 @@ async function main() {
     // says it was stopped and ends by that signal.
     await turn();
     if (stoppedLately()) await new Promise((resolve) => setTimeout(resolve, 1000));
-    if (options.json) process.stdout.write(JSON.stringify({ ok: false, error: err.message }) + "\n");
-    process.stderr.write(`reframekit: ${err.message}\n`);
+    if (options.json) process.stdout.write(JSON.stringify({ ok: false, error: escaped(err.message) }) + "\n");
+    process.stderr.write(`reframekit: ${escaped(err.message)}\n`);
     process.exit(1);
   }
 }
