@@ -226,13 +226,14 @@ test("the command to render again on Windows reaches Git Bash, as Claude Code ru
   for (const [video, dir] of [
     ["clip$(touch PWNED).mp4", "reframekit-clip-touch-pwned"],
     ["Q4 $5 offer.mp4", "reframekit-q4-5-offer"],
-    ["Emin's film (final) #2, 50% off & more!.mp4", "out"],
+    ["Emin's film (final) #2, half off & more!.mp4", "out"],
     ["C:\\Users\\Emin\\clip.mp4", "C:\\Users\\Emin\\reframekit-clip"],
     ["\\\\server\\share\\clip.mp4", "out dir\\"],
     ["My \u201cbest\u201d film.mp4", "out"],
     [".\\clip$(touch PWNED).mp4", ".\\reframekit-clip-touch-pwned"],
     [".\\-it's a film.mp4", "..\\--out=x"],
     [".\\film.mp4", "."],
+    [".\\%USERNAME% 50% off.mp4", ".\\%TEMP%"],
   ]) {
     const { command, args } = said(video, dir);
     assert.equal(args[0], video, command);
@@ -241,13 +242,17 @@ test("the command to render again on Windows reaches Git Bash, as Claude Code ru
     assert.equal(args[4], "tiktok,square", command);
     assert.equal(args[args.length - 1], "#0f172a", command);
     assert.doesNotMatch(command, /"[^"]*\$[^"]*"/, "a $ inside double quotes");
+    assert.doesNotMatch(command, /(?:^| )"[^"]*%[^"]*"(?: |$)/, "a % inside double quotes");
   }
-  // A name with both an apostrophe and a $ or a backtick is quoted as
+  // A name with both an apostrophe and a $, a backtick or a % is quoted as
   // PowerShell reads it, where Git Bash loses the apostrophe; nothing in
   // it runs either way.
   const { command, args } = said("it's `touch PWNED`.mp4", "out");
   assert.equal(command.split(" --crop")[0].slice(program.length + 1), "'it''s `touch PWNED`.mp4'");
   assert.equal(args[0], "its `touch PWNED`.mp4");
+  const off = said("Emin's film, 50% off.mp4", "out");
+  assert.equal(off.command.split(" --crop")[0].slice(program.length + 1), "'Emin''s film, 50% off.mp4'");
+  assert.equal(off.args[0], "Emins film, 50% off.mp4");
   assert.ok(!fs.existsSync(path.join(here, "PWNED")), "a name ran a command");
 });
 
@@ -372,6 +377,19 @@ test("on POSIX a folder whose name ends in a backslash keeps it in the crop.json
   // off.
   assert.equal(nextCommand({ program: "reframekit", video: ".\\film.mp4", dir: ".\\x\\", places: ["square"], platform: "win32" }), "reframekit \".\\film.mp4\" --crop \".\\x\\crop.json\" --for square --out '.\\x\\'");
   assert.equal(nextCommand({ program: "reframekit", video: ".\\film.mp4", dir: "./x/", places: ["square"], platform: "win32" }), "reframekit \".\\film.mp4\" --crop \"./x\\crop.json\" --for square --out ./x/");
+});
+
+test("on Windows a name with a % goes in single quotes, as cmd replaces the name of one of its variables between two % signs inside double quotes, and README says what cmd keeps of a name in double quotes", () => {
+  const { nextCommand, quote } = require("../skills/reframekit/scripts/lib/report");
+  assert.equal(quote("50% off.mp4", "win32"), "'50% off.mp4'");
+  assert.equal(quote("it's 50%.mp4", "win32"), "'it''s 50%.mp4'");
+  assert.equal(quote(".\\%USERNAME%\\film.mp4", "win32"), "'.\\%USERNAME%\\film.mp4'");
+  assert.equal(nextCommand({ program: "reframekit", video: ".\\%TEMP% film.mp4", dir: ".\\out", places: ["square"], platform: "win32" }), "reframekit '.\\%TEMP% film.mp4' --crop \".\\out\\crop.json\" --for square --out \".\\out\"");
+  // A POSIX shell reads no % there.
+  assert.equal(quote("50%.mp4", "linux"), "50%.mp4");
+  const readme = fs.readFileSync(path.join(__dirname, "..", "README.md"), "utf8").replace(/\s+/g, " ");
+  assert.ok(readme.includes("or in single quotes when it holds a sign one of them would still read inside double quotes: a $ or a backtick, which PowerShell and Git Bash read there, or a %, as cmd replaces the name of one of its variables between two % signs there with its value, as %USERNAME%. cmd takes no single quotes, so type such a name there in double quotes, which keep a $ and a backtick as they are but not a variable's name between two % signs: rename a file whose name holds one before you run the command in cmd."), "README on cmd");
+  assert.doesNotMatch(readme, /cmd takes no single quotes, so type such a name there in double quotes\. /);
 });
 
 test("options: places, sizes, times and the rest", () => {

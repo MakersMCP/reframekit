@@ -87,19 +87,21 @@ const madeBefore = (f, r) => typeof f.videoBytes === "number" && typeof r.source
 // a backslash escapes the next letter in Git Bash. Otherwise it goes in
 // double quotes, which all three take, unless one of them would still
 // read something inside them: a $ or a backtick, which PowerShell and Git
-// Bash expand there, a double quote, straight or curly, which ends such a
-// string, and a double or a last backslash, which Git Bash takes for an
-// escape. Such a word goes in single quotes, which PowerShell and Git
-// Bash take as they are, each single quote in it doubled as PowerShell
-// reads it. Git Bash reads a doubled quote otherwise, so a name that also
-// holds one does not reach it whole, but nothing in it runs. cmd takes no
-// single quotes: there such a name is typed in double quotes, as README
-// says.
+// Bash expand there, a %, as cmd replaces the name of one of its
+// variables between two of them there with its value, as %USERNAME%, a
+// double quote, straight or curly, which ends such a string, and a double
+// or a last backslash, which Git Bash takes for an escape. Such a word
+// goes in single quotes, which PowerShell and Git Bash take as they are,
+// each single quote in it doubled as PowerShell reads it. Git Bash reads a
+// doubled quote otherwise, so a name that also holds one does not reach it
+// whole, but nothing in it runs. cmd takes no single quotes: there such a
+// name is typed in double quotes, as README says, which keep it as it is
+// unless it holds one of cmd's variables between two % signs.
 const quote = (word, platform = process.platform) => {
   const text = String(word);
   if (platform === "win32") {
     if (/^[\w.:/-]+$/.test(text)) return text;
-    if (/[$`"\u201c\u201d\u201e]|\\\\|\\$/.test(text)) return `'${text.replace(/['\u2018\u2019\u201a\u201b]/g, "$&$&")}'`;
+    if (/[$`%"\u201c\u201d\u201e]|\\\\|\\$/.test(text)) return `'${text.replace(/['\u2018\u2019\u201a\u201b]/g, "$&$&")}'`;
     return `"${text}"`;
   }
   return /^[\w@%+=:,./-]+$/.test(text) ? text : `'${text.replace(/'/g, "'\\''")}'`;
