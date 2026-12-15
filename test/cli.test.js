@@ -342,7 +342,9 @@ test("a path given that holds a line break, an escape, a NEL or another characte
     for (const extra of [[], ["--dry-run"], ["--dry-run", "--json"]]) {
       const r = cli([...args, ...extra], { cwd: start });
       assert.equal(r.status, 2, `${JSON.stringify([...args, ...extra])}: ${r.stderr}`);
-      assert.equal(r.stdout, "", JSON.stringify(args));
+      // Asked for JSON, the refusal goes to stdout as JSON too.
+      if (extra.includes("--json")) assert.deepEqual(JSON.parse(r.stdout), { ok: false, error: message.replace(/^reframekit: /, "") }, JSON.stringify(args));
+      else assert.equal(r.stdout, "", JSON.stringify(args));
       assert.equal(r.stderr.split("\n")[0], message, JSON.stringify(args));
       assert.doesNotMatch(r.stderr, raw, JSON.stringify(args));
     }

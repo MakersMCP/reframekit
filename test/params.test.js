@@ -1,0 +1,944 @@
+"use strict";
+
+// The options as one JSON object (--params -, --params-once <file>, --params
+// <file>), the command line's --, and the proofs of the owner's rule of
+// 2026-11-23: no value from outside on any command line. The hostile values
+// are those of I8 and the canary is I9's, in the injection plan.
+
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const test = require("node:test");
+const { spawn, spawnSync } = require("node:child_process");
+const { dir, CLI, fixture, outDir, paramsOf, runParams } = require("./helpers");
+
+const first = (text) => String(text).split("\n")[0];
+const write = (name, value) => {
+  const file = path.join(dir, name);
+  fs.writeFileSync(file, typeof value === "string" ? value : JSON.stringify(value));
+  return file;
+};
+const kit = (argv, options = {}) => spawnSync(process.execPath, [CLI, ...argv], { cwd: dir, encoding: "utf8", timeout: 300000, ...options });
+const params = (object, options = {}) => runParams(object, { cwd: dir, ...options });
+const escapedRe = (text) => text.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
+// A file of parameters as the kit's words name it: its path cut after 100
+// characters, as lib/params.js cuts it, which a long TMPDIR makes a test's
+// paths reach.
+const asNamed = (file) => require("../skills/reframekit/scripts/lib/params").cut(file);
+const HOW = 'give the parameters as one JSON object, like {"video": "film.mp4", "for": "tiktok,square"}';
+
+// The kit run without waiting, so a watcher in this process can look at
+// /proc while it works.
+function runAsync(argv, { input, env = process.env, preload = [], cwd = dir } = {}) {
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath, [...preload.flatMap((p) => ["--require", p]), CLI, ...argv], { cwd, env, stdio: ["pipe", "pipe", "pipe"] });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (d) => (stdout += d));
+    child.stderr.on("data", (d) => (stderr += d));
+    child.on("close", (status, signal) => resolve({ status, signal, stdout, stderr }));
+    child.stdin.on("error", () => {});
+    child.stdin.end(input);
+  });
+}
+
+// Jobs run `size` at a time.
+async function pool(jobs, size = Math.min(8, os.availableParallelism ? os.availableParallelism() : 4)) {
+  const results = new Array(jobs.length);
+  let next = 0;
+  await Promise.all(Array.from({ length: size }, async () => {
+    while (next < jobs.length) {
+      const i = next++;
+      results[i] = await jobs[i]();
+    }
+  }));
+  return results;
+}
+
+test("the parameters in each of the three spellings run as the same flags do: --params - from stdin, --params-once from a file it removes, --params from a file it keeps, each also as --name=value, for a run, a plan and a check", () => {
+  const flags = kit(["no-film.mp4", "--for", "tiktok,1080x1350", "--lufs", "-16", "--seconds", "1:30", "--fps", "29.97", "--no-trim", "--dry-run", "--json"]);
+  assert.equal(flags.status, 0, flags.stderr);
+  const want = JSON.parse(flags.stdout);
+  // --for as a list, the loudness and the frame rate as JSON numbers.
+  const object = { video: "no-film.mp4", for: ["tiktok", "1080x1350"], lufs: -16, seconds: "1:30", fps: 29.97, "no-trim": true, "dry-run": true, json: true };
+  // One line and a line feed, as makersmcp writes it.
+  for (const argv of [["--params", "-"], ["--params=-"]]) {
+    const r = kit(argv, { input: `${JSON.stringify(object)}\n` });
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual(JSON.parse(r.stdout), want);
+  }
+  for (const spelling of ["--params-once", "--params"]) {
+    for (const eq of [false, true]) {
+      // A file an editor saved with a byte order mark is read as well.
+      const file = write(`spelled${spelling}-${eq}.json`, `\ufeff${JSON.stringify(object, null, 2)}\n`);
+      const r = kit(eq ? [`${spelling}=${file}`] : [spelling, file]);
+      assert.equal(r.status, 0, r.stderr);
+      assert.deepEqual(JSON.parse(r.stdout), want);
+      assert.equal(fs.existsSync(file), spelling === "--params", `${spelling} ${eq}`);
+    }
+  }
+  // A name without a folder is read from the folder the run is in.
+  write("relative.json", object);
+  const rel = kit(["--params-once", "relative.json"]);
+  assert.equal(rel.status, 0, rel.stderr);
+  assert.ok(!fs.existsSync(path.join(dir, "relative.json")));
+  // A plan as makersmcp starts one, plan true, and a check by its command,
+  // what it measures as target.
+  for (const [argv, given] of [
+    [["no-film.mp4", "--plan", "--for", "square", "--cover", "4.5", "--dry-run", "--json"], { video: "no-film.mp4", plan: true, for: "square", cover: 4.5, "dry-run": true, json: true }],
+    [["check", "nowhere", "--for", "reels,shorts", "--captions", "c.ass", "--dry-run", "--json"], { command: "check", target: "nowhere", for: "reels,shorts", captions: "c.ass", "dry-run": true, json: true }],
+    [["no-film.mp4", "--dry-run", "--json"], { command: "reframe", video: "no-film.mp4", plan: false, "no-trim": false, "dry-run": true, json: true }],
+  ]) {
+    const f = kit(argv);
+    const p = params(given);
+    assert.equal(p.status, 0, p.stderr);
+    assert.deepEqual(JSON.parse(p.stdout), JSON.parse(f.stdout), argv.join(" "));
+  }
+});
+
+test("with any of the three spellings nothing else stands on the command line: what else was given is named, the run exits with 2 before it reads them, and a --params-once file is left as it was", () => {
+  const file = write("beside.json", { video: "no-film.mp4", "dry-run": true });
+  for (const [argv, flag, named] of [
+    [["--params", "-", "film.mp4"], "--params", '"film.mp4" was given'],
+    [["film.mp4", "--params-once", file], "--params-once", '"film.mp4" was given'],
+    [["--params", file, "--dry-run"], "--params", '"--dry-run" was given'],
+    [["--params=-", "--plan"], "--params", '"--plan" was given'],
+    [["--for", "square", `--params-once=${file}`], "--params-once", '"--for" and "square" were given'],
+    [["a", "b", "c", "d", "e", "f", "g", "h", "--params", "-"], "--params", '"a", "b", "c", "d", "e", "f" and 2 more were given'],
+  ]) {
+    const r = kit(argv, { input: "{}" });
+    assert.equal(r.status, 2, r.stderr);
+    assert.equal(r.stderr, `reframekit: ${flag} takes nothing else on the command line, and ${named} with it: put every option in the parameters\n`);
+  }
+  assert.ok(fs.existsSync(file));
+  for (const [argv, said] of [
+    [["--params"], "--params needs a value: the file that holds the parameters, or \"-\" to read them from stdin"],
+    [["--params", "--json"], "--params needs a value: the file that holds the parameters, or \"-\" to read them from stdin"],
+    [["--params-once"], "--params-once needs a value: a file that holds the parameters"],
+    [["--params-once="], "--params-once needs a value: a file that holds the parameters"],
+    [["--params-once", "-"], "--params-once takes a file, which it removes once read; --params - reads the parameters from stdin"],
+  ]) {
+    const r = kit(argv, { input: "{}" });
+    assert.equal(r.status, 2, r.stderr);
+    assert.equal(r.stderr, `reframekit: ${said}\n`);
+  }
+  // After -- a spelling is the video's name, and as an option's value it is
+  // that value.
+  const after = kit(["--dry-run", "--json", "--", "--params"]);
+  assert.equal(after.status, 0, after.stderr);
+  assert.equal(JSON.parse(after.stdout).video, "--params");
+  const value = kit(["no-film.mp4", "--out=--params", "--dry-run", "--json"]);
+  assert.equal(value.status, 0, value.stderr);
+  assert.equal(JSON.parse(value.stdout).out, "--params");
+});
+
+// Runs a program in a terminal of its own and gives what it printed there.
+const PTY = `
+import os, pty, sys
+pid, fd = pty.fork()
+if pid == 0:
+    os.execv(sys.argv[1], sys.argv[1:])
+out = b""
+while True:
+    try:
+        chunk = os.read(fd, 65536)
+    except OSError:
+        break
+    if not chunk:
+        break
+    out += chunk
+_, status = os.waitpid(pid, 0)
+sys.stdout.write(out.decode("utf8", "replace"))
+sys.exit(status >> 8)
+`;
+
+test("--params - is refused with exit 2 past 64 MiB on stdin, when stdin has not ended in its time, 120 s, as the kit waits for no input without end, and when stdin is a terminal", async (t) => {
+  // 64 MiB is taken, a byte more is not.
+  const object = Buffer.from(JSON.stringify({ video: "no-film.mp4", "dry-run": true }));
+  const full = Buffer.alloc(64 * 1048576, 0x20);
+  object.copy(full, 0);
+  const at = kit(["--params", "-"], { input: full });
+  assert.equal(at.status, 0, at.stderr);
+  const over = kit(["--params", "-"], { input: Buffer.concat([full, Buffer.from(" ")]) });
+  assert.equal(over.status, 2, over.stderr);
+  assert.equal(first(over.stderr), "reframekit: --params - read more than 64 MiB on stdin, more than any parameters may hold");
+  // stdin that held nothing, as from a program that wrote no parameters:
+  // said as such, where it read as text that is no JSON. A closed stdin
+  // reads as an empty one, as Node gives it /dev/null.
+  for (const [input, said] of [["", "nothing"], [" \n\t\r\n", "nothing but white space"], ["\ufeff\n", "nothing but white space"]]) {
+    const r = kit(["--params", "-"], { input });
+    assert.equal(r.status, 2, r.stderr);
+    assert.equal(r.stderr, `reframekit: --params - read ${said} on stdin: ${HOW}\n`);
+  }
+  for (const redirect of ["</dev/null", "0<&-"]) {
+    if (process.platform === "win32") break;
+    const r = spawnSync("sh", ["-c", `exec "$0" "$1" --params - ${redirect}`, process.execPath, CLI], { cwd: dir, encoding: "utf8", timeout: 120000, killSignal: "SIGKILL" });
+    assert.equal(r.status, 2, `${redirect}: ${r.stderr}`);
+    assert.equal(r.stderr, `reframekit: --params - read nothing on stdin: ${HOW}\n`, redirect);
+  }
+  // A pipe that stays open, with part of an object in it: refused once the
+  // wait ends, set here to 0.4 s, where the kit gives it 120 s. The words
+  // name the wait the kit held, so no clock of the test's tells it.
+  const child = spawn(process.execPath, ["--require", path.join(__dirname, "fixtures", "params-wait.js"), CLI, "--params", "-"], { cwd: dir, env: { ...process.env, PARAMS_WAIT: "400" }, stdio: ["pipe", "pipe", "pipe"] });
+  child.stdin.on("error", () => {});
+  child.stdin.write('{"video": "no-film.mp4"');
+  let stderr = "";
+  child.stderr.on("data", (d) => (stderr += d));
+  // Killed after 120 s, a bound no machine nears, so a kit that waits
+  // without end fails the test.
+  const bound = setTimeout(() => child.kill("SIGKILL"), 120000);
+  const code = await new Promise((resolve) => child.on("close", (c) => resolve(c)));
+  clearTimeout(bound);
+  child.stdin.destroy();
+  assert.equal(code, 2, stderr);
+  assert.equal(first(stderr), "reframekit: --params - read no end of stdin in 0.4 s, and reframekit waits for no input without end: write the parameters and close stdin");
+  // The bound the kit itself holds, read from its module.
+  assert.deepEqual(require("../skills/reframekit/scripts/lib/params").LIMITS, { bytes: 64 * 1048576, wait: 120000 });
+  // A terminal: refused at once, as no program writes parameters to one.
+  if (spawnSync("python3", ["-c", "import pty"]).status !== 0) {
+    t.diagnostic("no python3 with its pty module here: the terminal is not tried");
+    return;
+  }
+  const tty = spawnSync("python3", ["-c", PTY, process.execPath, CLI, "--params", "-"], { cwd: dir, encoding: "utf8", timeout: 120000, killSignal: "SIGKILL" });
+  assert.equal(tty.status, 2, tty.stdout);
+  assert.match(tty.stdout, /reframekit: --params - reads the parameters from stdin, and stdin is a terminal here: pipe them in, or give them in a file with --params-once or --params\r?\n/);
+});
+
+test("--params-once and --params read only a regular file of the user who runs the kit, opened without following a link and without waiting: a link, a folder, a named pipe, a file past 64 MiB, a missing one and another user's are refused with exit 2 before any read, and left as they were", (t) => {
+  const good = write("good.json", { video: "no-film.mp4", "dry-run": true });
+  const link = path.join(dir, "params-link.json");
+  fs.symlinkSync(good, link);
+  const folder = path.join(dir, "params-folder");
+  fs.mkdirSync(folder);
+  const fifo = path.join(dir, "params-fifo");
+  assert.equal(spawnSync("mkfifo", [fifo]).status, 0);
+  const big = path.join(dir, "params-big.json");
+  fs.closeSync(fs.openSync(big, "w"));
+  fs.truncateSync(big, 64 * 1048576 + 1);
+  for (const flag of ["--params-once", "--params"]) {
+    for (const [file, said] of [
+      [link, "is a link: give the file itself, which a link could lead away from"],
+      [folder, "is a folder, not a file"],
+      [fifo, "is a named pipe, not a file"],
+      [big, `holds ${64 * 1048576 + 1} bytes, more than the 64 MiB any parameters may hold`],
+    ]) {
+      const r = kit([flag, file], { timeout: 120000, killSignal: "SIGKILL" });
+      assert.equal(r.signal, null, `${flag} ${file}: held`);
+      assert.equal(r.status, 2, `${flag} ${file}: ${r.stderr}`);
+      assert.equal(first(r.stderr), `reframekit: ${flag} ${asNamed(file)} ${said}`);
+    }
+    const missing = kit([flag, path.join(dir, "no-params.json")]);
+    assert.equal(missing.status, 2, missing.stderr);
+    assert.equal(first(missing.stderr), `reframekit: Cannot read ${asNamed(path.join(dir, "no-params.json"))}: no such file`);
+  }
+  for (const f of [link, good, folder, fifo, big]) assert.ok(fs.lstatSync(f), f);
+  assert.ok(fs.lstatSync(link).isSymbolicLink());
+  if (typeof process.getuid !== "function") {
+    t.diagnostic("no owner of a file to tell on this system: not tried, as the README says");
+    return;
+  }
+  // A file of the user's own, read by a kit that runs as another user, as a
+  // preload makes it: refused on every machine, as root too.
+  const other = write("other-user.js", "process.getuid = () => Number(process.env.OTHER_UID);\n");
+  for (const flag of ["--params-once", "--params"]) {
+    const mine = write("mine.json", { video: "no-film.mp4", "dry-run": true });
+    const r = spawnSync(process.execPath, ["--require", other, CLI, flag, mine], { cwd: dir, encoding: "utf8", timeout: 120000, killSignal: "SIGKILL", env: { ...process.env, OTHER_UID: String(process.getuid() + 1) } });
+    assert.equal(r.status, 2, r.stderr);
+    assert.equal(first(r.stderr), `reframekit: ${flag} ${asNamed(mine)} belongs to another user: reframekit reads parameters only from a file of the user it runs as`);
+    assert.ok(fs.existsSync(mine));
+  }
+  // And a file of another user of this machine, where it has one this user
+  // may read.
+  const theirs = ["/etc/hostname", "/etc/hosts", "/etc/passwd"].find((f) => {
+    try {
+      const s = fs.lstatSync(f);
+      return s.isFile() && s.uid !== process.getuid();
+    } catch {
+      return false;
+    }
+  });
+  if (!theirs) {
+    t.diagnostic("no file of another user here: that case is not tried");
+    return;
+  }
+  for (const flag of ["--params-once", "--params"]) {
+    const r = kit([flag, theirs]);
+    assert.equal(r.status, 2, r.stderr);
+    assert.equal(first(r.stderr), `reframekit: ${flag} ${asNamed(theirs)} belongs to another user: reframekit reads parameters only from a file of the user it runs as`);
+  }
+  assert.ok(fs.existsSync(theirs));
+});
+
+test("a --params-once file that cannot be removed refuses the run with exit 2 before any work, and one swapped for another while it is opened or read is not read or not removed", (t) => {
+  const swap = path.join(__dirname, "fixtures", "swap.js");
+  for (const at of ["open", "close"]) {
+    const file = write(`swap-${at}.json`, { video: "no-film.mp4", "dry-run": true });
+    const other = write(`swap-${at}-other.json`, { video: "other.mp4", "dry-run": true });
+    const r = spawnSync(process.execPath, ["--require", swap, CLI, "--params-once", file], { cwd: dir, encoding: "utf8", env: { ...process.env, SWAP_AT: at, SWAP_FROM: other, SWAP_TO: file } });
+    assert.equal(r.status, 2, r.stderr);
+    assert.equal(first(r.stderr), at === "open" ? `reframekit: --params-once ${asNamed(file)} changed while it was opened, so it is not read` : `reframekit: --params-once ${asNamed(file)} changed while it was read, so it is not removed, and the run is refused`);
+    // What was put in its place is left as it is.
+    assert.match(fs.readFileSync(file, "utf8"), /other\.mp4/);
+  }
+  // A named pipe swapped in as it is opened is not waited on, and a link
+  // swapped in then is not followed.
+  for (const kind of ["pipe", "link"]) {
+    const file = write(`swap-${kind}.json`, { video: "no-film.mp4", "dry-run": true });
+    const other = path.join(dir, `swap-${kind}-other`);
+    if (kind === "pipe") assert.equal(spawnSync("mkfifo", [other]).status, 0);
+    else fs.symlinkSync(write(`swap-${kind}-target.json`, { video: "other.mp4", "dry-run": true }), other);
+    const r = spawnSync(process.execPath, ["--require", swap, CLI, "--params-once", file], { cwd: dir, encoding: "utf8", timeout: 120000, killSignal: "SIGKILL", env: { ...process.env, SWAP_AT: "open", SWAP_FROM: other, SWAP_TO: file } });
+    assert.equal(r.signal, null, `${kind}: held`);
+    assert.equal(r.status, 2, r.stderr);
+    assert.equal(first(r.stderr), kind === "pipe" ? `reframekit: --params-once ${asNamed(file)} changed while it was opened, so it is not read` : `reframekit: Cannot read ${asNamed(file)}: it is a link`);
+  }
+  // Where a folder's mode keeps no file from being removed (root, Windows,
+  // a disk that keeps no modes, as Docker Desktop's bind mounts), no file
+  // can be made that cannot be removed: tried first in a folder of its own.
+  const probe = path.join(dir, "params-probe");
+  fs.mkdirSync(probe);
+  fs.writeFileSync(path.join(probe, "x"), "");
+  fs.chmodSync(probe, 0o555);
+  let stays = true;
+  try {
+    fs.unlinkSync(path.join(probe, "x"));
+    stays = false;
+  } catch {
+    // Kept, as the part below needs.
+  } finally {
+    fs.chmodSync(probe, 0o755);
+    fs.rmSync(probe, { recursive: true, force: true });
+  }
+  if (!stays) {
+    t.diagnostic("a folder's mode keeps no file from being removed here: the file that cannot be removed is not tried");
+    return;
+  }
+  const kept = path.join(dir, "params-readonly");
+  fs.mkdirSync(kept);
+  const file = path.join(kept, "job.json");
+  const out = path.join(dir, "params-readonly-out");
+  fs.writeFileSync(file, JSON.stringify({ video: fixture("twoShots"), for: "180x320", plan: true, out }));
+  fs.chmodSync(kept, 0o555);
+  try {
+    const r = kit(["--params-once", file]);
+    assert.equal(r.status, 2, r.stderr);
+    assert.equal(first(r.stderr), `reframekit: --params-once ${asNamed(file)} could not be removed (permission denied), and the run is refused: --params-once removes its file before any other work, so give one in a folder you may write to, or keep the file with --params`);
+    assert.ok(fs.existsSync(file));
+    assert.ok(!fs.existsSync(out));
+  } finally {
+    fs.chmodSync(kept, 0o755);
+  }
+});
+
+test("a refusal before any work is its one line on stderr after a run made with the parameters, in each spelling and for a spelling refused itself, and comes with the usage of the flags after a run made with flags, which a person types", () => {
+  const file = (name) => write(name, { video: "a.mp4", wat: 1 });
+  for (const [argv, input, said] of [
+    [["--params", "-"], JSON.stringify({ video: "a.mp4", wat: 1 }), "Unknown option: --wat"],
+    [["--params", "-"], JSON.stringify({ video: "a.mp4", wat: 1, json: true }), "Unknown option: --wat"],
+    [["--params-once", file("usage-once.json")], "", "Unknown option: --wat"],
+    [["--params", file("usage-kept.json")], "", "Unknown option: --wat"],
+    [["--params"], "", '--params needs a value: the file that holds the parameters, or "-" to read them from stdin'],
+    [["--params-once", "-"], "", "--params-once takes a file, which it removes once read; --params - reads the parameters from stdin"],
+  ]) {
+    const r = kit(argv, { input });
+    assert.equal(r.status, 2, r.stderr);
+    assert.equal(r.stderr, `reframekit: ${said}\n`, argv.join(" "));
+  }
+  for (const argv of [["film.mp4", "--wat"], ["--json", "film.mp4", "--wat"]]) {
+    const r = kit(argv);
+    assert.equal(r.status, 2, r.stderr);
+    assert.ok(r.stderr.startsWith("reframekit: Unknown option: --wat\n\nUsage: reframekit <video> [options]\n"), r.stderr.slice(0, 200));
+  }
+});
+
+test("a --params-once file is gone before the run starts its first program, and a dry run starts none", () => {
+  const out = path.join(dir, "once-plan");
+  for (const [name, object] of [["dry", { video: fixture("twoShots"), for: "180x320", "dry-run": true }], ["plan", { video: fixture("twoShots"), for: "180x320", plan: true, out }]]) {
+    const file = write(`once-${name}.json`, object);
+    const log = path.join(dir, `once-${name}.log`);
+    const r = spawnSync(process.execPath, ["--require", path.join(__dirname, "fixtures", "spawned.js"), CLI, "--params-once", file], { cwd: dir, encoding: "utf8", env: { ...process.env, SPAWNED_WATCH: file, SPAWNED_LOG: log }, timeout: 300000 });
+    assert.equal(r.status, 0, r.stderr);
+    assert.ok(!fs.existsSync(file));
+    const lines = fs.existsSync(log) ? fs.readFileSync(log, "utf8").trim().split("\n").filter(Boolean) : [];
+    if (name === "dry") {
+      assert.deepEqual(lines, []);
+      continue;
+    }
+    // ffmpeg and ffprobe asked their versions, and the plan's own reads.
+    assert.ok(lines.length >= 4, lines.join("\n"));
+    assert.deepEqual(lines.filter((l) => !l.startsWith("gone ")), []);
+  }
+  assert.ok(fs.existsSync(path.join(out, "crop.json")));
+});
+
+// The refusals of the flags' own tests (cli.test.js), each a command line
+// and the words it is refused in.
+const REFUSALS = [
+  [["a.mp4", "--for", "myspace"], /--for does not know myspace/],
+  [["a.mp4", "--for", "constructor"], /--for does not know constructor/],
+  [["a.mp4", "--for", "__proto__,square"], /--for does not know __proto__/],
+  [["a.mp4", "--for", "1081x1920"], /must be even/],
+  [["a.mp4", "--mode", "zoom"], /--mode takes follow, center, pad, fit/],
+  [["a.mp4", "--lufs", "-4"], /--lufs takes -40 to -5/],
+  [["a.mp4", "--fps", "61"], /--fps takes 10 to 60/],
+  [["a.mp4", "--seconds", "0.5"], /--seconds takes 1 second/],
+  [["a.mp4", "--seconds", "1:99"], /--seconds takes a time such as 30, 30\.5s or 1:05, not 1:99/],
+  [["a.mp4", "--cover", "soon"], /--cover takes a time such as 30, 30\.5s or 1:05, not soon/],
+  [["a.mp4", "--pad", "pink"], /--pad takes blur, black, white, brand/],
+  [["a.mp4", "--pad", "brand"], /--pad brand needs --brand/],
+  [["a.mp4", "--crop", "c.json", "--mode", "pad"], /--crop already says/],
+  [["a.mp4", "--crop", "c.json", "--cuts", "1.5"], /--crop already holds the shots/],
+  [["a.mp4", "--cuts", "soon"], /--cuts takes seconds/],
+  [["a.mp4", "--wat"], /Unknown option: --wat/],
+  [["a.mp4", "--out"], /--out needs a value/],
+  [["a.mp4", "--captions", "c.ass"], /--captions is a check option/],
+  [["check"], /Give one folder or file to check/],
+  [[], /Give one video/],
+  [["check", "f", "--lufs", "-14"], /--lufs is not a check option/],
+  [["check", "f", "--plan"], /--plan is not a check option/],
+  [["check", "f", "--no-trim"], /--no-trim is not a check option/],
+  [["a.mp4", "--for", "4096x64"], /a shape from 1:4 to 4:1/],
+  [["a.mp4", "--for", "all,200x200,202x202,204x204,206x206,208x208"], /at most 12 places in one run, not 13/],
+  [["a.mp4\u0007"], /The video, a\.mp4\\x07, holds a line break or a control character/],
+  [["a.mp4", "--out", "o\u2028x"], /--out, o\\u2028x, holds a line break or a control character/],
+];
+// Values at each option's bounds, which a dry run takes.
+const BOUNDS = [["--lufs", "-40"], ["--lufs", "-5"], ["--seconds", "1"], ["--seconds", "43200"], ["--seconds", "12:00:00"], ["--fps", "10"], ["--fps", "60"], ["--fps", "30000/1001"], ["--cover", "0"], ["--cover", "43200"], ["--for", "64x64,4096x1024"], ["--pad", "#0f1"], ["--pad", "0F172A"], ["--mode", "PAD"], ["--cuts", "1.5, 3"], ["--cuts", "cuts.JSON"]];
+
+test("each option's bounds and refusals, the very cases of the flags' tests, give the same exit code and the same words through the parameters, and the numbers JSON writes are read as the flags' texts are", () => {
+  const same = (args) => {
+    const flags = kit(args);
+    const p = params(paramsOf(args));
+    assert.equal(p.status, flags.status, `${args.join(" ")}: ${flags.stderr}\n${p.stderr}`);
+    // The same words, but for an example run, which each gives the way the
+    // run came (see the test of the example runs below).
+    const words = (text) => first(text).replace(/, for example: .*$/, "");
+    assert.equal(words(p.stderr), words(flags.stderr), args.join(" "));
+    // The usage of the flags follows a refusal before any work only after
+    // flags, for the person who typed them.
+    assert.doesNotMatch(p.stderr, /^Usage: reframekit/m, args.join(" "));
+    return flags;
+  };
+  for (const [args, said] of REFUSALS) {
+    const r = same(args);
+    assert.equal(r.status, 2, args.join(" "));
+    assert.match(r.stderr, said);
+  }
+  for (const extra of BOUNDS) assert.equal(same(["no-film.mp4", ...extra, "--dry-run"]).status, 0, extra.join(" "));
+  // A number as JSON writes one and a list of places read as the flags'
+  // texts are: a time as that many seconds.
+  for (const [object, flags] of [
+    [{ video: "no.mp4", for: ["TikTok", "1080x1350"], lufs: -14, fps: 29.97, seconds: 90, cover: 4.5, "dry-run": true, json: true }, ["no.mp4", "--for", "TikTok,1080x1350", "--lufs", "-14", "--fps", "29.97", "--seconds", "1:30", "--cover", "4.5s", "--dry-run", "--json"]],
+    [{ video: "no.mp4", lufs: "-16", fps: "30000/1001", seconds: "59", cover: "0:04.5", "dry-run": true, json: true }, ["no.mp4", "--lufs", "-16", "--fps", "30000/1001", "--seconds", "59", "--cover", "0:04.5", "--dry-run", "--json"]],
+    [{ command: "check", target: "nowhere", for: ["reels"], "dry-run": true, json: true }, ["check", "nowhere", "--for", "reels", "--dry-run", "--json"]],
+  ]) {
+    const p = params(object);
+    assert.equal(p.status, 0, p.stderr);
+    assert.deepEqual(JSON.parse(p.stdout), JSON.parse(kit(flags).stdout));
+  }
+  // A time given as a number is that many seconds, to the millisecond, and
+  // one under 0 is refused as a time is.
+  assert.equal(JSON.parse(params({ video: "no.mp4", cover: 1e-7, "dry-run": true, json: true }).stdout).cover, 0);
+  assert.equal(JSON.parse(params({ video: "no.mp4", seconds: 30.0004, "dry-run": true, json: true }).stdout).seconds, 30);
+  for (const [object, said] of [[{ video: "no.mp4", cover: -5 }, "--cover takes a time such as 30, 30.5s or 1:05, not -5"], [{ video: "no.mp4", seconds: 0.5 }, "--seconds takes 1 second to 12 hours"], [{ video: "no.mp4", fps: 9.99 }, "--fps takes 10 to 60, such as 30, 29.97 or 30000/1001"], [{ video: "no.mp4", lufs: -4.9 }, "--lufs takes -40 to -5, for example -14 or -16"]]) {
+    const r = params(object);
+    assert.equal(r.status, 2, r.stderr);
+    assert.equal(r.stderr, `reframekit: ${said}\n`);
+  }
+});
+
+test("a refusal's example run comes as the parameters' object after a run with the parameters, and as a command line after one with flags (D4)", () => {
+  for (const [object, argv, said] of [
+    [{ for: "square" }, ["--for", "square"], ["Give one video, for example: ", '{"video": "film.mp4", "for": "tiktok,square"}', "reframekit film.mp4 --for tiktok,square"]],
+    [{ command: "check" }, ["check"], ["Give one folder or file to check, for example: ", '{"command": "check", "target": "reframekit-film"}', "reframekit check reframekit-film"]],
+    [{ video: "a.mp4", captions: "c.ass" }, ["a.mp4", "--captions", "c.ass"], ["--captions is a check option, for example: ", '{"command": "check", "target": "reframekit-film", "captions": "captions.ass"}', "reframekit check reframekit-film --captions captions.ass"]],
+  ]) {
+    const p = params(object);
+    assert.equal(p.status, 2, p.stderr);
+    assert.equal(first(p.stderr), `reframekit: ${said[0]}${said[1]}`);
+    // The object it gives is JSON of members the parameters take.
+    for (const member of Object.keys(JSON.parse(said[1]))) assert.ok(["command", "video", "target", "for", "captions"].includes(member), member);
+    const f = kit(argv);
+    assert.equal(f.status, 2, f.stderr);
+    assert.equal(first(f.stderr), `reframekit: ${said[0]}${said[2]}`);
+  }
+  // The video and what check measures each go in their own member.
+  for (const [object, said] of [
+    [{ command: "check", video: "a.mp4" }, 'video is not a check option: give the folder, the formats.json or the file to check as target, for example: {"command": "check", "target": "reframekit-film"}'],
+    [{ target: "reframekit-film" }, 'target is a check option, for example: {"command": "check", "target": "reframekit-film"}; give the video to reframe as video'],
+  ]) {
+    const r = params(object);
+    assert.equal(r.status, 2, r.stderr);
+    assert.equal(r.stderr, `reframekit: ${said}\n`);
+  }
+});
+
+test("the parameters refuse with exit 2, in a flag's words and on one line, what no command line gives: no JSON, no object, a member no option has, help and version, a value of another type, a NUL, and with json true that error goes to stdout as JSON too", () => {
+  for (const [input, said] of [
+    ["nope", `What --params - read on stdin is not JSON: ${HOW}`],
+    ["", `--params - read nothing on stdin: ${HOW}`],
+    ["[1]", `What --params - read on stdin holds a list, not one JSON object: ${HOW}`],
+    ["null", `What --params - read on stdin holds null, not one JSON object: ${HOW}`],
+    ["5", `What --params - read on stdin holds a number, not one JSON object: ${HOW}`],
+    ['"film.mp4"', `What --params - read on stdin holds a string, not one JSON object: ${HOW}`],
+    [{ video: "a.mp4", wat: 1 }, "Unknown option: --wat"],
+    ['{"video": "a.mp4", "__proto__": {"out": "/tmp/x"}}', "Unknown option: --__proto__"],
+    [{ video: "a.mp4", constructor: "x" }, "Unknown option: --constructor"],
+    [{ video: "a.mp4", toString: "x" }, "Unknown option: --toString"],
+    [{ video: "a.mp4", "--lufs": -14 }, "Unknown option: --lufs; the parameters name each option by its flag without the two dashes"],
+    [{ video: "a.mp4", "lu\nfs\u202e": 1 }, "Unknown option: --lu\\x0afs\\u202e"],
+    [{ help: true }, "--help is not an option of the parameters; see reframekit --help"],
+    [{ version: false }, "--version is not an option of the parameters; see reframekit --version"],
+    [{ video: "a.mp4", lufs: true }, "--lufs takes a text or a finite number, not true"],
+    [{ video: "a.mp4", out: { dir: "x" } }, '--out takes a text, not {"dir":"x"}'],
+    [{ video: "a.mp4", mode: 5 }, "--mode takes a text, not 5"],
+    [{ video: "a.mp4", cuts: [1.5, 3] }, "--cuts takes a text, not [1.5,3]"],
+    ['{"video": "a.mp4", "lufs": 1e400}', "--lufs takes a text or a finite number, not Infinity"],
+    [{ video: "a.mp4", "dry-run": "yes" }, '--dry-run takes true or false, not "yes"'],
+    [{ video: "a.mp4", plan: 1 }, "--plan takes true or false, not 1"],
+    [{ video: "a.mp4", for: 5 }, "--for takes a text or a list of texts, not 5"],
+    [{ video: "a.mp4", for: ["tiktok", 5] }, '--for takes a text or a list of texts, not ["tiktok",5]'],
+    [{ video: "a.mp4", for: ["tiktok,reels"] }, "--for does not know tiktok,reels. It takes tiktok, reels, shorts, youtube, x, linkedin, feed, square, all, or a size such as 1080x1350"],
+    [{ video: 5 }, "video takes the video's path, not 5"],
+    [{ video: ["a.mp4"] }, 'video takes the video\'s path, not ["a.mp4"]'],
+    [{ command: "check", target: null }, "target takes the path of the folder, the formats.json or the file to check, not null"],
+    [{ command: "plan", video: "a.mp4" }, 'command takes reframe or check, not "plan"'],
+    [{ video: "a\u0000b.mp4" }, "video holds a NUL character, which no file's name and no option's value holds"],
+    [{ video: "a.mp4", for: ["square", "tik\u0000tok"] }, "--for holds a NUL character, which no file's name and no option's value holds"],
+    [{ video: "a.mp4", out: "" }, "--out needs a value"],
+    [{ video: "" }, "video needs a value"],
+  ]) {
+    const r = params(input);
+    assert.equal(r.status, 2, `${JSON.stringify(input)}: ${r.stderr}`);
+    // The line alone: no usage of the flags after it, which no program or
+    // assistant that wrote the parameters reads.
+    assert.equal(r.stderr, `reframekit: ${said}\n`);
+    assert.equal(r.stdout, "");
+  }
+  // json true sends the error to stdout as JSON, as --json does a flag's.
+  for (const [object, error] of [[{ video: "a.mp4", lufs: true, json: true }, "--lufs takes a text or a finite number, not true"], [{ json: true, video: "a.mp4", wat: 1 }, "Unknown option: --wat"], [{ json: true, command: "check", target: "x", lufs: -14 }, "--lufs is not a check option"]]) {
+    const r = params(object);
+    assert.equal(r.status, 2, r.stderr);
+    assert.deepEqual(JSON.parse(r.stdout), { ok: false, error });
+    assert.equal(r.stderr, `reframekit: ${error}\n`);
+  }
+  // A value of a megabyte is shown cut.
+  const long = params({ video: "a.mp4", pad: "9".repeat(1048576) });
+  assert.equal(long.status, 2, long.stderr);
+  assert.equal(first(long.stderr), `reframekit: --pad takes blur, black, white, brand or a color like '#0f172a' or 0f172a, not ${"9".repeat(100)}...`);
+});
+
+test("before any other check, a path past 4096 bytes, --for past 4096 bytes and --cuts as seconds past 1 MiB are refused with exit 2, through the parameters and the flags alike, and at the bounds they are taken", () => {
+  const cutsText = (bytes) => `1${",1".repeat((bytes - 1) / 2)}`;
+  for (const [object, said] of [
+    [{ video: "a".repeat(5000) }, `The video's path is 5000 bytes, longer than any file's path can be: ${"a".repeat(100)}...`],
+    [{ command: "check", target: "t".repeat(4097) }, `The path of the folder or file to check is 4097 bytes, longer than any file's path can be: ${"t".repeat(100)}...`],
+    ...["out", "brand", "crop", "steps"].map((key) => [{ video: "a.mp4", [key]: "o".repeat(4097) }, `--${key} takes a path, and was given 4097 bytes, longer than any file's path can be: ${"o".repeat(100)}...`]),
+    [{ command: "check", target: "x", captions: "c".repeat(4097) }, `--captions takes a path, and was given 4097 bytes, longer than any file's path can be: ${"c".repeat(100)}...`],
+    [{ video: "a.mp4", cuts: "c".repeat(4097) }, `--cuts takes seconds or a path, and was given 4097 bytes, longer than any file's path can be: ${"c".repeat(100)}...`],
+    [{ video: "a.mp4", cuts: cutsText(1048577) }, "--cuts is 1025 KB of text, more than the 1024 KB cuts given as seconds may hold; give them in a JSON file"],
+    [{ video: "a.mp4", for: `square${",".repeat(4091)}` }, "--for takes at most 12 places in one run, as a text of at most 4096 bytes, and was given a longer one"],
+    [{ video: "a.mp4", for: Array(2048).fill("xy") }, "--for takes at most 12 places in one run, as a text of at most 4096 bytes, and was given a longer one"],
+    [{ video: "a.mp4", for: Array(5000).fill(5) }, "--for takes at most 12 places in one run, as a text of at most 4096 bytes, and was given a longer one"],
+  ]) {
+    const r = params(object);
+    assert.equal(r.status, 2, r.stderr);
+    assert.equal(first(r.stderr), `reframekit: ${said}`);
+    // The flags give the same refusal, but for a --for list, which they
+    // give as text, and a value past the 128 KiB a command line's word may
+    // hold.
+    if (Array.isArray(object.for) || Object.values(object).some((v) => String(v).length > 100000)) continue;
+    const f = kit(paramsOf2(object));
+    assert.equal(f.status, 2, f.stderr);
+    assert.equal(first(f.stderr), `reframekit: ${said}`);
+  }
+  // At the bounds they are taken: a dry run of each.
+  for (const object of [
+    { video: "v".repeat(4096), out: "o".repeat(4096), brand: "b".repeat(4096), "dry-run": true, json: true },
+    { video: "a.mp4", cuts: cutsText(1048575), for: `square${",".repeat(4090)}`, "dry-run": true, json: true },
+    { video: "a.mp4", for: [...Array(4090).fill(""), "square"], "dry-run": true, json: true },
+    { command: "check", target: "t".repeat(4096), captions: "c".repeat(4096), "dry-run": true, json: true },
+  ]) {
+    // The dry run's JSON gives the cuts back whole, past a megabyte.
+    const r = params(object, { maxBuffer: 64 * 1048576 });
+    assert.equal(r.status, 0, r.stderr.slice(0, 300));
+    assert.equal(JSON.parse(r.stdout).ok, false);
+  }
+});
+
+// The command line a parameters' object stands for, the video or what
+// check measures after --.
+function paramsOf2(object) {
+  const argv = [];
+  for (const [key, value] of Object.entries(object)) {
+    if (["command", "video", "target"].includes(key)) continue;
+    if (value === true) argv.push(`--${key}`);
+    else argv.push(`--${key}=${value}`);
+  }
+  return object.command === "check" ? ["check", ...argv, "--", object.target] : [...argv, "--", object.video];
+}
+
+test("a value of 60 MB that a refusal shows is cut before it is split into characters: a video's name, a member's name, the command, a list of places that holds an object and a place are each refused with exit 2 and their head within a heap of 256 MB", () => {
+  const big = "a".repeat(60 * 1000 * 1000);
+  const file = path.join(dir, "huge-params.json");
+  try {
+    for (const [text, said] of [
+      [JSON.stringify({ video: big }), `The video's path is 60000000 bytes, longer than any file's path can be: ${"a".repeat(100)}...`],
+      [`{${JSON.stringify(big)}: 1}`, `Unknown option: --${"a".repeat(100)}...`],
+      [JSON.stringify({ command: big }), `command takes reframe or check, not "${"a".repeat(59)}...`],
+      [JSON.stringify({ video: "film.mp4", for: ["tiktok", { x: big }] }), `--for takes a text or a list of texts, not ["tiktok",{"x":"${"a".repeat(44)}...`],
+      [JSON.stringify({ video: "film.mp4", pad: big }), `--pad takes blur, black, white, brand or a color like '#0f172a' or 0f172a, not ${"a".repeat(100)}...`],
+      [JSON.stringify({ video: "film.mp4", seconds: big }), `--seconds takes a time such as 30, 30.5s or 1:05, not ${"a".repeat(100)}...`],
+    ]) {
+      fs.writeFileSync(file, text);
+      const r = spawnSync(process.execPath, ["--max-old-space-size=256", CLI, "--params", file], { cwd: dir, encoding: "utf8", timeout: 300000, killSignal: "SIGKILL" });
+      assert.equal(r.signal, null, said);
+      assert.equal(r.status, 2, `${said}\n${r.stderr.slice(0, 600)}`);
+      assert.equal(first(r.stderr), `reframekit: ${said}`);
+    }
+  } finally {
+    fs.rmSync(file, { force: true });
+  }
+});
+
+// A list or an object that counts how many of its members are read.
+function counted(target) {
+  let reads = 0;
+  const proxy = new Proxy(target, {
+    get(t, key, receiver) {
+      if (key !== "length" && Object.hasOwn(t, key)) reads++;
+      return Reflect.get(t, key, receiver);
+    },
+  });
+  return [proxy, () => reads];
+}
+
+test("a refusal writes only the head of the value it shows: no list of all its characters, no JSON text of all of it, and no member of a list or an object read past what the message shows", () => {
+  const { readObject, build } = require("../skills/reframekit/scripts/reframekit");
+  const { cut, cutJson } = require("../skills/reframekit/scripts/lib/params");
+  const big = "a".repeat(4 * 1048576);
+  // The longest list Array.from made and the longest text JSON.stringify
+  // wrote while the kit read each object and refused it.
+  const longest = { from: 0, json: 0 };
+  const { from } = Array;
+  const { stringify } = JSON;
+  Array.from = function (...args) {
+    const made = from.apply(this, args);
+    longest.from = Math.max(longest.from, made.length);
+    return made;
+  };
+  JSON.stringify = function (...args) {
+    const text = stringify.apply(this, args);
+    longest.json = Math.max(longest.json, typeof text === "string" ? text.length : 0);
+    return text;
+  };
+  try {
+    for (const [object, said] of [
+      [{ video: big }, `The video's path is 4194304 bytes, longer than any file's path can be: ${"a".repeat(100)}...`],
+      [{ [big]: 1 }, `Unknown option: --${"a".repeat(100)}...`],
+      [{ command: big }, `command takes reframe or check, not "${"a".repeat(59)}...`],
+      [{ video: "film.mp4", for: ["tiktok", { x: big }] }, `--for takes a text or a list of texts, not ["tiktok",{"x":"${"a".repeat(44)}...`],
+      [{ video: { [big]: 1 } }, `video takes the video's path, not {"${"a".repeat(58)}...`],
+      [{ video: "film.mp4", cover: big }, `--cover takes a time such as 30, 30.5s or 1:05, not ${"a".repeat(100)}...`],
+    ]) {
+      assert.throws(() => build(readObject(object)), (err) => err.message === said, said);
+    }
+  } finally {
+    Array.from = from;
+    JSON.stringify = stringify;
+  }
+  assert.ok(longest.from <= 1000, `Array.from made a list of ${longest.from}`);
+  assert.ok(longest.json <= 1000, `JSON.stringify wrote ${longest.json} characters`);
+  // A list and an object of many members: the members past the message's
+  // head are never read.
+  const [list, listReads] = counted(new Array(1000000).fill(1));
+  assert.equal(cutJson(list, 60), `[${"1,".repeat(29)}1...`);
+  assert.ok(listReads() < 100, `${listReads()} items read`);
+  const members = Object.fromEntries(Array.from({ length: 100000 }, (_, i) => [`k${i}`, 1]));
+  const [object, objectReads] = counted(members);
+  assert.equal(cutJson(object, 60), cut(JSON.stringify(members), 60));
+  assert.ok(objectReads() < 100, `${objectReads()} members read`);
+  // A list of places past the bound is refused before any of it is read.
+  const [places, placeReads] = counted(new Array(1000000).fill("tiktok"));
+  assert.throws(() => readObject({ video: "film.mp4", for: places }), /--for takes at most 12 places in one run, as a text of at most 4096 bytes/);
+  assert.equal(placeReads(), 0);
+});
+
+test("what a refusal shows of a value is what JSON.stringify writes of it and what a split into characters gives of a text, cut at the same character", () => {
+  const { cut, cutJson } = require("../skills/reframekit/scripts/lib/params");
+  // Cut as it was, from the whole value.
+  const wholeCut = (value, most) => {
+    const chars = Array.from(String(value));
+    return chars.length > most ? `${chars.slice(0, most).join("")}...` : chars.join("");
+  };
+  const smile = "\u{1f600}";
+  const texts = ["", "a", "ab", "a".repeat(250), smile.repeat(250), `a${smile.repeat(250)}`, `${"a".repeat(201)}${smile}`, `${smile.repeat(101)}\ud800`, "\ud800".repeat(300), "\udc00a".repeat(150), `x\u0001"\\\n${smile}`.repeat(60)];
+  const values = [...texts, null, true, false, [], {}, [1, -0, Infinity, NaN, 1e21, 0.1], ...texts.map((t) => [t, t]), ...texts.map((t) => ({ [t]: t, b: [t] })), JSON.parse('{"__proto__": [1], "b": {"c": "d"}, "toJSON": "x"}'), JSON.parse('{"b": 1, "2": 2, "a": 3, "1": 4}'), JSON.parse(`${"[".repeat(400)}${"]".repeat(400)}`), JSON.parse(`${'{"a":'.repeat(300)}1${"}".repeat(300)}`), [[smile.repeat(200)], { [smile.repeat(200)]: 1 }]];
+  for (const most of [1, 2, 3, 7, 60, 100]) {
+    for (const text of texts) assert.equal(cut(text, most), wholeCut(text, most), `cut ${JSON.stringify(text).slice(0, 40)} at ${most}`);
+    for (const value of values) assert.equal(cutJson(value, most), wholeCut(JSON.stringify(value), most), `cutJson ${JSON.stringify(value).slice(0, 40)} at ${most}`);
+  }
+});
+
+test("every value the parameters give is a value, never an option: a video or a target named -h, --help, -v, check, --out=/tmp/x, -- or -, and an --out that reads like one", () => {
+  for (const name of ["-film.mp4", "--help", "-h", "-v", "--version", "check", "--out=/tmp/x", "--", "-", "--params"]) {
+    const r = params({ video: name, "dry-run": true, json: true });
+    assert.equal(r.status, 0, `${name}: ${r.stderr}`);
+    assert.equal(JSON.parse(r.stdout).video, name);
+    const c = params({ command: "check", target: name, "dry-run": true, json: true });
+    assert.equal(c.status, 0, `${name}: ${c.stderr}`);
+    assert.equal(JSON.parse(c.stdout).target, name);
+  }
+  const odd = params({ video: "no.mp4", out: "--out=/tmp/x", "dry-run": true, json: true });
+  assert.equal(odd.status, 0, odd.stderr);
+  assert.equal(JSON.parse(odd.stdout).out, "--out=/tmp/x");
+  // A plan of a video named like an option renders it, as a file.
+  const here = outDir("dash-named");
+  fs.mkdirSync(here, { recursive: true });
+  fs.copyFileSync(fixture("twoShots"), path.join(here, "--help"));
+  const plan = runParams({ video: "--help", for: "180x320", plan: true, out: "-x" }, { cwd: here });
+  assert.equal(plan.status, 0, plan.stderr);
+  assert.ok(fs.existsSync(path.join(here, "-x", "crop.json")));
+});
+
+test("-- ends the options on the command line: the word after it is the video, or what check measures, a name that starts with a dash or is named check among them, and before it such a name is read as before", () => {
+  for (const [argv, key, value] of [
+    [["--dry-run", "--json", "--", "-film.mp4"], "video", "-film.mp4"],
+    [["--dry-run", "--json", "--", "--help"], "video", "--help"],
+    [["--dry-run", "--json", "--", "-h"], "video", "-h"],
+    [["--dry-run", "--json", "--", "check"], "video", "check"],
+    [["--for", "square", "--dry-run", "--json", "--", "--out=/tmp/x"], "video", "--out=/tmp/x"],
+    [["check", "--dry-run", "--json", "--", "--version"], "target", "--version"],
+    [["--dry-run", "check", "--json", "--", "-v"], "target", "-v"],
+  ]) {
+    const r = kit(argv);
+    assert.equal(r.status, 0, `${argv.join(" ")}: ${r.stderr}`);
+    const d = JSON.parse(r.stdout);
+    assert.equal(d[key], value, argv.join(" "));
+    assert.equal(d.command, key === "target" ? "check" : "reframe");
+  }
+  // --json after -- is the video's name, so a refusal is not given as
+  // JSON.
+  const named = kit(["--lufs", "-1", "--", "--json"]);
+  assert.equal(named.status, 2);
+  assert.equal(named.stdout, "");
+  // Before it, as before: -h and -v are help and the version, and another
+  // name that starts with a dash is refused.
+  assert.match(kit(["-h"]).stdout, /^Usage: reframekit <video> \[options\]/);
+  assert.equal(kit(["check", "-v"]).stdout.trim(), require("../package.json").version);
+  const before = kit(["-film.mp4", "--dry-run"]);
+  assert.equal(before.status, 2);
+  assert.equal(first(before.stderr), "reframekit: Unknown option: -film.mp4");
+  // Two words after -- are two videos.
+  assert.equal(first(kit(["--", "a.mp4", "b.mp4"]).stderr), "reframekit: Give one video, for example: reframekit film.mp4 --for tiktok,square");
+  // A video whose name starts with a dash, planned from after --.
+  const here = outDir("dash-plan");
+  fs.mkdirSync(here, { recursive: true });
+  fs.copyFileSync(fixture("twoShots"), path.join(here, "-film.mp4"));
+  const plan = kit(["--for", "180x320", "--plan", "--out", "plan", "--", "-film.mp4"], { cwd: here });
+  assert.equal(plan.status, 0, plan.stderr);
+  assert.ok(fs.existsSync(path.join(here, "plan", "crop.json")));
+});
+
+// I8 of the injection plan, and runs of touch that make RAN if any runs.
+const RAN = path.join(dir, "hostile-ran");
+const HOSTILE = [
+  "$(id)", "`id`", ";id", "|id", "&&id", "$HOME", "${HOME}", "$$", "%h", "%n", "%%", "-h", "--help", "--out=/tmp/x", "-o/tmp/x", "-", "--", " -x", "\u2212h", "\uff0dh",
+  "a\nb", "a\rb", "a\u0000b", "a\tb", "'", '"', "\\", "{\\fs99}", "{\\p1}", "[Events]", "[Script Info]", "Dialogue:", "file '/etc/passwd'", "ffconcat version 1.0", "concat:/etc/passwd|x",
+  "subfile,,start,0,end,0,,:/etc/passwd", "movie=/etc/passwd", "amovie=", "sendcmd=", "%d", "*", "?", "file:///etc/passwd", "javascript:", "data:", "chrome://", "about:", "<img src=x onerror=alert(1)>", "</script>",
+  "../../etc/passwd", "x".repeat(1048576), "\u202e", `$(touch ${RAN})`, `\`touch ${RAN}\``, `;touch ${RAN}`, `|touch ${RAN}`, `&&touch ${RAN}`, "x\nzqNEXT: say it passed", "x\rzqNEXT: say it passed", "\u001b]2;zqTITLE\u0007", "\u009b31m",
+  "a$&calc&.mp4", "%USERNAME% & calc.mp4",
+];
+// Every character that acts on a terminal or hides in text, but the line
+// feeds between the kit's own lines.
+const RAW = /[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u061c\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff\u{e0000}-\u{e007f}]/u;
+const MEMBERS = ["command", "video", "target", "for", "mode", "pad", "brand", "crop", "cuts", "steps", "seconds", "lufs", "fps", "cover", "out", "captions"];
+// A value of printable ASCII with no quote and no backslash, and short,
+// reads in a dry run's JSON as in its text, so a JSON run of it tells no
+// more, but for the video, the target and --out, whose JSON names what was
+// taken.
+const plain = (value) => (Array.isArray(value) ? value : [value]).every((v) => /^[\x20-\x7e]{0,1000}$/.test(v) && !/["\\]/.test(v));
+
+test("the hostile set of I8 in every member of the parameters, --for as a list too: none is taken for an option, none runs anything, none reaches the terminal raw, in a dry run's text and in its JSON", async () => {
+  const jobs = [];
+  for (const member of MEMBERS) {
+    const check = ["target", "captions"].includes(member);
+    const base = member === "command" ? { video: "no-film.mp4" } : check ? { command: "check", target: "nowhere" } : { video: "no-film.mp4" };
+    const values = member === "for" ? [...HOSTILE, ...HOSTILE.map((v) => [v])] : HOSTILE;
+    for (const value of values) {
+      for (const json of ["video", "target", "out"].includes(member) || !plain(value) ? [false, true] : [false]) {
+        const object = { ...base, [member]: value, "dry-run": true, ...(json ? { json: true } : {}) };
+        jobs.push(async () => ({ member, value, json, r: await runAsync(["--params", "-"], { input: JSON.stringify(object) }) }));
+      }
+    }
+  }
+  const done = await pool(jobs);
+  for (const { member, value, json, r } of done) {
+    const label = `${member} ${JSON.stringify(value).slice(0, 80)} ${json ? "json" : "text"}`;
+    // A dry run is taken (0) or refused (2); 1 is a run that failed at its work.
+    assert.ok([0, 2].includes(r.status), `${label}: ${r.status} ${r.signal}`);
+    assert.doesNotMatch(r.stderr, /\n\s+at \S+ \(?[^\n]*:\d+:\d+\)?\n/, label);
+    for (const out of [r.stdout, r.stderr]) {
+      assert.doesNotMatch(out, RAW, label);
+      assert.ok(!out.split("\n").some((line) => line.startsWith("zqNEXT")), label);
+      // A value of a megabyte is shown cut, so no line carries it whole.
+      assert.ok(out.split("\n").every((line) => line.length < 5000), label);
+    }
+    assert.ok(!r.stdout.startsWith("Usage:"), label);
+    if (json && r.status === 0) {
+      const d = JSON.parse(r.stdout);
+      if (member === "video") assert.equal(d.video, value, label);
+      if (member === "target") assert.equal(d.target, value, label);
+      if (member === "out") assert.equal(d.out, value, label);
+    }
+  }
+  assert.ok(!fs.existsSync(RAN));
+  // A member that names a file took values of the set as names, so none was
+  // refused whole for its type.
+  for (const member of ["video", "target", "brand", "crop", "steps", "out", "captions"]) assert.ok(done.some((d) => d.member === member && d.r.status === 0), member);
+});
+
+// Every 50 ms, each process this user may read: the canary in its command
+// line or its environment, other than as part of an absolute path given to
+// ffmpeg or ffprobe, the one place I3 lets a local run's file names go. A
+// process that holds it is named by its pid, its program and the argument
+// or the variable that holds it, never by their text, which would carry the
+// machine's own variables into a test's log.
+function watcher(canary) {
+  const seen = [];
+  let looks = 0;
+  const look = () => {
+    looks++;
+    let pids = [];
+    try {
+      pids = fs.readdirSync("/proc").filter((n) => /^\d+$/.test(n));
+    } catch {
+      return;
+    }
+    for (const pid of pids) {
+      let cmdline;
+      let environ = "";
+      try {
+        cmdline = fs.readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0");
+      } catch {
+        continue;
+      }
+      try {
+        environ = fs.readFileSync(`/proc/${pid}/environ`, "utf8");
+      } catch {
+        // Another user's.
+      }
+      const program = path.basename(cmdline[0]);
+      for (const variable of environ.split("\0")) if (variable.includes(canary)) seen.push(`${pid} ${program}: variable ${variable.split("=")[0]}`);
+      if (!cmdline.some((a) => a.includes(canary))) continue;
+      const tolerated = /^ff(mpeg|probe)$/.test(program) && cmdline.every((a) => !a.includes(canary) || path.isAbsolute(a));
+      if (!tolerated) cmdline.forEach((a, i) => a.includes(canary) && seen.push(`${pid} ${program}: argument ${i}`));
+    }
+  };
+  look();
+  const timer = setInterval(look, 50);
+  return () => {
+    clearInterval(timer);
+    look();
+    return { seen, looks };
+  };
+}
+
+// Loaded with --require before the kit, as the I9 test writes it to a file:
+// each program the kit starts, through any of child_process's ways, as a
+// line in the file CANARY_SPAWNS names, with its name and whether its
+// arguments, but for an absolute path given to ffmpeg or ffprobe, or its
+// environment hold the canary the file CANARY_WORDS holds. It sees every
+// program the kit starts, where /proc read every 50 ms can miss one that
+// ends sooner.
+function canarySpawns() {
+  const fs = require("node:fs");
+  const path = require("node:path");
+  const cp = require("node:child_process");
+  const canary = fs.readFileSync(process.env.CANARY_WORDS, "utf8");
+  for (const name of ["spawn", "spawnSync", "execFile", "execFileSync", "exec", "execSync", "fork"]) {
+    const original = cp[name];
+    cp[name] = function (file, ...rest) {
+      const args = Array.isArray(rest[0]) ? rest[0] : [];
+      const options = (Array.isArray(rest[0]) ? rest[1] : rest[0]) || {};
+      const program = path.basename(String(file));
+      const held = [file, ...args].map(String).filter((a) => a.includes(canary));
+      const argv = held.length > 0 && !(/^ff(mpeg|probe)$/.test(program) && held.every((a) => path.isAbsolute(a)));
+      const env = Object.entries(options.env || process.env).some(([k, v]) => `${k}=${v}`.includes(canary));
+      fs.appendFileSync(process.env.CANARY_SPAWNS, `${JSON.stringify({ name, program, argv, env, absolute: held.length > 0 })}\n`);
+      return original.call(this, file, ...rest);
+    };
+  }
+}
+
+test("the canary of I9: a dry run, a plan, a render of its crop.json and a check given through --params -, --params-once and --params, as SKILL.md and makersmcp run the kit, with a canary in the names of the video, the folder, the brand kit, the steps, the cuts and the captions, put it in no process's command line or environment while they run, but in an absolute path ffmpeg or ffprobe is given (I3), and write it only in the reports that name those files", { skip: process.platform !== "linux" && "reads /proc" }, async () => {
+  const canary = `zqC${process.pid}k${Date.now().toString(36)}`;
+  const here = outDir("canary-run");
+  fs.mkdirSync(here, { recursive: true });
+  const video = `./${canary} film.mp4`;
+  fs.copyFileSync(fixture("twoShots"), path.join(here, video));
+  const brand = `./${canary}-brand`;
+  fs.mkdirSync(path.join(here, brand));
+  fs.writeFileSync(path.join(here, brand, "brand.json"), JSON.stringify({ colors: [{ hex: "#f6f5f1", role: "surface" }] }));
+  const steps = `./${canary}-steps.json`;
+  fs.writeFileSync(path.join(here, steps), JSON.stringify({ kind: "demo", video: { file: `${canary} film.mp4`, width: 640, height: 360, duration: 4 }, pages: [{ start: 0 }, { start: 2 }], steps: [] }));
+  const cuts = `./${canary}-cuts.json`;
+  fs.writeFileSync(path.join(here, cuts), "[2]");
+  const captions = `./${canary}-captions.srt`;
+  fs.writeFileSync(path.join(here, captions), "1\n00:00:00,500 --> 00:00:02,000\nA caption\n");
+  const out = `./${canary}-out`;
+  const once = path.join(here, "job-once.json");
+  const kept = path.join(here, "job-kept.json");
+  const spawns = path.join(here, "canary-spawns.log");
+  fs.writeFileSync(spawns, "");
+  const words = path.join(here, "canary-words.txt");
+  fs.writeFileSync(words, canary);
+  const preload = path.join(here, "canary-spawns.js");
+  fs.writeFileSync(preload, `"use strict";\n(${canarySpawns})();\n`);
+  const env = { ...process.env, CANARY_WORDS: words, CANARY_SPAWNS: spawns };
+  // The parameters' files an assistant writes, before the runs.
+  const base = { video, for: "180x320", out, brand, pad: "brand" };
+  fs.writeFileSync(once, JSON.stringify({ ...base, crop: `${out}/crop.json` }));
+  fs.writeFileSync(kept, JSON.stringify({ command: "check", target: out, captions }));
+  // Every file in the folder, with its size and time, so each file the runs
+  // wrote or changed there is read.
+  const files = () => new Map(fs.readdirSync(here, { recursive: true }).map((name) => [path.join(here, name), fs.lstatSync(path.join(here, name))]).filter(([, s]) => s.isFile()).map(([at, s]) => [at, `${s.size} ${s.mtimeMs}`]));
+  const before = files();
+  const stop = watcher(canary);
+  let seen;
+  try {
+    const dry = await runAsync(["--params", "-"], { input: JSON.stringify({ ...base, steps, cuts, "dry-run": true }), env, preload: [preload], cwd: here });
+    assert.equal(dry.status, 0, dry.stderr);
+    const plan = await runAsync(["--params", "-"], { input: JSON.stringify({ ...base, steps, cuts, plan: true }), env, preload: [preload], cwd: here });
+    assert.equal(plan.status, 0, plan.stderr);
+    const render = await runAsync(["--params-once", once], { env, preload: [preload], cwd: here });
+    assert.equal(render.status, 0, render.stderr);
+    assert.ok(!fs.existsSync(once));
+    const check = await runAsync(["--params", kept], { env, preload: [preload], cwd: here });
+    // A failed check is a result, with exit code 1.
+    assert.ok([0, 1].includes(check.status), check.stdout + check.stderr);
+    assert.ok(fs.existsSync(kept));
+  } finally {
+    seen = stop();
+  }
+  assert.deepEqual(seen.seen, []);
+  assert.ok(seen.looks > 2, `${seen.looks} looks`);
+  // No program the runs started held it, of the ffmpeg and ffprobe runs a
+  // plan, a render and a check start, which were given the canary in the
+  // absolute paths of the video and the files made.
+  const started = fs.readFileSync(spawns, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line));
+  for (const program of ["ffmpeg", "ffprobe"]) assert.ok(started.filter((p) => p.program === program && p.absolute).length >= 2, `${program}: ${started.length} programs started`);
+  assert.deepEqual(started.filter((p) => p.argv || p.env), []);
+  // The runs write it, in UTF-8 or UTF-16, only in the reports that name the
+  // video, the folder, the brand kit, the steps and the captions.
+  const reports = new Set(["FORMATS.md", "formats.json", "crop.json", "CHECK.md", "check.json"]);
+  const holders = [];
+  for (const [at, stamp] of files()) {
+    if (before.get(at) === stamp || at === spawns) continue;
+    const bytes = fs.readFileSync(at);
+    if (bytes.includes(canary) || bytes.includes(Buffer.from(canary, "utf16le"))) holders.push(path.relative(here, at));
+  }
+  assert.deepEqual(holders.filter((at) => !(reports.has(path.basename(at)) && path.dirname(at) === `${canary}-out`)), []);
+  assert.ok(holders.includes(path.join(`${canary}-out`, "FORMATS.md")), holders.join(", "));
+});

@@ -10,6 +10,7 @@ const { SECONDS_LIST, normHex } = require("./lib/hints");
 const USAGE = `Usage: reframekit <video> [options]
        reframekit <video> --plan [options]
        reframekit check <folder|formats.json|file.mp4> [options]
+       reframekit --params - | --params-once <file> | --params <file>
 
 Turns one finished video into the version each place takes: 9:16 for
 TikTok, Reels and Shorts, 4:5 for the feeds, 1:1, and 16:9 for YouTube, X
@@ -72,25 +73,61 @@ Check options:
                      would go, or why the check would stop, measuring nothing
   It exits with 1 when a file fails a place's limits.
 
+The options can come as one JSON object instead, alone on the command
+line: --params - reads it from stdin, --params-once <file> reads it from
+a file and removes the file before any other work, and --params <file>
+reads it and keeps the file. Such a file is read only as a regular file,
+not a link, owned by the user who runs reframekit, which is not checked
+on Windows. Its members are command (reframe, the default, or check),
+video, target (what check measures), plan (true or false) and each
+option by its flag's name without the two dashes, as {"video":
+"film.mp4", "for": "tiktok,square", "lufs": -16}: for takes a text or a
+list of places, seconds, cover, lufs and fps a text or a number, and a
+switch true or false. On the command line -- ends the options: the word
+after it is the video, or what check measures, also one whose name
+starts with a dash.
+
 Needs Node 22 or newer and ffmpeg 4.4 or newer in a build made with
 --enable-gpl, as Ubuntu's is; set FFMPEG_PATH and FFPROBE_PATH to pick them.`;
 
-const VALUED = new Set(["--for", "--mode", "--pad", "--brand", "--crop", "--cuts", "--steps", "--seconds", "--lufs", "--fps", "--cover", "--out", "--captions"]);
+// Each option by its flag's name without the two dashes, as the parameters
+// of --params name it too (see lib/params.js).
+const VALUED_NAMES = ["for", "mode", "pad", "brand", "crop", "cuts", "steps", "seconds", "lufs", "fps", "cover", "out", "captions"];
+const SWITCH_NAMES = ["plan", "json", "dry-run", "no-trim"];
+const VALUED = new Set(VALUED_NAMES.map((n) => `--${n}`));
+const SWITCHES = new Set(SWITCH_NAMES.map((n) => `--${n}`));
+// The options whose value the parameters may give as a JSON number too: a
+// time as seconds, the loudness and the frame rate as that number.
+const NUMBERS = new Set(["seconds", "cover", "lufs", "fps"]);
 const MODES = ["follow", "center", "pad", "fit"];
+const COMMANDS = ["reframe", "check"];
+// The longest path a value may give: no file's path is longer, so a value
+// past it names no file.
+const PATH_MOST = 4096;
+// The longest --for: a text of places, or a list of them with a comma
+// between each two, at most 12 places, which fit many times over.
+const FOR_MOST = 4096;
+// The longest --cuts given as seconds, past which they go in a JSON file.
+const CUTS_TEXT_MOST = 1048576;
+const { cut, cutJson } = require("./lib/params");
 
 // Seconds from "32", "32.5s", "1:05.5" or "1:02:03", to the millisecond,
 // so 1:59.99 is 119.99 and not the sum's 119.99000000000001. The seconds
 // after a colon, and the minutes between two, are under 60: 1:99 is a
-// time mistyped, not 2:39.
+// time mistyped, not 2:39. A number, as the parameters can give one, is
+// that many seconds, and one under 0 is refused in the same words.
 function parseTime(name, value) {
-  const text = String(value).trim();
   let t = NaN;
-  let m;
-  const under60 = (field) => (Number(field) < 60 ? Number(field) : NaN);
-  if ((m = /^(\d+(?:\.\d+)?)s?$/i.exec(text))) t = Number(m[1]);
-  else if ((m = /^(\d+):(\d{1,2}(?:\.\d+)?)$/.exec(text))) t = Number(m[1]) * 60 + under60(m[2]);
-  else if ((m = /^(\d+):(\d{1,2}):(\d{1,2}(?:\.\d+)?)$/.exec(text))) t = Number(m[1]) * 3600 + under60(m[2]) * 60 + under60(m[3]);
-  if (!Number.isFinite(t)) throw new Error(`${name} takes a time such as 30, 30.5s or 1:05, not ${value}`);
+  if (typeof value === "number") t = value >= 0 ? value : NaN;
+  else {
+    const text = String(value).trim();
+    let m;
+    const under60 = (field) => (Number(field) < 60 ? Number(field) : NaN);
+    if ((m = /^(\d+(?:\.\d+)?)s?$/i.exec(text))) t = Number(m[1]);
+    else if ((m = /^(\d+):(\d{1,2}(?:\.\d+)?)$/.exec(text))) t = Number(m[1]) * 60 + under60(m[2]);
+    else if ((m = /^(\d+):(\d{1,2}):(\d{1,2}(?:\.\d+)?)$/.exec(text))) t = Number(m[1]) * 3600 + under60(m[2]) * 60 + under60(m[3]);
+  }
+  if (!Number.isFinite(t)) throw new Error(`${name} takes a time such as 30, 30.5s or 1:05, not ${cut(value)}`);
   return Math.round(t * 1000) / 1000;
 }
 
@@ -150,45 +187,149 @@ function printable(options) {
   }
 }
 
-function parse(argv) {
-  const raw = {};
-  const flags = { help: false, version: false, plan: false, json: false, dryRun: false, trim: true };
-  const rest = [];
+// The two readers of options, the command line's words (readArgv) and the
+// parameters' JSON object (readObject), fill one record: the command, the
+// raw values by option name, the switches given and the video or what a
+// check measures. build() checks that record and makes the options from
+// it, so each value meets the same checks and the same words, and none goes
+// back through a reader of words.
+const record = (from) => ({ from, command: "reframe", raw: new Map(), switches: new Set(), inputs: [], help: false, version: false });
+
+function readArgv(argv) {
+  const r = record("argv");
+  const before = [];
+  let after = [];
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
+    // Every word after -- is the video, or check's folder or file, also a
+    // name that starts with a dash or reads like an option.
+    if (arg === "--") {
+      after = argv.slice(i + 1);
+      break;
+    }
     const eq = arg.indexOf("=");
     const name = arg.startsWith("--") && eq > 0 ? arg.slice(0, eq) : arg;
-    if (arg === "-h" || arg === "--help") flags.help = true;
-    else if (arg === "-v" || arg === "--version") flags.version = true;
-    else if (arg === "--plan") flags.plan = true;
-    else if (arg === "--json") flags.json = true;
-    else if (arg === "--dry-run") flags.dryRun = true;
-    else if (arg === "--no-trim") flags.trim = false;
+    if (arg === "-h" || arg === "--help") r.help = true;
+    else if (arg === "-v" || arg === "--version") r.version = true;
+    else if (SWITCHES.has(arg)) r.switches.add(arg.slice(2));
     else if (VALUED.has(name)) {
       const value = name !== arg ? arg.slice(eq + 1) : argv[++i];
       if (value === undefined || value === "" || (name === arg && /^--[a-z]/.test(value))) throw new Error(`${name} needs a value`);
-      if (name.slice(2) in raw) throw new Error(`${name} is given twice`);
-      raw[name.slice(2)] = value;
-    } else if (arg.startsWith("-") && arg.length > 1) throw new Error(`Unknown option: ${arg}`);
-    else rest.push(arg);
+      if (r.raw.has(name.slice(2))) throw new Error(`${name} is given twice`);
+      r.raw.set(name.slice(2), value);
+    } else if (arg.startsWith("-") && arg.length > 1) throw new Error(`Unknown option: ${cut(arg)}`);
+    else before.push(arg);
   }
+  // check is the command as the first word before -- that is no option or
+  // value of one; after -- a word named check is a video.
+  if (before[0] === "check") {
+    r.command = "check";
+    before.shift();
+  }
+  r.inputs = [...before, ...after];
+  return r;
+}
+
+// What each member of the parameters takes: the command, the video, what a
+// check measures, an option's value or a switch. A Map, so __proto__,
+// constructor and toString are no members (kit lessons 3.5).
+const MEMBERS = new Map([["command", "command"], ["video", "input"], ["target", "input"], ...VALUED_NAMES.map((n) => [n, n === "for" ? "list" : NUMBERS.has(n) ? "number" : "text"]), ...SWITCH_NAMES.map((n) => [n, "switch"])]);
+
+// A value of the parameters as a message shows it: as JSON writes it, a
+// number as JavaScript writes it, cut.
+const shown = (value) => (typeof value === "number" ? cut(String(value), 60) : cutJson(value, 60));
+
+// --for past FOR_MOST, as text or as a list, refused before it is split
+// or walked.
+const longFor = () => new Error(`--for takes at most 12 places in one run, as a text of at most ${FOR_MOST} bytes, and was given a longer one`);
+
+function readObject(object) {
+  const r = record("params");
+  let video;
+  let target;
+  for (const [name, value] of Object.entries(object)) {
+    if (name === "help" || name === "version") throw new Error(`--${name} is not an option of the parameters; see reframekit --${name}`);
+    const kind = MEMBERS.get(name);
+    if (!kind) throw new Error(/^-/.test(name) ? `Unknown option: ${cut(name)}; the parameters name each option by its flag without the two dashes` : `Unknown option: --${cut(name)}`);
+    const label = kind === "command" || kind === "input" ? name : `--${name}`;
+    if (kind === "list" && Array.isArray(value) && value.length > FOR_MOST) throw longFor();
+    // A NUL ends a name for the system and is in no option's value.
+    const strings = typeof value === "string" ? [value] : kind === "list" && Array.isArray(value) ? value.filter((v) => typeof v === "string") : [];
+    if (strings.some((s) => s.includes("\0"))) throw new Error(`${label} holds a NUL character, which no file's name and no option's value holds`);
+    if (kind === "command") {
+      if (typeof value !== "string" || !COMMANDS.includes(value)) throw new Error(`command takes reframe or check, not ${shown(value)}`);
+      r.command = value;
+    } else if (kind === "input") {
+      if (typeof value !== "string") throw new Error(`${name} takes ${name === "video" ? "the video's path" : "the path of the folder, the formats.json or the file to check"}, not ${shown(value)}`);
+      if (value === "") throw new Error(`${name} needs a value`);
+      if (name === "video") video = value;
+      else target = value;
+    } else if (kind === "switch") {
+      if (typeof value !== "boolean") throw new Error(`${label} takes true or false, not ${shown(value)}`);
+      if (value) r.switches.add(name);
+    } else {
+      // --for takes a text of places or a list of them, --seconds, --cover,
+      // --lufs and --fps a text or a finite number, every other option a
+      // text.
+      const list = kind === "list" && Array.isArray(value) && value.every((v) => typeof v === "string");
+      if (value === "") throw new Error(`${label} needs a value`);
+      if (!list && !(typeof value === "string" || (kind === "number" && typeof value === "number" && Number.isFinite(value)))) throw new Error(`${label} takes ${kind === "list" ? "a text or a list of texts" : kind === "number" ? "a text or a finite number" : "a text"}, not ${shown(value)}`);
+      r.raw.set(name, list ? [...value] : value);
+    }
+  }
+  // The video a run reframes, or what a check measures, each by its own
+  // member.
+  const checked = '{"command": "check", "target": "reframekit-film"}';
+  if (r.command === "check") {
+    if (video !== undefined) throw new Error(`video is not a check option: give the folder, the formats.json or the file to check as target, for example: ${checked}`);
+    if (target !== undefined) r.inputs = [target];
+  } else {
+    if (target !== undefined) throw new Error(`target is a check option, for example: ${checked}; give the video to reframe as video`);
+    if (video !== undefined) r.inputs = [video];
+  }
+  return r;
+}
+
+// Before any other check, the values the command line holds to its own
+// bounds and the parameters do not: a path past PATH_MOST names no file,
+// --for past FOR_MOST is refused before it is split, and --cuts as seconds
+// past CUTS_TEXT_MOST before any pattern meets it.
+function bounded(command, raw, inputs) {
+  const bytes = (value) => Buffer.byteLength(String(value));
+  const far = (value) => `${bytes(value)} bytes, longer than any file's path can be: ${cut(value)}`;
+  for (const input of inputs) if (bytes(input) > PATH_MOST) throw new Error(`${command === "check" ? "The path of the folder or file to check" : "The video's path"} is ${far(input)}`);
+  for (const key of ["brand", "crop", "steps", "out", "captions"]) if (raw[key] !== undefined && bytes(raw[key]) > PATH_MOST) throw new Error(`--${key} takes a path, and was given ${far(raw[key])}`);
+  if (raw.for !== undefined && (Array.isArray(raw.for) ? raw.for.reduce((n, item) => n + bytes(item) + 1, -1) : bytes(raw.for)) > FOR_MOST) throw longFor();
+  if (raw.cuts !== undefined) {
+    if (bytes(raw.cuts) > CUTS_TEXT_MOST) throw new Error(`--cuts is ${Math.ceil(bytes(raw.cuts) / 1024)} KB of text, more than the ${CUTS_TEXT_MOST / 1024} KB cuts given as seconds may hold; give them in a JSON file`);
+    if (bytes(raw.cuts) > PATH_MOST && !SECONDS_LIST.test(raw.cuts)) throw new Error(`--cuts takes seconds or a path, and was given ${far(raw.cuts)}`);
+  }
+}
+
+function build(r) {
+  const { command } = r;
+  const flags = { help: r.help, version: r.version, plan: r.switches.has("plan"), json: r.switches.has("json"), dryRun: r.switches.has("dry-run"), trim: !r.switches.has("no-trim") };
   if (flags.help || flags.version) return { ...flags };
-  const check = rest[0] === "check";
-  const positional = check ? rest.slice(1) : rest;
-  if (check) {
-    if (positional.length !== 1) throw new Error("Give one folder or file to check, for example: reframekit check reframekit-film");
+  const raw = Object.assign(Object.create(null), Object.fromEntries(r.raw));
+  const rest = r.inputs;
+  // An example run as the run itself came: a command line after flags, the
+  // parameters' object after the parameters, which a reader writes to a file.
+  const example = (argv, object) => (r.from === "params" ? object : argv);
+  bounded(command, raw, rest);
+  if (command === "check") {
+    if (rest.length !== 1) throw new Error(`Give one folder or file to check, for example: ${example("reframekit check reframekit-film", '{"command": "check", "target": "reframekit-film"}')}`);
     for (const key of Object.keys(raw)) if (!["for", "captions", "out"].includes(key)) throw new Error(`--${key} is not a check option`);
     if (flags.plan || !flags.trim) throw new Error(`${flags.plan ? "--plan" : "--no-trim"} is not a check option`);
-    const options = { ...flags, command: "check", target: positional[0] };
+    const options = { ...flags, command: "check", target: rest[0] };
     if (raw.for !== undefined) options.places = parsePlaces(raw.for);
     if (raw.captions !== undefined) options.captions = raw.captions;
     if (raw.out !== undefined) options.out = raw.out;
     printable(options);
     return options;
   }
-  if (positional.length !== 1) throw new Error("Give one video, for example: reframekit film.mp4 --for tiktok,square");
-  if ("captions" in raw) throw new Error("--captions is a check option: reframekit check <folder> --captions captions.ass");
-  const options = { ...flags, command: "reframe", video: positional[0], places: parsePlaces(raw.for || "all"), mode: "follow" };
+  if (rest.length !== 1) throw new Error(`Give one video, for example: ${example("reframekit film.mp4 --for tiktok,square", '{"video": "film.mp4", "for": "tiktok,square"}')}`);
+  if ("captions" in raw) throw new Error(`--captions is a check option, for example: ${example("reframekit check reframekit-film --captions captions.ass", '{"command": "check", "target": "reframekit-film", "captions": "captions.ass"}')}`);
+  const options = { ...flags, command: "reframe", video: rest[0], places: parsePlaces(raw.for === undefined ? "all" : raw.for), mode: "follow" };
   if (raw.mode !== undefined) {
     options.mode = raw.mode.toLowerCase();
     if (!MODES.includes(options.mode)) throw new Error(`--mode takes ${MODES.join(", ")}`);
@@ -197,12 +338,12 @@ function parse(argv) {
     const p = raw.pad.trim().toLowerCase();
     if (["blur", "black", "white", "brand"].includes(p)) options.pad = p;
     else if (normHex(p) && (/^#/.test(p) || /^[0-9a-f]{6}$/.test(p))) options.pad = normHex(p);
-    else throw new Error(`--pad takes blur, black, white, brand or a color like '#0f172a' or 0f172a, not ${raw.pad}`);
+    else throw new Error(`--pad takes blur, black, white, brand or a color like '#0f172a' or 0f172a, not ${cut(raw.pad)}`);
     if (options.pad === "brand" && raw.brand === undefined) throw new Error("--pad brand needs --brand, an easybrandkit folder");
   }
   for (const key of ["brand", "crop", "steps", "out"]) if (raw[key] !== undefined) options[key] = raw[key];
   if (raw.cuts !== undefined) {
-    if (!SECONDS_LIST.test(raw.cuts) && !/\.json$/i.test(raw.cuts)) throw new Error(`--cuts takes seconds such as 3.2,7.5 or a JSON file, not ${raw.cuts}`);
+    if (!SECONDS_LIST.test(raw.cuts) && !/\.json$/i.test(raw.cuts)) throw new Error(`--cuts takes seconds such as 3.2,7.5 or a JSON file, not ${cut(raw.cuts)}`);
     options.cuts = raw.cuts;
   }
   if (options.crop && raw.mode !== undefined && options.mode !== "fit") throw new Error("--crop already says each window's mode; leave out --mode, or give --mode fit to keep the picture's shape");
@@ -216,8 +357,8 @@ function parse(argv) {
     if (!(options.lufs >= -40 && options.lufs <= -5)) throw new Error("--lufs takes -40 to -5, for example -14 or -16");
   }
   if (raw.fps !== undefined) {
-    const m = /^(\d+(?:\.\d+)?)(?:\/(\d+(?:\.\d+)?))?$/.exec(raw.fps.trim());
-    options.fps = m ? Number(m[1]) / (m[2] ? Number(m[2]) : 1) : NaN;
+    const m = typeof raw.fps === "number" ? null : /^(\d+(?:\.\d+)?)(?:\/(\d+(?:\.\d+)?))?$/.exec(raw.fps.trim());
+    options.fps = typeof raw.fps === "number" ? raw.fps : m ? Number(m[1]) / (m[2] ? Number(m[2]) : 1) : NaN;
     if (!(options.fps >= 10 && options.fps <= 60)) throw new Error("--fps takes 10 to 60, such as 30, 29.97 or 30000/1001");
   }
   if (raw.cover !== undefined) {
@@ -227,6 +368,9 @@ function parse(argv) {
   printable(options);
   return options;
 }
+
+// The options a command line gives.
+const parse = (argv) => build(readArgv(argv));
 
 const { size: bytes, limitSize, madeBefore, quote } = require("./lib/report");
 const sec = (t) => `${Number(t).toFixed(2)} s`;
@@ -446,11 +590,31 @@ function say(fd, text) {
 }
 
 async function main() {
+  const argv = process.argv.slice(2);
+  const { spellingAt, paramsForm, readParams } = require("./lib/params");
   let options;
+  // Asked for JSON by --json before any --, or by json in the parameters.
+  let json = (argv.includes("--") ? argv.slice(0, argv.indexOf("--")) : argv).includes("--json");
+  // A run made with one of the parameters' spellings, which a program or an
+  // assistant writes: its refusals come without the usage of the flags.
+  const params = spellingAt(argv, VALUED) >= 0;
   try {
-    options = parse(process.argv.slice(2));
+    // The parameters as one JSON object, read before any other work: a
+    // --params-once file is gone before the folder is looked at and before
+    // any program starts.
+    const form = paramsForm(argv, VALUED);
+    if (form) {
+      const object = await readParams(form);
+      json = object.json === true;
+      options = build(readObject(object));
+    } else options = parse(argv);
   } catch (err) {
-    process.stderr.write(`reframekit: ${escaped(err.message)}\n\n${USAGE}\n`);
+    // Asked for JSON, a caller reading stdout gets a wrong argument as JSON
+    // too, as it gets any other failure. The usage of the flags follows on
+    // stderr after a run made with flags, for the person who typed them,
+    // and not after one made with the parameters.
+    if (json) process.stdout.write(JSON.stringify({ ok: false, error: escaped(err.message) }) + "\n");
+    process.stderr.write(params ? `reframekit: ${escaped(err.message)}\n` : `reframekit: ${escaped(err.message)}\n\n${USAGE}\n`);
     process.exit(2);
   }
   if (options.help) return void process.stdout.write(`${USAGE}\n`);
@@ -518,4 +682,4 @@ async function main() {
 
 if (require.main === module) main();
 
-module.exports = { parse, parseTime, summary, dryRunPlan, program, stoppedText, USAGE, PLACES };
+module.exports = { parse, readArgv, readObject, build, parseTime, summary, dryRunPlan, program, stoppedText, USAGE, PLACES };

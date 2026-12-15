@@ -10,6 +10,8 @@
 // what it recommends, and a file that misses them is warned about, not
 // failed.
 
+const { cut } = require("./params");
+
 const READ = "2026-11-07";
 
 const SOURCES = {
@@ -205,12 +207,12 @@ function shapeOf(width, height) {
 const MAX_PLACES = 12;
 
 // --for: place names and WxH sizes, comma separated, in the order given,
-// without repeats. Read in one pass, each place named once looked up by its
+// without repeats, or a list of them, as the parameters may give it, each
+// item one place. Read in one pass, each place named once looked up by its
 // name, so a list of thousands of sizes takes no longer than to read it,
 // where looking each up among those before it took 2.6 s for 32,000 sizes.
 function parsePlaces(text) {
-  const items = String(text)
-    .split(",")
+  const items = (Array.isArray(text) ? text.map(String) : String(text).split(","))
     .map((s) => s.trim().toLowerCase())
     .filter(Boolean);
   if (!items.length) throw new Error(`--for takes places such as tiktok,reels or a size such as 1080x1350`);
@@ -231,7 +233,7 @@ function parsePlaces(text) {
     if (Object.hasOwn(PLACES, item)) place = placeFor(item);
     else {
       const m = /^(\d{2,5})x(\d{2,5})$/.exec(item);
-      if (!m) throw new Error(`--for does not know ${item}. It takes ${NAMES.join(", ")}, all, or a size such as 1080x1350`);
+      if (!m) throw new Error(`--for does not know ${cut(item)}. It takes ${NAMES.join(", ")}, all, or a size such as 1080x1350`);
       const width = Number(m[1]);
       const height = Number(m[2]);
       if (width % 2 || height % 2) throw new Error(`--for ${item}: width and height must be even, as H.264 in 4:2:0 needs`);

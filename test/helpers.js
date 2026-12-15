@@ -151,8 +151,47 @@ function cli(args, options = {}) {
   return spawnSync(process.execPath, [CLI, ...args], { encoding: "utf8", timeout: 600_000, ...options });
 }
 
+// The options that take the word after them, and the switches, as the
+// kit's table has them.
+const VALUED = new Set(["--for", "--mode", "--pad", "--brand", "--crop", "--cuts", "--steps", "--seconds", "--lufs", "--fps", "--cover", "--out", "--captions"]);
+const SWITCHES = new Set(["--plan", "--json", "--dry-run", "--no-trim"]);
+
+// The parameters a command line gives, as the one JSON object --params
+// takes: check as the command where it is the first word that is no
+// option, the video or what check measures, each option by its flag's name
+// without the dashes, a switch as true, and an option with no value as "",
+// which the kit refuses in the same words.
+function paramsOf(args) {
+  const p = {};
+  const rest = [];
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    const eq = a.indexOf("=");
+    if (a === "--") {
+      rest.push(...args.slice(i + 1));
+      break;
+    } else if (a === "-h" || a === "--help") p.help = true;
+    else if (a === "-v" || a === "--version") p.version = true;
+    else if (SWITCHES.has(a)) p[a.slice(2)] = true;
+    else if (a.startsWith("--") && eq > 0) p[a.slice(2, eq)] = a.slice(eq + 1);
+    else if (VALUED.has(a)) p[a.slice(2)] = args[++i] === undefined ? "" : args[i];
+    else if (a.startsWith("--")) p[a.slice(2)] = true;
+    else rest.push(a);
+  }
+  if (rest[0] === "check") {
+    p.command = "check";
+    if (rest.length > 1) p.target = rest[1];
+  } else if (rest.length) p.video = rest[0];
+  return p;
+}
+
+// A run made with the parameters on stdin, as makersmcp starts the kit.
+function runParams(params, options = {}) {
+  return spawnSync(process.execPath, [CLI, "--params", "-"], { encoding: "utf8", timeout: 600_000, ...options, input: typeof params === "string" ? params : JSON.stringify(params) });
+}
+
 function outDir(name) {
   return path.join(dir, name);
 }
 
-module.exports = { dir, CLI, ffmpeg, fixture, probe, loudness, frameAt, cli, outDir, knows, TWO_SHOTS, ENCODE, SOUND };
+module.exports = { dir, CLI, ffmpeg, fixture, probe, loudness, frameAt, cli, outDir, knows, paramsOf, runParams, TWO_SHOTS, ENCODE, SOUND };
