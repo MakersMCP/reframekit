@@ -568,7 +568,9 @@ function cropJson({ version, video, source = null, info, data, shots, shapes, co
 }
 
 // Reads an edited crop.json against the video it is for. Returns the
-// shots and shapes to render, or says what is wrong with it.
+// shots and shapes to render, or says what is wrong with it, naming the
+// place and never quoting a text the file holds, which can be anything
+// (kit lessons 3.25): a number it holds is given as the number read.
 // A shot of a crop.json lasts at least this long, as shotsOf makes them,
 // and a window's path has at most this many points a second, more than
 // the planner writes (one each 0.04 s at most).
@@ -581,8 +583,9 @@ function readCrop(raw, { width, height, duration, shapes }) {
   };
   if (!raw || typeof raw !== "object" || !("reframekit" in raw)) fail("this is not a crop.json reframekit wrote");
   const top = raw.mode === undefined ? "windows" : String(raw.mode);
-  if (!["windows", "fit"].includes(top)) fail(`the top mode is windows or fit, not ${top}`);
-  if (Number(raw.width) !== width || Number(raw.height) !== height) fail(`it is for a ${raw.width}x${raw.height} picture, and this video shows ${width}x${height}`);
+  if (!["windows", "fit"].includes(top)) fail("the top mode is windows or fit");
+  const size = [Number(raw.width), Number(raw.height)];
+  if (size[0] !== width || size[1] !== height) fail(size.every(Number.isFinite) ? `it is for a ${size[0]}x${size[1]} picture, and this video shows ${width}x${height}` : `its width and height are no numbers, and this video shows ${width}x${height}`);
   const pic = Array.isArray(raw.picture) ? raw.picture.map(Number) : [0, 0, width, height];
   if (pic.length !== 4 || pic.some((n) => !Number.isFinite(n)) || pic[0] < 0 || pic[1] < 0 || pic[2] < 16 || pic[3] < 16 || pic[0] + pic[2] > width + 1 || pic[1] + pic[3] > height + 1) fail("picture is [x, y, width, height] inside the video");
   const picture = { x: even(pic[0]), y: even(pic[1]), w: Math.min(width - even(pic[0]), even(pic[2])), h: Math.min(height - even(pic[1]), even(pic[3])) };
@@ -601,7 +604,7 @@ function readCrop(raw, { width, height, duration, shapes }) {
     // The cross-fade from the shot before: the switch to a padded shot
     // falls halfway through it, so it lasts at most the shot itself.
     const fade = s && s.fade !== undefined && s.fade !== null ? Number(s.fade) : 0;
-    if (!Number.isFinite(fade) || fade < 0 || fade > end - start + 0.0005) fail(`shot ${i + 1}'s fade, the cross-fade from the shot before, is ${s.fade}; it takes 0 to ${r3(end - start)} s, the shot's length`);
+    if (!Number.isFinite(fade) || fade < 0 || fade > end - start + 0.0005) fail(`shot ${i + 1}'s fade, the cross-fade from the shot before, is ${Number.isNaN(fade) ? "no number" : fade}; it takes 0 to ${r3(end - start)} s, the shot's length`);
     at = end;
     const windows = {};
     for (const [key, shape] of Object.entries(shapes)) {
@@ -609,7 +612,7 @@ function readCrop(raw, { width, height, duration, shapes }) {
       if (!win) fail(`shot ${i + 1} has no ${key} window, though other shots have one; give it one`);
       const geo = windowOf(picture, shape.width, shape.height);
       const mode = String(win.mode || "follow");
-      if (!["follow", "pad", "full"].includes(mode)) fail(`shot ${i + 1}, ${key}: mode is follow, pad or full, not ${mode}`);
+      if (!["follow", "pad", "full"].includes(mode)) fail(`shot ${i + 1}, ${key}: mode is follow, pad or full`);
       if (mode === "full") {
         if (geo.axis) fail(`shot ${i + 1}, ${key}: full needs a picture of that shape; use follow or pad`);
         windows[key] = { mode };

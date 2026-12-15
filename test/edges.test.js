@@ -203,7 +203,7 @@ test("the files a run keeps are measured again, so a formats.json edited by hand
   assert.equal(fourth.status, 0, fourth.stderr);
   const left = JSON.parse(fourth.stdout);
   assert.deepEqual(left.files.map((f) => f.file), ["360x640.mp4"]);
-  assert.ok(left.notes.includes("480x480.mp4, kept from an earlier run, is left out of this report: formats.json gives it the place myspace, which reframekit does not make."), left.notes.join("\n"));
+  assert.ok(left.notes.includes("480x480.mp4, kept from an earlier run, is left out of this report: formats.json gives it a place reframekit does not make."), left.notes.join("\n"));
 });
 
 // When a file's loudest sound and its first bright frame come, between

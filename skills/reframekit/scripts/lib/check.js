@@ -15,6 +15,8 @@ const { SOURCES, placeFor, NAMES, PLACES, shapeOf, safeAreaFor } = require("./pl
 const { readCaptions, boxesFor } = require("./captions");
 const { slug, readJson, marked, pathFrom, real, unwritable, reportWritten, firstMissing, removeCreated, turn, WHY } = require("./folder");
 const { layoutOf, cutText, strayText, MOST } = require("./mp4");
+const { whereItBreaks } = require("./json");
+const { md } = require("./text");
 
 // ─── the checks ────────────────────────────────────────────────────────────
 
@@ -294,10 +296,17 @@ function writeReports(dir, report, md, target, shown = dir) {
 // would.
 function listedFiles(formats, places = null) {
   let raw;
+  let text;
   try {
-    raw = JSON.parse(fs.readFileSync(formats, "utf8"));
+    text = fs.readFileSync(formats, "utf8");
   } catch (err) {
-    throw new Error(`${formats} is not reframekit's formats.json: ${err.message}`);
+    throw new Error(`Cannot read ${formats}: ${err.code === "ENOENT" ? "no such file" : err.code === "EISDIR" ? "it is a folder" : err.message}`);
+  }
+  // Where it breaks, and none of what it holds (kit lessons 3.25).
+  try {
+    raw = JSON.parse(text);
+  } catch {
+    throw new Error(`${formats} is not reframekit's formats.json: ${whereItBreaks(text)}`);
   }
   if (!raw || !Array.isArray(raw.files)) throw new Error(`${formats} is not reframekit's formats.json`);
   const base = path.dirname(formats);
@@ -396,7 +405,9 @@ async function checkFormats(target, { places = null, captions = null, out = null
 function checkMarkdown(r) {
   const lines = [];
   const failed = r.results.filter((x) => !x.pass);
-  lines.push(`# ${r.pass ? "PASS" : `FAIL (${failed.map((x) => `${x.file} for ${x.label}`).join(", ")})`}`, "");
+  // The files and the places a folder's formats.json names, as Markdown on
+  // one line (kit lessons 3.18).
+  lines.push(`# ${r.pass ? "PASS" : `FAIL (${failed.map((x) => `${md(x.file)} for ${md(x.label)}`).join(", ")})`}`, "");
   // Captions are measured against a safe area only where the place has
   // one and the file says where its text sits (an ASS file); else only
   // their timing is checked.
@@ -405,7 +416,7 @@ function checkMarkdown(r) {
   lines.push(`Each file was measured against its place's limits, as the place's own pages state them${captions}. Loudness, black, still and silent stretches are not checked here: launch-film's check measures them.`, "");
   for (const x of r.results) {
     const warned = x.checks.filter((c) => c.status === "warn").length;
-    lines.push(`## ${x.file} for ${x.label}: ${x.pass ? `pass${warned ? ` with ${warned} warning${warned > 1 ? "s" : ""}` : ""}` : "fail"}`, "");
+    lines.push(`## ${md(x.file)} for ${md(x.label)}: ${x.pass ? `pass${warned ? ` with ${warned} warning${warned > 1 ? "s" : ""}` : ""}` : "fail"}`, "");
     lines.push("| Check | Result | Asked for | Found | Source |", "| --- | --- | --- | --- | --- |");
     for (const c of x.checks) lines.push(`| ${c.name} | ${c.status} | ${c.expected || ""} | ${c.found} | ${c.source && Object.hasOwn(SOURCES, c.source) ? `[${SOURCES[c.source].name}](${SOURCES[c.source].url})` : ""} |`);
     if (x.outside.length) {

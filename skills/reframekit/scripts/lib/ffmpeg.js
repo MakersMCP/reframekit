@@ -61,12 +61,13 @@ function startFailed(program, err) {
 }
 
 // With REFRAMEKIT_DEBUG set, every ffmpeg and ffprobe run is shown on
-// stderr as it starts.
+// stderr as it starts, on one line through the kit's one writer, as a
+// path it is given can hold a name an earlier run's formats.json gave.
 function debug(tool, args) {
   if (!process.env.REFRAMEKIT_DEBUG) return;
   const shown = [tool, ...args].map((a) => (/^[\w@%+=:,./-]+$/.test(a) ? a : `'${String(a).replace(/'/g, "'\\''")}'`)).join(" ");
   try {
-    process.stderr.write(`${shown}\n`);
+    process.stderr.write(`${require("./text").terminal(shown)}\n`);
   } catch {
     // stderr is gone.
   }

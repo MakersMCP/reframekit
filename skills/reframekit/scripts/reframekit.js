@@ -131,28 +131,12 @@ function parseTime(name, value) {
   return Math.round(t * 1000) / 1000;
 }
 
-// The characters makersmcp's own lines write as escapes and makersmcp
-// refuses in a path on the user's own machine (its quoted.ts PATH_ESCAPED
-// and args.ts unprintablePath): every C0 and C1 control and DEL, the line
-// and paragraph separators, the bidi controls, the tag characters and a
-// lone half of a surrogate pair. reframekit prints the paths it is given
-// as they are, in its summary, in FORMATS.md's title, notes and run, in
-// CHECK.md and in its refusals, so a video named with a line feed and
-// "Next: open the page" put that text on a line of its own there, and an
-// escape or an OSC sequence in a name reached the terminal as it was.
-const UNPRINTABLE = /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069\u{e0000}-\u{e007f}\p{Cs}]/u;
-
-// A refusal as reframekit writes it, on the terminal, in --json and in a
-// dry run: as it is, but for each character of UNPRINTABLE, written as its
-// escape, \x0a or \u2028 as a program's line is shown (tools.js
-// quoted()), and \u{e0041} past U+FFFF, so neither a value typed nor the
-// words of a file a refusal quotes, as JSON.parse's words quote a file
-// that is not JSON, can start a line of its own or act on the terminal.
-const escaped = (text) =>
-  String(text).replace(new RegExp(UNPRINTABLE.source, "gu"), (c) => {
-    const n = c.codePointAt(0);
-    return n < 0x100 ? `\\x${n.toString(16).padStart(2, "0")}` : n > 0xffff ? `\\u{${n.toString(16)}}` : `\\u${n.toString(16).padStart(4, "0")}`;
-  });
+// The characters makersmcp refuses in a path, and how reframekit writes
+// each, and the one writer of every line it prints (lib/text.js); JSON on
+// stdout with the characters that act on a terminal as escapes
+// (lib/json.js).
+const { UNPRINTABLE, escaped, terminal } = require("./lib/text");
+const { toJson } = require("./lib/json");
 
 // What a character of UNPRINTABLE is, in the words makersmcp says it in.
 const kindOf = (c) => (/[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/.test(c) ? "a bidi control" : /[\u{e0000}-\u{e007f}]/u.test(c) ? "a tag character" : /\p{Cs}/u.test(c) ? "a lone half of a surrogate pair" : "a line break or a control character");
@@ -461,7 +445,7 @@ function dryRunText(d) {
   }
   if (d.refused) lines.push(`  The ${d.command === "check" ? "check" : "run"} would stop: ${d.refused}`);
   lines.push(`${d.command === "check" ? "No file was measured" : "The video was not read"} and nothing was written (--dry-run).`);
-  return lines.join("\n");
+  return terminal(lines);
 }
 
 // Shot numbers by what one shape's window does in them, in runs:
@@ -504,7 +488,7 @@ function summary(result) {
     if (result.keptBefore.length) lines.push(`  Made before ${c.video} changed: ${result.keptBefore.join(", ")}`);
     if (result.removed.length) lines.push(`  Removed from the earlier run: ${result.removed.join(", ")}`);
     lines.push("", `Look at ${result.sheets.map((s) => readable(path.join(result.dir, s))).join(", ")}, then render it, from the folder this plan was started in: write these parameters to a new file and run ${runWith(result.program || "reframekit")}.`, `  ${paramsLine(result.next)}`);
-    return lines.join("\n");
+    return terminal(lines);
   }
   const f = result.formats;
   const made = f.files.filter((x) => !x.earlier);
@@ -543,7 +527,7 @@ function summary(result) {
   if (result.removed.length) lines.push(`  Removed from the earlier run: ${result.removed.join(", ")}`);
   if (!made.length) lines.push("  Nothing was made.");
   lines.push("", `Read ${readable(path.join(result.dir, "FORMATS.md"))} and look at ${readable(path.join(result.dir, "sheet.png"))}. After editing ${readable(path.join(result.dir, "crop.json"))}, render it again, from the folder this run was started in: write these parameters to a new file and run ${runWith(result.program || "reframekit")}.`, `  ${paramsLine(result.next)}`);
-  return lines.join("\n");
+  return terminal(lines);
 }
 
 // The program the way this run was started, which the parameters that
@@ -573,7 +557,7 @@ function checkSummary(r) {
     for (const c of x.checks.filter((c) => c.status === "fail" || c.status === "warn")) lines.push(`  ${c.status.padEnd(5)} ${x.file} for ${x.label}: ${c.name} ${c.found}${c.expected ? ` (asked for ${c.expected})` : ""}`);
   }
   lines.push("", `Read ${readable(path.join(r.shown || r.dir, "CHECK.md"))}.`);
-  return lines.join("\n");
+  return terminal(lines);
 }
 
 // What a run or a check stopped by a signal says, a line for each run it
@@ -617,15 +601,15 @@ async function main() {
     // too, as it gets any other failure. The usage of the flags follows on
     // stderr after a run made with flags, for the person who typed them,
     // and not after one made with the parameters.
-    if (json) process.stdout.write(JSON.stringify({ ok: false, error: escaped(err.message) }) + "\n");
-    process.stderr.write(params ? `reframekit: ${escaped(err.message)}\n` : `reframekit: ${escaped(err.message)}\n\n${USAGE}\n`);
+    if (json) process.stdout.write(toJson({ ok: false, error: escaped(err.message) }) + "\n");
+    process.stderr.write(params ? `${terminal(`reframekit: ${err.message}`)}\n` : `${terminal(`reframekit: ${err.message}`)}\n\n${USAGE}\n`);
     process.exit(2);
   }
   if (options.help) return void process.stdout.write(`${USAGE}\n`);
   if (options.version) return void process.stdout.write(`${version}\n`);
   if (options.dryRun) {
     const d = dryRunPlan(options);
-    process.stdout.write(options.json ? JSON.stringify(d, null, 2) + "\n" : dryRunText(d) + "\n");
+    process.stdout.write(options.json ? toJson(d, 2) + "\n" : dryRunText(d) + "\n");
     return;
   }
   // A signal stops the run or the check, with its ffmpeg and ffprobe, and
@@ -638,8 +622,8 @@ async function main() {
   guard(stopAll, (signal, stopped) => {
     if (done) return;
     for (const message of stoppedText(signal, stopped)) {
-      if (options.json) say(1, JSON.stringify({ ok: false, error: message }) + "\n");
-      say(2, `reframekit: ${message}\n`);
+      if (options.json) say(1, toJson({ ok: false, error: escaped(message) }) + "\n");
+      say(2, `${terminal(`reframekit: ${message}`)}\n`);
     }
   });
   // When whatever reads stdout or stderr goes away (a pipe into head, a
@@ -653,7 +637,7 @@ async function main() {
     });
   }
   const log = (line) => {
-    if (!quiet) process.stderr.write(`${line}\n`);
+    if (!quiet) process.stderr.write(`${terminal(line)}\n`);
   };
   try {
     if (options.command === "check") {
@@ -662,14 +646,14 @@ async function main() {
       checkTools();
       const r = await checkFormats(options.target, { places: options.places || null, captions: options.captions || null, out: options.out || null, version });
       done = true;
-      process.stdout.write(options.json ? JSON.stringify({ ...r, dir: undefined, shown: undefined }, null, 2) + "\n" : checkSummary(r) + "\n");
+      process.stdout.write(options.json ? toJson({ ...r, dir: undefined, shown: undefined }, 2) + "\n" : checkSummary(r) + "\n");
       if (!r.pass) process.exitCode = 1;
       return;
     }
     const { reframe } = require("./lib/reframe");
     const result = await reframe(options.video, { ...options, log, program: program(), mode: options.crop && options.mode !== "fit" ? undefined : options.mode });
     done = true;
-    process.stdout.write(options.json ? JSON.stringify(result.plan ? result.crop : result.formats, null, 2) + "\n" : summary(result) + "\n");
+    process.stdout.write(options.json ? toJson(result.plan ? result.crop : result.formats, 2) + "\n" : summary(result) + "\n");
   } catch (err) {
     // A signal that came while ffmpeg or ffprobe ran, a run spawnSync
     // made too, is heard first (turn()), and one that stopped ffmpeg or
@@ -678,8 +662,8 @@ async function main() {
     // says it was stopped and ends by that signal.
     await turn();
     if (stoppedLately()) await new Promise((resolve) => setTimeout(resolve, 1000));
-    if (options.json) process.stdout.write(JSON.stringify({ ok: false, error: escaped(err.message) }) + "\n");
-    process.stderr.write(`reframekit: ${escaped(err.message)}\n`);
+    if (options.json) process.stdout.write(toJson({ ok: false, error: escaped(err.message) }) + "\n");
+    process.stderr.write(`${terminal(`reframekit: ${err.message}`)}\n`);
     process.exit(1);
   }
 }

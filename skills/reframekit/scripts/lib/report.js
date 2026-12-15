@@ -8,6 +8,9 @@
 
 const { SOURCES } = require("./places");
 const { windowLabel } = require("./sheet");
+// A name an earlier run's formats.json or the folder gives, as Markdown
+// on one line (kit lessons 3.18).
+const { md } = require("./text");
 
 const r2 = (x) => Math.round(x * 100) / 100;
 const secs = (t) => `${Number(t).toFixed(2)} s`;
@@ -287,11 +290,11 @@ function formatsMarkdown(r, { modeNotes = [], next = null, program = "reframekit
   for (const f of r.files) {
     const loud = f.lufs === null || f.lufs === undefined ? (s.sound ? "silent" : "no sound") : `${f.lufs.toFixed(1)} LUFS, ${f.truePeak.toFixed(1)} dBTP`;
     const fits = f.pass ? (f.checks.some((c) => c.status === "warn") ? "pass, with warnings" : "pass") : `fail: ${f.checks.filter((c) => c.status === "fail").map((c) => c.name).join(", ")}`;
-    const also = [f.sameAs ? `a copy of ${f.sameAs}` : "", f.earlier ? "from an earlier run" : ""].filter(Boolean).join(", ");
+    const also = [f.sameAs ? `a copy of ${md(f.sameAs)}` : "", f.earlier ? "from an earlier run" : ""].filter(Boolean).join(", ");
     // A kept file that could not be measured has what formats.json gave of
     // it, which can lack its size or length.
     const known = (x) => typeof x === "number" && Number.isFinite(x);
-    lines.push(`| ${f.file} | ${f.label} | ${known(f.width) && known(f.height) ? `${f.width}x${f.height}` : "unknown"} | ${known(f.seconds) ? secs(f.seconds) : "unknown"} | ${size(f.bytes)} | ${loud} | ${fits}${also ? ` (${also})` : ""} |`);
+    lines.push(`| ${md(f.file)} | ${f.label} | ${known(f.width) && known(f.height) ? `${f.width}x${f.height}` : "unknown"} | ${known(f.seconds) ? secs(f.seconds) : "unknown"} | ${size(f.bytes)} | ${loud} | ${fits}${also ? ` (${also})` : ""} |`);
   }
   // A file whose cover is from another moment than the cover time is named
   // with that moment and why: from before the half second fade a file cut
@@ -306,10 +309,10 @@ function formatsMarkdown(r, { modeNotes = [], next = null, program = "reframekit
     return "near the end of its picture";
   };
   if (made.length) lines.push("", [`Each file has a cover next to it, like ${made[0].cover}: the frame at ${secs(r.cover)} of that file.`, ...early.map((f) => `${f.file}'s cover is from ${secs(f.coverAt)}, ${coverWhy(f)}.`)].join(" "));
-  if (kept.length) lines.push("", `${names(kept.map((f) => f.file))} ${kept.length === 1 ? "was" : "were"} not made again: ${kept.length === 1 ? "it is" : "they are"} from an earlier run in this folder, for ${kept.length === 1 ? "a place" : "places"} this run was not asked for, and may come from other windows than these. Give ${kept.length === 1 ? "its place" : "their places"} in --for to make ${kept.length === 1 ? "it" : "them"} again.`);
+  if (kept.length) lines.push("", `${names(kept.map((f) => md(f.file)))} ${kept.length === 1 ? "was" : "were"} not made again: ${kept.length === 1 ? "it is" : "they are"} from an earlier run in this folder, for ${kept.length === 1 ? "a place" : "places"} this run was not asked for, and may come from other windows than these. Give ${kept.length === 1 ? "its place" : "their places"} in --for to make ${kept.length === 1 ? "it" : "them"} again.`);
   const before = kept.filter((f) => madeBefore(f, r));
-  if (before.length) lines.push("", `${names(before.map((f) => f.file))} ${before.length === 1 ? "was" : "were"} made before ${r.video} changed, so ${before.length === 1 ? "it shows" : "they show"} the video as it was then.`);
-  if (removed.length) lines.push("", `Removed from the earlier run in this folder: ${names(removed)}${removed.some((n) => /^check\.json$|^CHECK\.md$|^reframekit-check-/.test(n)) ? " (its check was of the files made before this run; run reframekit check again)" : ""}.`);
+  if (before.length) lines.push("", `${names(before.map((f) => md(f.file)))} ${before.length === 1 ? "was" : "were"} made before ${r.video} changed, so ${before.length === 1 ? "it shows" : "they show"} the video as it was then.`);
+  if (removed.length) lines.push("", `Removed from the earlier run in this folder: ${names(removed.map(md))}${removed.some((n) => /^check\.json$|^CHECK\.md$|^reframekit-check-/.test(n)) ? " (its check was of the files made before this run; run reframekit check again)" : ""}.`);
   lines.push("");
 
   lines.push("## Length", "");
@@ -361,7 +364,7 @@ function formatsMarkdown(r, { modeNotes = [], next = null, program = "reframekit
     const source = f.sameAs ? r.files.find((g) => g.file === f.sameAs) : null;
     for (const c of f.checks.filter(odd)) {
       if (source && source.checks.some((d) => same(c, d))) shared = true;
-      else rows.push(`- ${f.file}, ${c.name}: ${c.status}, ${c.found}${c.expected ? ` (asked for: ${c.expected})` : ""}.`);
+      else rows.push(`- ${md(f.file)}, ${c.name}: ${c.status}, ${c.found}${c.expected ? ` (asked for: ${c.expected})` : ""}.`);
     }
   }
   lines.push("## Checks", "");
@@ -439,7 +442,7 @@ function planMarkdown({ video, info, shots, shapes, cover, notes, mode, sheets, 
   lines.push(`Look at ${names(files)}: ${sheets.note ? `${sheets.drawn} of the shots` : "every shot"}, with each shape's window drawn on ${frames}. The windows follow what moves in each shot, not faces or objects, so check that each one holds what matters.${sheets.note ? ` ${sheets.note}` : ""}`, "");
   if (mode === "fit") lines.push("With --mode fit the windows are not used: every file keeps the picture's shape, as large as each place's frame allows. crop.json says so with its top mode, and renders that way with --crop; set that mode to windows to render the windows instead.", "");
   lines.push(`The covers will be the frame at ${secs(cover)}.`, "");
-  if (rendered.length) lines.push(`The files of an earlier render are still in this folder (${names(rendered)}). They were made before this plan; rendering it replaces those of the places it renders.${before.length ? ` ${names(before)} ${before.length === 1 ? "was" : "were"} made before ${video} changed.` : ""}`, "");
+  if (rendered.length) lines.push(`The files of an earlier render are still in this folder (${names(rendered.map(md))}). They were made before this plan; rendering it replaces those of the places it renders.${before.length ? ` ${names(before.map(md))} ${before.length === 1 ? "was" : "were"} made before ${video} changed.` : ""}`, "");
   if (notes.length) {
     lines.push("## Notes", "");
     for (const n of notes) lines.push(`- ${n}`);

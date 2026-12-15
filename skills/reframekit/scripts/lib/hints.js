@@ -16,6 +16,7 @@
 
 const fs = require("node:fs");
 const path = require("node:path");
+const { whereItBreaks } = require("./json");
 
 // launch-film joins its clips with a crossfade this long (src/film.js).
 const LAUNCH_FILM_FADE = 0.4;
@@ -27,10 +28,12 @@ function readJson(file, what) {
   } catch (err) {
     throw new Error(`Cannot read ${file}: ${err.code === "ENOENT" ? "no such file" : err.code === "EISDIR" ? "it is a folder" : err.message}`);
   }
+  // Where it breaks, and none of what it holds: JSON.parse's own words
+  // quote the text around the fault (kit lessons 3.25).
   try {
     return JSON.parse(text);
-  } catch (err) {
-    throw new Error(`${file} is not ${what}: ${err.message}`);
+  } catch {
+    throw new Error(`${file} is not ${what}: ${whereItBreaks(text)}`);
   }
 }
 
@@ -169,10 +172,11 @@ function brandColor(given) {
   const yml = file && /\.ya?ml$/i.test(file) ? file : path.join(dir, "_brand.yml");
   if (fs.existsSync(json) && (!file || file === json)) {
     let raw;
+    const text = fs.readFileSync(json, "utf8");
     try {
-      raw = JSON.parse(fs.readFileSync(json, "utf8"));
-    } catch (err) {
-      throw new Error(`${json} is not easybrandkit's brand.json: ${err.message}`);
+      raw = JSON.parse(text);
+    } catch {
+      throw new Error(`${json} is not easybrandkit's brand.json: ${whereItBreaks(text)}`);
     }
     // A brand.json that holds no object, as null, names no color.
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) raw = {};

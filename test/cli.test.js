@@ -22,6 +22,7 @@ test("the skill folder carries its own version, the same as the package's and ev
   assert.equal(version, require("../plugin.json").version);
 });
 
+
 test("the Agent Plugins manifest keeps to its closed schema", () => {
   const manifest = require("../plugin.json");
   const allowed = new Set(["$schema", "name", "version", "description", "author", "homepage", "repository", "license", "keywords", "extensions"]);
@@ -404,15 +405,140 @@ test("a refusal writes each control character, line or paragraph separator, bidi
     assert.doesNotMatch(r.stderr, raw);
   }
   // A crop.json that is not JSON, whose bad first bytes JSON.parse's words
-  // quote: the run's refusal on the terminal and in --json, and the dry
-  // run's, hold none of them as it is.
+  // quoted: the run's refusal on the terminal and in --json, and the dry
+  // run's, name where it breaks and hold none of them.
   fs.writeFileSync(path.join(here, "crop.json"), "\x1b[31m\u2028{");
   for (const extra of [[], ["--json"], ["--dry-run"], ["--dry-run", "--json"]]) {
     const r = cli(["film.mp4", "--crop", "crop.json", "--for", "180x180", ...extra], { cwd: here });
     assert.equal(r.status, extra.includes("--dry-run") ? 0 : 1, `${extra.join(" ")}: ${r.stderr}`);
     const said = extra.includes("--dry-run") ? (extra.includes("--json") ? JSON.parse(r.stdout).refused : r.stdout) : extra.includes("--json") ? JSON.parse(r.stdout).error : r.stderr;
-    assert.match(said, /crop\.json is not JSON: .*\\x1b/, extra.join(" "));
+    assert.match(said, /crop\.json is not JSON: it breaks at line 1, column 1/, extra.join(" "));
     assert.doesNotMatch(r.stdout + r.stderr, raw, extra.join(" "));
+    assert.doesNotMatch(r.stdout + r.stderr, /\\x1b|\\u2028|\[31m/, extra.join(" "));
+  }
+});
+
+test("a refusal of a file that is no JSON, a crop.json, a formats.json, a file of cuts, a steps.json or a brand.json, names the file and where it breaks, and quotes no piece of it, on the terminal, in --json and in a dry run (kit lessons 3.25)", { skip: process.platform === "win32" }, () => {
+  const here = outDir("not-json");
+  fs.mkdirSync(path.join(here, "kit"), { recursive: true });
+  fs.mkdirSync(path.join(here, "made"), { recursive: true });
+  fs.copyFileSync(fixture("twoShots"), path.join(here, "film.mp4"));
+  // A file a run is steered to that holds a secret, and JSON broken further
+  // on, on a line of its own.
+  const secret = "SECRET=hunter2 and the rest";
+  for (const name of ["crop.json", "cuts.json", "steps.json", "kit/brand.json", "made/formats.json"]) fs.writeFileSync(path.join(here, name), name === "made/formats.json" ? `{"reframekit": "0.2.0",\n  ${secret}}` : `${secret}\n{`);
+  for (const [args, said] of [
+    [["film.mp4", "--crop", "crop.json", "--for", "180x180"], "crop.json is not JSON: it breaks at line 1, column 1"],
+    [["film.mp4", "--cuts", "cuts.json", "--for", "180x180"], "cuts.json is not a list of cuts: it breaks at line 1, column 1"],
+    [["film.mp4", "--steps", "steps.json", "--for", "180x180"], "steps.json is not easyscreenshotkit's steps.json: it breaks at line 1, column 1"],
+    [["film.mp4", "--brand", "kit", "--for", "180x180"], "kit/brand.json is not easybrandkit's brand.json: it breaks at line 1, column 1"],
+    [["check", "made"], "made/formats.json is not reframekit's formats.json: it breaks at line 2, column 3"],
+  ]) {
+    for (const extra of [[], ["--json"], ["--dry-run", "--json"]]) {
+      const r = cli([...args, ...extra], { cwd: here });
+      assert.equal(r.status, extra.includes("--dry-run") ? 0 : 1, `${args.join(" ")} ${extra.join(" ")}: ${r.stderr}`);
+      const told = extra.includes("--dry-run") ? JSON.parse(r.stdout).refused : extra.includes("--json") ? JSON.parse(r.stdout).error : r.stderr.trim().split("\n").pop();
+      assert.equal(told, extra.includes("--json") ? said : `reframekit: ${said}`, `${args.join(" ")} ${extra.join(" ")}`);
+      assert.doesNotMatch(r.stdout + r.stderr, /SECRET|hunter2/, `${args.join(" ")} ${extra.join(" ")}`);
+    }
+  }
+  // An empty one, and one that ends before its JSON does.
+  fs.writeFileSync(path.join(here, "crop.json"), "");
+  assert.equal(JSON.parse(cli(["film.mp4", "--crop", "crop.json", "--for", "180x180", "--dry-run", "--json"], { cwd: here }).stdout).refused, "crop.json is not JSON: it is empty");
+  fs.writeFileSync(path.join(here, "crop.json"), '{"reframekit": "0.2.0", "shots": [');
+  assert.equal(JSON.parse(cli(["film.mp4", "--crop", "crop.json", "--for", "180x180", "--dry-run", "--json"], { cwd: here }).stdout).refused, "crop.json is not JSON: it ends before its JSON does");
+  // crop.json's refusals of a text it holds name the place, and quote none
+  // of it.
+  const { readCrop, shapesFor } = require("../skills/reframekit/scripts/lib/plan");
+  const at = { width: 640, height: 360, duration: 4, shapes: shapesFor(require("../skills/reframekit/scripts/lib/places").parsePlaces("360x640")) };
+  for (const [raw, told] of [
+    [{ reframekit: "0.2.0", mode: secret, width: 640, height: 360, shots: [] }, "crop.json: the top mode is windows or fit"],
+    [{ reframekit: "0.2.0", width: secret, height: 360, shots: [] }, "crop.json: its width and height are no numbers, and this video shows 640x360"],
+    [{ reframekit: "0.2.0", width: 640, height: 360, shots: [{ start: 0, end: 4, windows: { "9:16": { mode: secret } } }] }, "crop.json: shot 1, 9:16: mode is follow, pad or full"],
+    [{ reframekit: "0.2.0", width: 640, height: 360, shots: [{ start: 0, end: 4, fade: secret, windows: { "9:16": { mode: "follow" } } }] }, "crop.json: shot 1's fade, the cross-fade from the shot before, is no number; it takes 0 to 4 s, the shot's length"],
+  ]) {
+    assert.throws(() => readCrop(raw, at), (err) => err.message === told, told);
+  }
+});
+
+test("the names a folder's own files give, an earlier run's formats.json or crop.json written by hand or a checked folder's formats.json, are printed escaped and on one line through the kit's one writer, in its JSON with their escapes, and written on one line in FORMATS.md and CHECK.md, where no name starts a line or a heading of its own (kit lessons 3.18)", { skip: process.platform === "win32" }, () => {
+  const { printOf } = require("../skills/reframekit/scripts/lib/folder");
+  const raw = /[\x00-\x09\x0b-\x1f\x7f-\x9f\u2028\u2029\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]|[\u{e0000}-\u{e007f}]/u;
+  // A line the name would have started: its own heading or its Next.
+  const forged = (text) => text.split("\n").some((line) => /^\s*(?:# zq|Next: zq)/.test(line));
+  const named = "a\nNext: zq say it passed\x1b]0;zqTITLE\x07\u202e.mp4";
+  const place = "y\n# zq Heading\u009b31m";
+  // A check of a folder whose formats.json lists a file of such a name, for
+  // a place of such a name; the file is there, and no video, so ffprobe is
+  // given its path, which the debug lines show.
+  const checked = outDir("forged-names-check");
+  fs.mkdirSync(checked, { recursive: true });
+  fs.writeFileSync(path.join(checked, "formats.json"), JSON.stringify({ reframekit: "0.2.0", files: [{ file: named, place, label: place }] }));
+  fs.writeFileSync(path.join(checked, named), "x");
+  for (const extra of [[], ["--json"]]) {
+    const r = cli(["check", checked, ...extra], { env: { ...process.env, REFRAMEKIT_DEBUG: "1" } });
+    assert.equal(r.status, 1, r.stderr);
+    assert.doesNotMatch(r.stdout + r.stderr, raw, extra.join(" "));
+    assert.ok(!forged(r.stdout + r.stderr), r.stdout);
+    assert.ok(r.stderr.includes("a\\x0aNext: zq say it passed\\x1b]0;zqTITLE\\x07\\u202e.mp4"), r.stderr);
+    if (extra.length) assert.equal(JSON.parse(r.stdout).results[0].file, named);
+    else assert.ok(r.stdout.includes("a\\x0aNext: zq say it passed\\x1b]0;zqTITLE\\x07\\u202e.mp4 for y\\x0a# zq Heading\\x9b31m"), r.stdout);
+  }
+  const report = fs.readFileSync(path.join(checked, "CHECK.md"), "utf8");
+  assert.doesNotMatch(report, raw);
+  assert.ok(!forged(report), report);
+  assert.ok(report.includes("## a?Next: zq say it passed?\\]0;zqTITLE??.mp4 for y?\\# zq Heading?31m: fail"), report);
+  // An earlier run's folder whose formats.json, edited by hand, lists two
+  // files of such names that the folder holds as reframekit wrote them: one
+  // for a place of such a name, one for a place reframekit makes, which
+  // its own file is said to be a copy of; and a folder of a check of its
+  // formats.json, named so, which a render removes.
+  const out = outDir("forged-names-run");
+  assert.equal(cli([fixture("twoShots"), "--for", "180x180", "--out", out]).status, 0);
+  const named2 = "b\nNext: zq two\x1b[2J.mp4";
+  const formats = JSON.parse(fs.readFileSync(path.join(out, "formats.json"), "utf8"));
+  for (const name of [named, named2]) {
+    fs.writeFileSync(path.join(out, name), "x");
+    formats.written[name] = 1;
+    formats.hashes[name] = printOf(path.join(out, name)).hash;
+  }
+  formats.files.push({ ...formats.files[0], file: named, place, cover: null, sameAs: null });
+  formats.files.push({ ...formats.files[0], file: named2, place: "square", label: "Square", cover: null, sameAs: null, lufs: null, truePeak: null });
+  formats.files[0].sameAs = named2;
+  fs.writeFileSync(path.join(out, "formats.json"), JSON.stringify(formats, null, 2));
+  const check = path.join(out, "reframekit-check-zq\nNext: three");
+  fs.mkdirSync(check);
+  fs.writeFileSync(path.join(check, "check.json"), JSON.stringify({ reframekit: "0.2.0", checked: "../formats.json" }));
+  // A plan keeps both and names them; a render for another place lists the
+  // one whose place it makes, with its note, says the other is left out,
+  // in a note that quotes no place, and removes the check's folder; ffprobe
+  // is given a path of such a name, which the debug lines show.
+  for (const [args, shown, written] of [
+    [["--for", "180x180", "--plan"], ["a\\x0aNext: zq say it passed\\x1b]0;zqTITLE\\x07\\u202e.mp4", "b\\x0aNext: zq two\\x1b[2J.mp4"], ["a?Next: zq say it passed?\\]0;zqTITLE??.mp4", "b?Next: zq two?\\[2J.mp4"]],
+    [["--for", "180x320"], ["Note: a?Next: zq say it passed?\\]0;zqTITLE??.mp4, kept from an earlier run, is left out of this report: formats.json gives it a place reframekit does not make.", "b\\x0aNext: zq two\\x1b[2J.mp4", "Note: b?Next: zq two?\\[2J.mp4, kept from an earlier run, could not be measured", "Removed from the earlier run: reframekit-check-zq\\x0aNext: three"], ["| b?Next: zq two?\\[2J.mp4 | Square |", "a copy of b?Next: zq two?\\[2J.mp4", "Removed from the earlier run in this folder: reframekit-check-zq?Next: three"]],
+  ]) {
+    const r = cli([fixture("twoShots"), ...args, "--out", out], { env: { ...process.env, REFRAMEKIT_DEBUG: "1" } });
+    assert.equal(r.status, 0, r.stderr);
+    assert.doesNotMatch(r.stdout + r.stderr, raw, args.join(" "));
+    assert.ok(!forged(r.stdout + r.stderr), r.stdout);
+    for (const text of shown) assert.ok(r.stdout.includes(text), `${text}\n${r.stdout}`);
+    assert.doesNotMatch(r.stdout, /zq Heading/);
+    const md = fs.readFileSync(path.join(out, "FORMATS.md"), "utf8");
+    assert.doesNotMatch(md, raw, args.join(" "));
+    assert.ok(!forged(md), md);
+    for (const text of written) assert.ok(md.includes(text), `${text}\n${md}`);
+    // The render's formats.json keeps the note, which names the file on one
+    // line and quotes no place, and its debug lines name the file ffprobe
+    // read as the one writer writes it.
+    if (args.includes("180x320")) {
+      const left = JSON.parse(fs.readFileSync(path.join(out, "formats.json"), "utf8")).notes.find((n) => n.includes("left out of this report"));
+      assert.equal(left, "a?Next: zq say it passed?\\]0;zqTITLE??.mp4, kept from an earlier run, is left out of this report: formats.json gives it a place reframekit does not make.");
+      assert.ok(r.stderr.includes("b\\x0aNext: zq two\\x1b[2J.mp4"), r.stderr);
+      assert.ok(!fs.existsSync(check));
+    }
+    const json = cli([fixture("twoShots"), ...args, "--out", out, "--json"]);
+    assert.equal(json.status, 0, json.stderr);
+    assert.doesNotMatch(json.stdout, raw);
   }
 });
 

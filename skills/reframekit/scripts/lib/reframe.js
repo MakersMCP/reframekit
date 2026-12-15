@@ -22,6 +22,8 @@ const { formatsJson, formatsMarkdown, planMarkdown, nextParams, madeBefore, resi
 const { parsePlaces, placeFor, PLACES, NAMES } = require("./places");
 const { slug, defaultOut, digestOf, handMade, claim, openStage, finishStage, drop, turn, printOf, printOfBytes, sizeOf, folded, pathFrom, fromStart, SHEET, WHY } = require("./folder");
 const version = require("./version");
+const { whereItBreaks } = require("./json");
+const { md } = require("./text");
 
 const r3 = (x) => Math.round(x * 1000) / 1000;
 const MEDIA = /\.mp4$|-cover\.jpg$/;
@@ -77,10 +79,12 @@ function cropFile(file) {
     throw new Error(`Cannot read ${file}: ${err.code === "ENOENT" ? "no such file" : err.code === "EISDIR" ? "it is a folder" : WHY[err.code] || err.message}`);
   }
   let raw;
+  // Where it breaks, and none of what it holds (kit lessons 3.25).
+  const text = bytes.toString("utf8");
   try {
-    raw = JSON.parse(bytes.toString("utf8"));
-  } catch (err) {
-    throw new Error(`${file} is not JSON: ${err.message}`);
+    raw = JSON.parse(text);
+  } catch {
+    throw new Error(`${file} is not JSON: ${whereItBreaks(text)}`);
   }
   if (!raw || typeof raw !== "object" || Array.isArray(raw) || !("reframekit" in raw)) throw new Error(`${file} is not a crop.json reframekit wrote`);
   return { raw, print: printOfBytes(bytes) };
@@ -296,7 +300,10 @@ async function keptEntry(f, dir, work, shown = dir) {
       place = null;
     }
   }
-  if (!place) return { file: null, place: null, name: file, note: `${file}, kept from an earlier run, is left out of this report: formats.json gives it ${name ? `the place ${name}, which reframekit does not make` : "no place"}.` };
+  // The file named as the folder names it, on one line, and the place
+  // formats.json gives it not quoted, as anything can stand there (kit
+  // lessons 3.18 and 3.25).
+  if (!place) return { file: null, place: null, name: file, note: `${md(file)}, kept from an earlier run, is left out of this report: formats.json gives it ${name ? "a place reframekit does not make" : "no place"}.` };
   const full = path.join(dir, file);
   let info = null;
   let why = null;
@@ -323,7 +330,7 @@ async function keptEntry(f, dir, work, shown = dir) {
   const rate = (x) => (x && typeof x === "object" && num(x.bitrate) !== null ? { bitrate: x.bitrate, ...Object.fromEntries(["rounds", "passes", "firstBytes", "limit"].filter((k) => num(x[k]) !== null).map((k) => [k, x[k]])), ...Object.fromEntries(["place", "by"].filter((k) => text(x[k]) !== null).map((k) => [k, x[k]])) } : null);
   // A file that cannot be measured as a video is said to be so, and given
   // as formats.json gave it.
-  const note = measured ? null : `${file}, kept from an earlier run, could not be measured: ${why || "it has no video stream"}. It is listed as before and fails until a run measures it; give ${place.name} in --for to make it again.`;
+  const note = measured ? null : `${md(file)}, kept from an earlier run, could not be measured: ${why || "it has no video stream"}. It is listed as before and fails until a run measures it; give ${place.name} in --for to make it again.`;
   return {
     place,
     note,
