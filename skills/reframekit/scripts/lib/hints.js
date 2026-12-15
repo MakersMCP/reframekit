@@ -120,23 +120,28 @@ function stepsFor(video, { given = "", read = null, duration, width, height } = 
   const presses = [];
   // A press whose place is not two numbers, as ["left", "top"] in a
   // steps.json edited by hand, which easyscreenshotkit never writes: left
-  // out, and said, as it names no place for the windows to go to.
+  // out, and said, as it names no place for the windows to go to. The note
+  // names the step by its place in the list, and quotes nothing the file
+  // gives there, which can hold a link or a bidi control (kit lessons
+  // 3.25).
   const unplaced = [];
   const coord = (v) => (typeof v === "number" || (typeof v === "string" && v.trim() !== "") ? Number(v) : NaN);
-  for (const s of Array.isArray(raw.steps) ? raw.steps : []) {
+  for (const [n, s] of (Array.isArray(raw.steps) ? raw.steps : []).entries()) {
     if (!s || !Array.isArray(s.at) || s.at.length < 2) continue;
     const at = Number.isFinite(Number(s.pressedAt)) ? Number(s.pressedAt) : Number(s.end);
     if (!Number.isFinite(at)) continue;
     const [x, y] = [coord(s.at[0]), coord(s.at[1])];
     if (!Number.isFinite(x) || !Number.isFinite(y)) {
-      unplaced.push(s.at);
+      unplaced.push(n + 1);
       continue;
     }
     presses.push({ at, x: x * kx, y: y * ky, label: String(s.label || s.action || "") });
   }
   if (unplaced.length) {
-    const shown = JSON.stringify(unplaced[0].slice(0, 2));
-    notes.push(`${name} gives the place of ${unplaced.length === 1 ? "a press" : `${unplaced.length} presses`} as something other than two numbers of the video's pixels (${shown.length > 40 ? `${shown.slice(0, 39)}…` : shown}), so the windows do not go to ${unplaced.length === 1 ? "it" : "them"}.`);
+    const shown = unplaced.slice(0, 5);
+    const more = unplaced.length - shown.length;
+    const steps = more ? `${shown.join(", ")} and ${more} more` : shown.length > 1 ? `${shown.slice(0, -1).join(", ")} and ${shown[shown.length - 1]}` : `${shown[0]}`;
+    notes.push(`${name} gives the place of ${unplaced.length === 1 ? `a press, step ${steps},` : `${unplaced.length} presses, steps ${steps},`} as something other than two numbers of the video's pixels, so the windows do not go to ${unplaced.length === 1 ? "it" : "them"}.`);
   }
   const cuts = (Array.isArray(raw.pages) ? raw.pages : [])
     .map((p) => Number(p && p.start))

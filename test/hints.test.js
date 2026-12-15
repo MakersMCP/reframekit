@@ -113,7 +113,7 @@ test("a press in steps.json whose place is not two numbers is left out, and said
   write("unplaced/steps.json", { kind: "demo", video: { file: "demo.mp4", width: 640, height: 360, duration: 4 }, pages: [{ start: 0 }, { start: 2 }], steps: [{ action: "click", label: "Go", at: ["left", "top"], pressedAt: 1 }, { action: "click", label: "Go2", at: [500, 100], pressedAt: 3 }, { action: "click", label: "Go3", at: [null, 100], pressedAt: 3.5 }] });
   const s = stepsFor(demo, { duration: 4, width: 640, height: 360 });
   assert.deepEqual(s.presses.map((p) => [p.at, p.x, p.y]), [[3, 500, 100]]);
-  assert.deepEqual(s.notes, ['steps.json gives the place of 2 presses as something other than two numbers of the video\'s pixels (["left","top"]), so the windows do not go to them.']);
+  assert.deepEqual(s.notes, ["steps.json gives the place of 2 presses, steps 1 and 3, as something other than two numbers of the video's pixels, so the windows do not go to them."]);
   const r = cli([demo, "--for", "360x640", "--plan", "--out", outDir("unplaced-plan"), "--json"]);
   assert.equal(r.status, 0, r.stderr);
   const crop = JSON.parse(r.stdout);
@@ -123,6 +123,23 @@ test("a press in steps.json whose place is not two numbers is left out, and said
   assert.doesNotMatch(win.why, /press/);
   assert.match(crop.notes.join(" "), /steps\.json gave 2 pages and 1 press for the windows to go to/);
   assert.ok(crop.notes.includes(s.notes[0]), crop.notes.join("\n"));
+});
+
+test("the note on presses whose place is not two numbers names their steps by their place in the list and quotes nothing steps.json gives there, which reached FORMATS.md as a link, a bidi control and half an emoji", () => {
+  const demo = path.join(dir, "unplaced-forged", "demo.mp4");
+  fs.mkdirSync(path.dirname(demo), { recursive: true });
+  fs.copyFileSync(fixture("twoShots"), demo);
+  const forged = ["[zq](https://example.com/x)\u202e", "zq\ud83d\udc68\u200d\ud83d\udc69 top"];
+  const steps = [{ action: "click", label: "Go", at: [500, 100], pressedAt: 3 }, ...Array.from({ length: 7 }, (_, i) => ({ action: "click", label: "x", at: forged, pressedAt: 0.5 + i * 0.1 }))];
+  write("unplaced-forged/steps.json", { kind: "demo", video: { file: "demo.mp4", width: 640, height: 360, duration: 4 }, pages: [{ start: 0 }, { start: 2 }], steps });
+  const note = "steps.json gives the place of 7 presses, steps 2, 3, 4, 5, 6 and 2 more, as something other than two numbers of the video's pixels, so the windows do not go to them.";
+  assert.deepEqual(stepsFor(demo, { duration: 4, width: 640, height: 360 }).notes, [note]);
+  const out = outDir("unplaced-forged-plan");
+  const r = cli([demo, "--for", "360x640", "--plan", "--out", out]);
+  assert.equal(r.status, 0, r.stderr);
+  const md = fs.readFileSync(path.join(out, "FORMATS.md"), "utf8");
+  assert.ok(md.includes(`- ${note}\n`), md);
+  assert.doesNotMatch(md + r.stdout, /zq|\u202e|\ud83d/);
 });
 
 test("a steps.json given with --steps through a pipe, as <(...) gives one, is read once and used, by a dry run and a run alike", { skip: process.platform === "win32" }, () => {
@@ -152,7 +169,7 @@ test("the notes on a steps.json call it by its own name when that ends in .json,
   assert.equal(piped.name, "steps.json");
   assert.deepEqual(piped.notes, [
     "steps.json says the demo is 9 s long, the video is 4.00 s; its times are used as they are.",
-    'steps.json gives the place of a press as something other than two numbers of the video\'s pixels (["left","top"]), so the windows do not go to it.',
+    "steps.json gives the place of a press, step 1, as something other than two numbers of the video's pixels, so the windows do not go to it.",
   ]);
   const flow = stepsFor(video, { given: write("named/flow.json", raw), duration: 4, width: 640, height: 360 });
   assert.equal(flow.name, "flow.json");
