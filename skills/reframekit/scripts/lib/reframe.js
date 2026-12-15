@@ -20,7 +20,7 @@ const { checkFile, layoutOf } = require("./check");
 const { cutText } = require("./mp4");
 const { formatsJson, formatsMarkdown, planMarkdown, nextCommand, madeBefore, resizedText } = require("./report");
 const { parsePlaces, placeFor, PLACES, NAMES } = require("./places");
-const { slug, defaultOut, digestOf, handMade, claim, openStage, finishStage, drop, turn, printOf, printOfBytes, sizeOf, folded, pathFrom, SHEET, WHY } = require("./folder");
+const { slug, defaultOut, digestOf, handMade, claim, openStage, finishStage, drop, turn, printOf, printOfBytes, sizeOf, folded, pathFrom, fromStart, SHEET, WHY } = require("./folder");
 const version = require("./version");
 
 const r3 = (x) => Math.round(x * 1000) / 1000;
@@ -591,7 +591,9 @@ async function reframe(video, options = {}) {
     const sheets = await drawSheets({ info, picture, shots, shapes, work, title, held: held ? held.from : null });
     for (const s of sheets.pages) fs.writeFileSync(path.join(stage.stage, s.file), s.png);
     const sheetFiles = sheets.pages.map((s) => s.file);
-    const next = nextCommand({ program: options.program, video, dir, places: places.map((p) => p.name), pad: options.pad || null, brand: options.brand || null, seconds: options.seconds ?? null, trim: options.trim !== false, lufs: options.lufs ?? null, fps: options.fps ? rateText(outputRate(v, options.fps)) : null });
+    // The run that renders crop.json again, the video, the folder and the
+    // brand kit given from the folder this run was started in.
+    const next = nextCommand({ program: options.program, video: fromStart(video), dir: fromStart(dir), places: places.map((p) => p.name), pad: options.pad || null, brand: options.brand ? fromStart(options.brand) : null, seconds: options.seconds ?? null, trim: options.trim !== false, lufs: options.lufs ?? null, fps: options.fps ? rateText(outputRate(v, options.fps)) : null });
 
     // What the earlier run in the folder leaves: the files this run makes
     // again are replaced; its other sheet pages go, and so does a check of

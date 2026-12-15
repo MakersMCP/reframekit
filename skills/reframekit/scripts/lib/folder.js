@@ -137,6 +137,66 @@ function pathFrom(folder, file) {
   return path.relative(real(folder), real(file)).split(path.sep).join("/");
 }
 
+// A path with its links followed, also for one that is not there yet: the
+// real path of the nearest folder above it that is there, and the rest as
+// given.
+function realOf(p) {
+  const full = path.resolve(String(p));
+  const rest = [];
+  for (let at = full; ; ) {
+    try {
+      return path.join(fs.realpathSync.native(at), ...rest);
+    } catch {
+      const up = path.dirname(at);
+      if (up === at) return full;
+      rest.unshift(path.basename(at));
+      at = up;
+    }
+  }
+}
+
+// A path as a run reframekit suggests gives it: the render FORMATS.md and
+// the summary give (report.js nextCommand()), and the --crop the refusal
+// of a crop.json edited by hand gives (judge()). It is given from the
+// folder the run was started in, `start`, never whole, since a whole path
+// names every folder above that one: a hosted job runs in a folder of its
+// own and is given its files by whole paths there, so the FORMATS.md it
+// kept, which the person downloads, named the worker's disk. It starts
+// with ./, or with ../ where it leads out of that folder, so no name reads
+// as an option, and quote() leaves such a path as it is on POSIX; the
+// folder itself is ., and a path on another drive, which no relative path
+// leads to, stays whole.
+// The system gives the run that folder as its real one (process.cwd()),
+// while a whole path can reach it through a link, as makersmcp starts a
+// kit in its base folder and names the files through that folder as it
+// names it, a link where its out folder is one. A route from the real
+// folder by the path's own names goes up and back down through that link,
+// which makersmcp reads from its own name of the folder and misses. So a
+// path under the start folder by its own names keeps them, and any other
+// is given from the highest folder on its way whose real place is the
+// start folder or lies under it, with the names below that folder kept,
+// so the route never goes up. A path with no such folder on its way lies
+// outside, and is given from the real folder of its own folder, its name
+// kept, as the system walks it.
+function fromStart(file, start = process.cwd()) {
+  const full = path.resolve(start, String(file));
+  const home = realOf(start);
+  const up = (rel) => path.isAbsolute(rel) || rel === ".." || rel.startsWith(`..${path.sep}`);
+  const shown = (rel) => (!rel ? "." : up(rel) ? rel : `.${path.sep}${rel}`);
+  const named = path.relative(path.resolve(start), full);
+  if (!up(named)) return shown(named);
+  if (realOf(full) === home) return ".";
+  let under = null;
+  for (let at = path.dirname(full); ; at = path.dirname(at)) {
+    const rel = path.relative(home, realOf(at));
+    if (!up(rel)) under = path.join(rel, path.relative(at, full));
+    if (path.dirname(at) === at) break;
+  }
+  if (under !== null) return shown(under);
+  const rel = path.relative(home, path.join(realOf(path.dirname(full)), path.basename(full)));
+  return path.isAbsolute(rel) ? full : shown(rel);
+}
+
 // What a file holds, to tell later whether it changed: { bytes, hash },
 // the hash the first 16 hex digits of the SHA-256 of its bytes, or of its
 // first and last MiB for a file over 16 MiB, so a long MP4 is not read
@@ -506,8 +566,13 @@ function judge(dir, full, s, { video, writes, crop = null, cropPrint = null, inp
     const other = ownCrop ? null : otherVideo(s.run, full, video);
     if (other) throw Object.assign(new Error(`${dir} holds a run for ${other.was}, not for ${other.now}. Pick another folder with --out.`), { code: "OTHER_VIDEO" });
     if (s.run.cropEdited && !ownCrop) {
+      // The crop.json named as the folder was given, and the --crop to
+      // render it with as a run gives it (fromStart()), a word for the
+      // shell. report.js is read here, not above: it reads ffmpeg.js, which
+      // reads this file.
       const file = path.join(dir, "crop.json");
-      throw new Error(crop ? `${file} was edited by hand, and this run would replace it with the windows of ${crop}. Render it with --crop ${file} instead, or move it out of ${dir} first.` : `${file} was edited by hand, and this run would plan over it. Render it with --crop ${file}, or move it out of ${dir} to plan again.`);
+      const given = require("./report").quote(fromStart(file));
+      throw new Error(crop ? `${file} was edited by hand, and this run would replace it with the windows of ${crop}. Render it with --crop ${given} instead, or move it out of ${dir} first.` : `${file} was edited by hand, and this run would plan over it. Render it with --crop ${given}, or move it out of ${dir} to plan again.`);
     }
   }
   return { dir: full, exists: true, run: s.run, own: s.own, checks: s.checks, prints: s.prints };
@@ -873,4 +938,4 @@ function finishStage(rec, remove = [], folder = null) {
   unguard();
 }
 
-module.exports = { slug, defaultOut, digestOf, handMade, survey, claim, wouldClaim, checkWritable, unwritable, WHY, CHECKS, SYSTEM, SIGNALS, guard, turn, openStage, finishStage, drop, sweep, running, startOf, readJson, marked, printOf, printOfBytes, sizeOf, folded, pathFrom, real, idOf, reportWritten, firstMissing, removeCreated, SHEET, STAGE };
+module.exports = { slug, defaultOut, digestOf, handMade, survey, claim, wouldClaim, checkWritable, unwritable, WHY, CHECKS, SYSTEM, SIGNALS, guard, turn, openStage, finishStage, drop, sweep, running, startOf, readJson, marked, printOf, printOfBytes, sizeOf, folded, pathFrom, fromStart, real, idOf, reportWritten, firstMissing, removeCreated, SHEET, STAGE };

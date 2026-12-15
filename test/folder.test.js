@@ -170,6 +170,34 @@ test("windows edited by hand stay protected after a --crop render, and a run tha
   assert.equal(JSON.parse(fs.readFileSync(path.join(other, "crop.json"), "utf8")).edited, undefined);
 });
 
+test("the refusal of a run over a crop.json edited by hand names it as the folder was given, and gives the --crop to render it with from the folder the run was started in, after ./, as one word for the shell", { skip: process.platform === "win32" }, () => {
+  const start = outDir("edited-from-start");
+  fs.mkdirSync(start, { recursive: true });
+  // The folder given whole, as makersmcp gives it, with a space in its
+  // name.
+  const out = path.join(start, "my out");
+  assert.equal(cli([fixture("twoShots"), "--for", "360x640", "--plan", "--out", out], { cwd: start }).status, 0);
+  const file = path.join(out, "crop.json");
+  const crop = JSON.parse(fs.readFileSync(file, "utf8"));
+  crop.shots[0].windows["9:16"].path = [[0, 0, 0]];
+  fs.writeFileSync(file, JSON.stringify(crop, null, 2));
+  const said = `${file} was edited by hand, and this run would plan over it. Render it with --crop './my out/crop.json', or move it out of ${out} to plan again.`;
+  const replan = cli([fixture("twoShots"), "--for", "360x640", "--plan", "--out", out], { cwd: start });
+  assert.equal(replan.status, 1);
+  assert.equal(replan.stderr.trim().split("\n").pop(), `reframekit: ${said}`);
+  // The dry run says the same, and so does a run given another crop.json.
+  const dry = cli([fixture("twoShots"), "--for", "360x640", "--plan", "--out", out, "--dry-run", "--json"], { cwd: start });
+  assert.equal(JSON.parse(dry.stdout).refused, said);
+  const other = path.join(start, "other");
+  assert.equal(cli([fixture("twoShots"), "--for", "360x640", "--plan", "--out", other], { cwd: start }).status, 0);
+  const replace = cli([fixture("twoShots"), "--crop", path.join(other, "crop.json"), "--for", "360x640", "--plan", "--out", out], { cwd: start });
+  assert.equal(replace.status, 1);
+  assert.equal(replace.stderr.trim().split("\n").pop(), `reframekit: ${file} was edited by hand, and this run would replace it with the windows of ${path.join(other, "crop.json")}. Render it with --crop './my out/crop.json' instead, or move it out of ${out} first.`);
+  // Given as a path from that folder, it is that path after ./ too.
+  const plain = cli([fixture("twoShots"), "--for", "360x640", "--plan", "--out", "my out"], { cwd: start });
+  assert.equal(plain.stderr.trim().split("\n").pop(), "reframekit: my out/crop.json was edited by hand, and this run would plan over it. Render it with --crop './my out/crop.json', or move it out of my out to plan again.");
+});
+
 test("a place of another shape added to an edited crop.json with --crop gets windows planned for its shots, and the hand-set ones stay", () => {
   const out = outDir("add-shape");
   assert.equal(cli([fixture("twoShots"), "--for", "360x640", "--plan", "--out", out]).status, 0);

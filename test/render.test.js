@@ -625,7 +625,7 @@ test("the command a render prints to render again has the run's other options, a
   const first = cli(["film.mp4", "--for", "180x180", "--pad", "#0f172a", "--seconds", "3", "--lufs", "-16", "--fps", "25", "--no-trim", "--out", "n1"], { cwd: here });
   assert.equal(first.status, 0, first.stderr);
   const next = first.stdout.trim().split("\n").pop().trim();
-  assert.match(next, /^node .*reframekit\.js'? film\.mp4 --crop n1\/crop\.json --for 180x180 --out n1 --pad '#0f172a' --seconds 3 --no-trim --lufs -16 --fps 25$/);
+  assert.match(next, /^node .*reframekit\.js'? \.\/film\.mp4 --crop \.\/n1\/crop\.json --for 180x180 --out \.\/n1 --pad '#0f172a' --seconds 3 --no-trim --lufs -16 --fps 25$/);
   assert.ok(fs.readFileSync(path.join(here, "n1", "FORMATS.md"), "utf8").includes(`\`${next}\``));
   const settings = () => {
     const f = JSON.parse(fs.readFileSync(path.join(here, "n1", "formats.json"), "utf8"));
@@ -635,6 +635,100 @@ test("the command a render prints to render again has the run's other options, a
   const again = spawnSync("sh", ["-c", next], { cwd: here, encoding: "utf8", timeout: 600_000, env: { ...process.env, PATH: `${path.dirname(process.execPath)}${path.delimiter}${process.env.PATH}` } });
   assert.equal(again.status, 0, again.stderr);
   assert.deepEqual(settings(), before);
+});
+
+// The words of a command as sh splits them, its quotes taken off.
+function shellWords(command) {
+  const r = spawnSync("sh", ["-c", `set -f; set -- ${command}; printf '%s\\0' "$@"`], { encoding: "utf8" });
+  assert.equal(r.status, 0, r.stderr);
+  return r.stdout.split("\0").slice(0, -1);
+}
+
+// A run made as FORMATS.md gives it: by sh, from the folder `at`, with the
+// node that runs the tests first on PATH.
+const madeFrom = (at, command) => spawnSync("sh", ["-c", command], { cwd: at, encoding: "utf8", timeout: 600_000, env: { ...process.env, PATH: `${path.dirname(process.execPath)}${path.delimiter}${process.env.PATH}` } });
+
+test("the run a plan and a render give in FORMATS.md and the summary names the video, crop.json, the folder and the brand kit from the folder it was started in, after ./ or ../, for files given by whole paths under that folder, outside it and through a link to it as makersmcp gives them; it names no whole path of that folder, and made from there it renders crop.json again into the same folder", { skip: process.platform === "win32" }, () => {
+  const top = outDir("from-start");
+  const start = path.join(top, "start");
+  const elsewhere = path.join(top, "elsewhere");
+  // makersmcp's base folder as it names it, a link to the folder the run
+  // is started in, which the system gives the run as its real one.
+  const link = path.join(top, "a", "b", "link");
+  for (const folder of [path.join(start, "in"), elsewhere, path.dirname(link)]) fs.mkdirSync(folder, { recursive: true });
+  fs.symlinkSync(start, link);
+  for (const at of [path.join(start, "in"), elsewhere]) {
+    fs.copyFileSync(fixture("twoShots"), path.join(at, "film.mp4"));
+    fs.mkdirSync(path.join(at, "brand"));
+    fs.writeFileSync(path.join(at, "brand", "brand.json"), JSON.stringify({ version: 1, colors: [{ hex: "#f6f5f1", role: "surface" }] }));
+  }
+  const whole = [top, fs.realpathSync(top)];
+  const lastLine = (r) => r.stdout.trim().split("\n").pop().trim();
+  for (const [key, at, base, lead] of [
+    ["under", path.join(start, "in"), start, "./in/"],
+    ["outside", elsewhere, start, "../elsewhere/"],
+    ["link", path.join(link, "in"), link, "./in/"],
+  ]) {
+    // Every path given whole, the run started in `base`: the folder, or the
+    // link to it.
+    const video = path.join(at, "film.mp4");
+    const brand = path.join(at, "brand");
+    const out = path.join(at, `reframekit-${key}`);
+    const want = [`${lead}film.mp4`, "--crop", `${lead}reframekit-${key}/crop.json`, "--for", "180x180", "--out", `${lead}reframekit-${key}`, "--brand", `${lead}brand`];
+    const plan = cli([video, "--for", "180x180", "--plan", "--out", out, "--brand", brand], { cwd: base });
+    assert.equal(plan.status, 0, plan.stderr);
+    const next = lastLine(plan);
+    assert.deepEqual(shellWords(next).slice(2), want, `${key}: ${next}`);
+    assert.ok(plan.stdout.includes(`, then render, from the folder this plan was started in, with:\n  ${next}\n`), plan.stdout);
+    // Read from the folder as the run was given it, as makersmcp reads a
+    // path from its base folder, each leads to the file given.
+    for (const [word, file] of [[want[0], video], [want[2], path.join(out, "crop.json")], [want[6], out], [want[8], brand]]) assert.equal(path.resolve(base, word), file, `${key}: ${word}`);
+    const planned = fs.readFileSync(path.join(out, "FORMATS.md"), "utf8");
+    assert.ok(planned.includes(`- Then render, from the folder this plan was started in: \`${next}\`.\n`), planned);
+    const cropPlanned = fs.readFileSync(path.join(out, "crop.json"), "utf8");
+    for (const text of [next, planned, cropPlanned]) for (const p of whole) assert.ok(!text.includes(p), `${key}: ${text}`);
+    // Made from that folder as sh reads it, the run renders the plan's
+    // crop.json into the plan's folder, and gives itself again.
+    const made = madeFrom(base, next);
+    assert.equal(made.status, 0, `${key}: ${next}\n${made.stderr}`);
+    assert.equal(lastLine(made), next);
+    const rendered = JSON.parse(fs.readFileSync(path.join(out, "formats.json"), "utf8"));
+    assert.deepEqual(rendered.files.map((f) => f.file), ["180x180.mp4"]);
+    assert.equal(rendered.pad, "#f6f5f1");
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(out, "crop.json"), "utf8")).shots, JSON.parse(cropPlanned).shots);
+    assert.deepEqual(fs.readdirSync(out).sort(), ["180x180-cover.jpg", "180x180.mp4", "FORMATS.md", "crop.json", "formats.json", "sheet.png"]);
+    // A render given every path whole gives the same run, in its summary
+    // and in FORMATS.md, and names no whole path of that folder there nor
+    // in crop.json and formats.json.
+    const render = cli([video, "--crop", path.join(out, "crop.json"), "--for", "180x180", "--out", out, "--brand", brand], { cwd: base });
+    assert.equal(render.status, 0, render.stderr);
+    assert.equal(lastLine(render), next);
+    assert.ok(render.stdout.includes(`, render it again, from the folder this run was started in, with:\n  ${next}\n`), render.stdout);
+    const md = fs.readFileSync(path.join(out, "FORMATS.md"), "utf8");
+    assert.ok(md.includes(`- Then render again, from the folder this run was started in: \`${next}\`. It has the options this run had.`), md);
+    for (const text of [md, fs.readFileSync(path.join(out, "crop.json"), "utf8"), fs.readFileSync(path.join(out, "formats.json"), "utf8")]) for (const p of whole) assert.ok(!text.includes(p), `${key}: ${text}`);
+  }
+});
+
+test("the run FORMATS.md and the summary give keeps a name with a space, a quote or a leading dash as one word after ./, which reads as a path and never as an option, and made from the folder the plan was started in it renders crop.json into the plan's folder", { skip: process.platform === "win32" }, () => {
+  const start = outDir("from-start-names");
+  const films = path.join(start, "-it's my film");
+  fs.mkdirSync(films, { recursive: true });
+  const video = path.join(films, "--for=x 'a b'.mp4");
+  fs.copyFileSync(fixture("twoShots"), video);
+  const brand = path.join(start, "-h brand");
+  fs.mkdirSync(brand);
+  fs.writeFileSync(path.join(brand, "brand.json"), JSON.stringify({ version: 1, colors: [{ hex: "#f6f5f1", role: "surface" }] }));
+  const out = path.join(start, "--out=it's");
+  const plan = cli([video, "--for", "180x180", "--plan", "--out", out, "--brand", brand], { cwd: start });
+  assert.equal(plan.status, 0, plan.stderr);
+  const next = plan.stdout.trim().split("\n").pop().trim();
+  assert.deepEqual(shellWords(next).slice(2), ["./-it's my film/--for=x 'a b'.mp4", "--crop", "./--out=it's/crop.json", "--for", "180x180", "--out", "./--out=it's", "--brand", "./-h brand"], next);
+  assert.ok(fs.readFileSync(path.join(out, "FORMATS.md"), "utf8").includes(`- Then render, from the folder this plan was started in: \`${next}\`.\n`));
+  const made = madeFrom(start, next);
+  assert.equal(made.status, 0, `${next}\n${made.stderr}`);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(out, "formats.json"), "utf8")).files.map((f) => f.file), ["180x180.mp4"]);
+  assert.deepEqual(fs.readdirSync(start).sort(), ["--out=it's", "-h brand", "-it's my film"]);
 });
 
 test("a file too short for its place is said to be so, not cut; a video cut short is refused, and one whose index states a length its picture and sound do not reach gets a note", () => {

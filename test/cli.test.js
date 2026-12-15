@@ -150,9 +150,62 @@ test("the command to render again starts with the program the way it was run", (
   assert.equal(win("C:\\Users\\Emin Budak\\AppData\\Local\\npm-cache\\_npx\\0a1b\\node_modules\\reframekit\\skills\\reframekit\\scripts\\reframekit.js"), `npx reframekit@${version}`);
   assert.equal(win("C:\\Users\\Emin Budak\\.claude\\skills\\reframekit\\scripts\\reframekit.js"), 'node "C:\\Users\\Emin Budak\\.claude\\skills\\reframekit\\scripts\\reframekit.js"');
   assert.equal(win("C:\\Users\\emin\\.claude\\skills\\reframekit\\scripts\\reframekit.js"), 'node "C:\\Users\\emin\\.claude\\skills\\reframekit\\scripts\\reframekit.js"');
+  // The paths as a run gives them, from the folder it was started in
+  // (folder.js fromStart()): on POSIX after ./, a plain word unless a name
+  // in it needs quotes, and on Windows after .\, crop.json's path with the
+  // folder's separator too, in double quotes; a video on another drive,
+  // which no relative path leads to, whole.
   const { nextCommand } = require("../skills/reframekit/scripts/lib/report");
-  assert.equal(nextCommand({ program: "reframekit", video: "C:\\clips\\Emin's film.mp4", dir: "reframekit-emin-s-film", places: ["tiktok", "square"], pad: "#0f172a", platform: "win32" }), 'reframekit "C:\\clips\\Emin\'s film.mp4" --crop reframekit-emin-s-film/crop.json --for "tiktok,square" --out reframekit-emin-s-film --pad "#0f172a"');
-  assert.equal(nextCommand({ program: "reframekit", video: "Emin's film.mp4", dir: "out", places: ["tiktok", "square"], pad: "#0f172a", platform: "linux" }), "reframekit 'Emin'\\''s film.mp4' --crop out/crop.json --for tiktok,square --out out --pad '#0f172a'");
+  assert.equal(nextCommand({ program: "reframekit", video: ".\\Emin's film.mp4", dir: ".\\reframekit-emin-s-film", places: ["tiktok", "square"], pad: "#0f172a", platform: "win32" }), 'reframekit ".\\Emin\'s film.mp4" --crop ".\\reframekit-emin-s-film\\crop.json" --for "tiktok,square" --out ".\\reframekit-emin-s-film" --pad "#0f172a"');
+  assert.equal(nextCommand({ program: "reframekit", video: "D:\\clips\\film.mp4", dir: ".", places: ["square"], platform: "win32" }), 'reframekit "D:\\clips\\film.mp4" --crop ".\\crop.json" --for square --out .');
+  assert.equal(nextCommand({ program: "reframekit", video: "./Emin's film.mp4", dir: "./out", places: ["tiktok", "square"], pad: "#0f172a", brand: "../brand kit", platform: "linux" }), "reframekit './Emin'\\''s film.mp4' --crop ./out/crop.json --for tiktok,square --out ./out --brand '../brand kit' --pad '#0f172a'");
+  assert.equal(nextCommand({ program: "reframekit", video: "./film.mp4", dir: ".", places: ["square"], platform: "linux" }), "reframekit ./film.mp4 --crop ./crop.json --for square --out .");
+});
+
+test("a run reframekit suggests names each path from the folder it was started in, after ./ or ../, through the real place of each folder: one under it by its own names, one through a link to it as makersmcp names its base folder, never up and back down through the link, one outside it from the real folder of its own folder, and the folder itself as .", { skip: process.platform === "win32" }, () => {
+  const { fromStart } = require("../skills/reframekit/scripts/lib/folder");
+  const top = outDir("from-start-paths");
+  const start = path.join(top, "start");
+  const outer = path.join(top, "outer");
+  // makersmcp's base folder as it names it, a link to the folder the run is
+  // started in; inside that one a link that leads out of it; and outside
+  // it a link to another folder.
+  const base = path.join(top, "a", "b", "link");
+  for (const folder of [path.join(start, "in"), outer, path.dirname(base)]) fs.mkdirSync(folder, { recursive: true });
+  fs.symlinkSync(start, base);
+  fs.symlinkSync(outer, path.join(start, "media"));
+  fs.symlinkSync(outer, path.join(top, "outlink"));
+  fs.writeFileSync(path.join(start, "in", "film.mp4"), "");
+  fs.writeFileSync(path.join(outer, "film.mp4"), "");
+  const from = (file) => fromStart(file, start);
+  // The folder itself, by its name, through the link and as ".".
+  assert.equal(from(start), ".");
+  assert.equal(from(base), ".");
+  assert.equal(from("."), ".");
+  // Under it by its own names, whole or as given.
+  assert.equal(from(path.join(start, "in", "film.mp4")), "./in/film.mp4");
+  assert.equal(from("in/film.mp4"), "./in/film.mp4");
+  // Through the link, the names below it kept, and a folder the run has
+  // yet to make.
+  assert.equal(from(path.join(base, "in", "film.mp4")), "./in/film.mp4");
+  assert.equal(from(path.join(base, "in", "reframekit-film")), "./in/reframekit-film");
+  assert.equal(from(path.join(base, "in", "reframekit-film", "crop.json")), "./in/reframekit-film/crop.json");
+  // Under the link inside it that leads out: by its own names.
+  assert.equal(from(path.join(start, "media", "film.mp4")), "./media/film.mp4");
+  // Outside, after ../: from the real folder of its own folder.
+  assert.equal(from(path.join(outer, "film.mp4")), "../outer/film.mp4");
+  assert.equal(from(path.join(top, "outlink", "film.mp4")), "../outer/film.mp4");
+  assert.equal(from(top), "..");
+  // A start folder named through the link, as a system that gives no real
+  // folder could name it: the same paths.
+  assert.equal(fromStart(path.join(start, "in", "film.mp4"), base), "./in/film.mp4");
+  assert.equal(fromStart(path.join(outer, "film.mp4"), base), "../outer/film.mp4");
+  // A name that starts with a dash or a tilde, or holds a space or a
+  // quote, after ./, so it reads as a path, never an option or a home
+  // folder.
+  for (const name of ["-h", "--out=x", "~", "it's a film.mp4"]) assert.equal(from(path.join(start, name)), `./${name}`);
+  // With no folder given, the one the process runs in.
+  assert.equal(fromStart(path.join(process.cwd(), "film.mp4")), "./film.mp4");
 });
 
 test("the command to render again on Windows reaches Git Bash, as Claude Code runs it there, with every name whole and nothing in a name run", { skip: process.platform === "win32" }, () => {
@@ -168,7 +221,8 @@ test("the command to render again on Windows reaches Git Bash, as Claude Code ru
     assert.equal(r.status, 0, `${command}\n${r.stderr}`);
     return { command, args: JSON.parse(r.stdout) };
   };
-  // Each of these reaches the program as it is.
+  // Each of these reaches the program as it is, the paths a run gives
+  // after .\ among them, and crop.json's path after the folder's.
   for (const [video, dir] of [
     ["clip$(touch PWNED).mp4", "reframekit-clip-touch-pwned"],
     ["Q4 $5 offer.mp4", "reframekit-q4-5-offer"],
@@ -176,9 +230,13 @@ test("the command to render again on Windows reaches Git Bash, as Claude Code ru
     ["C:\\Users\\Emin\\clip.mp4", "C:\\Users\\Emin\\reframekit-clip"],
     ["\\\\server\\share\\clip.mp4", "out dir\\"],
     ["My \u201cbest\u201d film.mp4", "out"],
+    [".\\clip$(touch PWNED).mp4", ".\\reframekit-clip-touch-pwned"],
+    [".\\-it's a film.mp4", "..\\--out=x"],
+    [".\\film.mp4", "."],
   ]) {
     const { command, args } = said(video, dir);
     assert.equal(args[0], video, command);
+    assert.equal(args[2], `${dir.replace(/[\\/]+$/, "")}\\crop.json`, command);
     assert.equal(args[6], dir, command);
     assert.equal(args[4], "tiktok,square", command);
     assert.equal(args[args.length - 1], "#0f172a", command);
@@ -200,7 +258,7 @@ test("the command to render again sits whole in FORMATS.md's code span when a na
   const r = cli(["a`b`.mp4", "--for", "180x320", "--plan", "--out", "bt"], { cwd: here });
   assert.equal(r.status, 0, r.stderr);
   const next = r.stdout.trim().split("\n").pop().trim();
-  assert.match(next, /'a`b`\.mp4'/);
+  assert.match(next, /'\.\/a`b`\.mp4'/);
   assert.ok(fs.readFileSync(path.join(here, "bt", "FORMATS.md"), "utf8").includes(`- Then render, from the folder this plan was started in: \`\`${next}\`\`.\n`));
   const { codeSpan } = require("../skills/reframekit/scripts/lib/report");
   assert.equal(codeSpan("reframekit film.mp4"), "`reframekit film.mp4`");

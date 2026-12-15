@@ -117,13 +117,17 @@ const codeSpan = (text) => {
 };
 
 // The command that renders the folder's crop.json again: the program the
-// way this run was started, the video and the folder as they were given,
-// the places, and the options of this run that crop.json does not hold,
-// so the files come out as this run made them: what goes behind a padded
-// picture, the length, the loudness and the frame rate. A plan made with
-// --mode fit needs no --mode, since its crop.json says fit.
+// way this run was started, the video, the crop.json in the folder, the
+// folder and the brand kit by their paths from the folder the run was
+// started in (reframe.js gives them so, folder.js fromStart()), the
+// places, and the options of this run that crop.json does not hold, so
+// the files come out as this run made them: what goes behind a padded
+// picture, the length, the loudness and the frame rate. crop.json's path
+// is the folder's and its name, after the separator of the system the
+// command is for. A plan made with --mode fit needs no --mode, since its
+// crop.json says fit.
 function nextCommand({ program = "reframekit", video, dir, places, pad = null, brand = null, seconds = null, trim = true, lufs = null, fps = null, platform = process.platform }) {
-  const crop = dir.includes("/") || dir.includes("\\") ? `${dir.replace(/[\\/]+$/, "")}/crop.json` : `${dir}/crop.json`;
+  const crop = `${dir.replace(/[\\/]+$/, "")}${platform === "win32" ? "\\" : "/"}crop.json`;
   const q = (word) => quote(word, platform);
   const words = [program, q(video), "--crop", q(crop), "--for", q(places.join(",")), "--out", q(dir)];
   if (brand) words.push("--brand", q(brand));

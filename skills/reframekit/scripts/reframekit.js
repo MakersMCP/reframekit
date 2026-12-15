@@ -296,7 +296,7 @@ function summary(result) {
     if (result.kept.length) lines.push(`  Kept from an earlier render in the folder: ${result.kept.join(", ")}`);
     if (result.keptBefore.length) lines.push(`  Made before ${c.video} changed: ${result.keptBefore.join(", ")}`);
     if (result.removed.length) lines.push(`  Removed from the earlier run: ${result.removed.join(", ")}`);
-    lines.push("", `Look at ${result.sheets.map((s) => path.join(result.dir, s)).join(", ")}, then render with:`, `  ${result.next}`);
+    lines.push("", `Look at ${result.sheets.map((s) => path.join(result.dir, s)).join(", ")}, then render, from the folder this plan was started in, with:`, `  ${result.next}`);
     return lines.join("\n");
   }
   const f = result.formats;
@@ -335,7 +335,7 @@ function summary(result) {
   for (const n of f.notes) lines.push(`  Note: ${n}`);
   if (result.removed.length) lines.push(`  Removed from the earlier run: ${result.removed.join(", ")}`);
   if (!made.length) lines.push("  Nothing was made.");
-  lines.push("", `Read ${path.join(result.dir, "FORMATS.md")} and look at ${path.join(result.dir, "sheet.png")}. After editing ${path.join(result.dir, "crop.json")}, render it again with:`, `  ${result.next}`);
+  lines.push("", `Read ${path.join(result.dir, "FORMATS.md")} and look at ${path.join(result.dir, "sheet.png")}. After editing ${path.join(result.dir, "crop.json")}, render it again, from the folder this run was started in, with:`, `  ${result.next}`);
   return lines.join("\n");
 }
 
