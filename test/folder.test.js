@@ -157,20 +157,20 @@ test("windows edited by hand stay protected after a --crop render, and a run tha
   // A later run without --crop, to change the loudness, would plan again.
   const again = cli([fixture("twoShots"), "--for", "360x640", "--lufs", "-16", "--out", out]);
   assert.equal(again.status, 1, again.stdout);
-  assert.match(again.stderr, /crop\.json was edited by hand, and this run would plan over it\. Render it with --crop/);
+  assert.match(again.stderr, /crop\.json was edited by hand, and this run would plan over it\. Render it by giving it with --crop,/);
   assert.equal(JSON.parse(fs.readFileSync(file, "utf8")).shots[0].windows["9:16"].why, "EDITED BY HAND");
   // Another folder's crop.json would replace the hand-set windows.
   const other = outDir("edited-other");
   assert.equal(cli([fixture("twoShots"), "--for", "360x640", "--plan", "--out", other]).status, 0);
   const replace = cli([fixture("twoShots"), "--crop", path.join(other, "crop.json"), "--for", "360x640", "--plan", "--out", out]);
   assert.equal(replace.status, 1);
-  assert.match(replace.stderr, /crop\.json was edited by hand, and this run would replace it with the windows of .*edited-other\/crop\.json\. Render it with --crop .* instead/);
+  assert.match(replace.stderr, /crop\.json was edited by hand, and this run would replace it with the windows of .*edited-other\/crop\.json\. Render it by giving it with --crop instead/);
   // An unedited crop.json rendered with --crop is not marked.
   assert.equal(cli([fixture("twoShots"), "--crop", path.join(other, "crop.json"), "--for", "360x640", "--plan", "--out", other]).status, 0);
   assert.equal(JSON.parse(fs.readFileSync(path.join(other, "crop.json"), "utf8")).edited, undefined);
 });
 
-test("the refusal of a run over a crop.json edited by hand names it as the folder was given, and gives the --crop to render it with from the folder the run was started in, after ./, as one word for the shell", { skip: process.platform === "win32" }, () => {
+test("the refusal of a run over a crop.json edited by hand names it as the folder was given, and says in words to render it by giving it with --crop, naming no path for a shell to read", { skip: process.platform === "win32" }, () => {
   const start = outDir("edited-from-start");
   fs.mkdirSync(start, { recursive: true });
   // The folder given whole, as makersmcp gives it, with a space in its
@@ -181,7 +181,7 @@ test("the refusal of a run over a crop.json edited by hand names it as the folde
   const crop = JSON.parse(fs.readFileSync(file, "utf8"));
   crop.shots[0].windows["9:16"].path = [[0, 0, 0]];
   fs.writeFileSync(file, JSON.stringify(crop, null, 2));
-  const said = `${file} was edited by hand, and this run would plan over it. Render it with --crop './my out/crop.json', or move it out of ${out} to plan again.`;
+  const said = `${file} was edited by hand, and this run would plan over it. Render it by giving it with --crop, or move it out of ${out} to plan again.`;
   const replan = cli([fixture("twoShots"), "--for", "360x640", "--plan", "--out", out], { cwd: start });
   assert.equal(replan.status, 1);
   assert.equal(replan.stderr.trim().split("\n").pop(), `reframekit: ${said}`);
@@ -192,10 +192,10 @@ test("the refusal of a run over a crop.json edited by hand names it as the folde
   assert.equal(cli([fixture("twoShots"), "--for", "360x640", "--plan", "--out", other], { cwd: start }).status, 0);
   const replace = cli([fixture("twoShots"), "--crop", path.join(other, "crop.json"), "--for", "360x640", "--plan", "--out", out], { cwd: start });
   assert.equal(replace.status, 1);
-  assert.equal(replace.stderr.trim().split("\n").pop(), `reframekit: ${file} was edited by hand, and this run would replace it with the windows of ${path.join(other, "crop.json")}. Render it with --crop './my out/crop.json' instead, or move it out of ${out} first.`);
-  // Given as a path from that folder, it is that path after ./ too.
+  assert.equal(replace.stderr.trim().split("\n").pop(), `reframekit: ${file} was edited by hand, and this run would replace it with the windows of ${path.join(other, "crop.json")}. Render it by giving it with --crop instead, or move it out of ${out} first.`);
+  // Given as a path from that folder, it is named so.
   const plain = cli([fixture("twoShots"), "--for", "360x640", "--plan", "--out", "my out"], { cwd: start });
-  assert.equal(plain.stderr.trim().split("\n").pop(), "reframekit: my out/crop.json was edited by hand, and this run would plan over it. Render it with --crop './my out/crop.json', or move it out of my out to plan again.");
+  assert.equal(plain.stderr.trim().split("\n").pop(), "reframekit: my out/crop.json was edited by hand, and this run would plan over it. Render it by giving it with --crop, or move it out of my out to plan again.");
 });
 
 test("a place of another shape added to an edited crop.json with --crop gets windows planned for its shots, and the hand-set ones stay", () => {
@@ -633,8 +633,8 @@ test("what is saved into the folder while a run renders is never replaced or rem
   const r = await whileEncoding([film, "--crop", file, "--for", "1080x1920", "--out", out], () => edit("MOVED BY HAND DURING THE RENDER"));
   assert.ok(r.changed, r.stderr);
   assert.equal(r.code, 1, r.stderr);
-  assert.ok(r.stderr.includes(`Moving the finished files into ${out} failed (crop.json changed while the run went on). The folder is as it was; the finished files are in ${out}/.reframekit-`), r.stderr);
-  assert.match(r.stderr, /\/\.reframekit-\w+, which stays until you remove it\.\n/);
+  assert.ok(r.stderr.includes(`Moving the finished files into ${out} failed (crop.json changed while the run went on). The folder is as it was; the finished files are in its hidden folder .reframekit-`), r.stderr);
+  assert.match(r.stderr, / its hidden folder \.reframekit-\w+, which stays until you remove it\.\n/);
   assert.match(fs.readFileSync(file, "utf8"), /MOVED BY HAND DURING THE RENDER/);
   assert.ok(!fs.existsSync(path.join(out, "1080x1920.mp4")));
   // The hidden folder holds the finished files, and stays: the next run
@@ -647,7 +647,7 @@ test("what is saved into the folder while a run renders is never replaced or rem
   assert.equal(rel.status, 0, rel.stderr);
   const r2 = await whileEncoding([film, "--for", "1080x1920", "--out", "meanwhile-rel"], () => fs.writeFileSync(path.join(dir, "meanwhile-rel", "1080x1920.mp4"), "my own cut"), dir);
   assert.equal(r2.code, 1, r2.stderr);
-  assert.match(r2.stderr, /^reframekit: Moving the finished files into meanwhile-rel failed \(1080x1920\.mp4 turned up while the run went on\)\. The folder is as it was; the finished files are in meanwhile-rel\/\.reframekit-\w+, which stays until you remove it\.$/m);
+  assert.match(r2.stderr, /^reframekit: Moving the finished files into meanwhile-rel failed \(1080x1920\.mp4 turned up while the run went on\)\. The folder is as it was; the finished files are in its hidden folder \.reframekit-\w+, which stays until you remove it\.$/m);
   // A file of a name the run writes, saved meanwhile into a new folder or
   // over the earlier run's.
   const fresh = outDir("meanwhile-new");
@@ -818,12 +818,14 @@ test("a hidden folder of a killed run whose process id another process took sinc
   assert.equal(r.status, 0, r.stderr);
   assert.ok(!fs.existsSync(left), "the killed run's hidden folder is gone");
   // An owner file that does not say when its process started, as one of a
-  // run that may still be going: the refusal names the hidden folder.
+  // run that may still be going: the refusal tells the hidden folder in
+  // words, never by a path for a shell.
   fs.mkdirSync(left);
   fs.writeFileSync(path.join(left, ".owner"), JSON.stringify({ pid: 1, host: os.hostname(), dir: out }));
   const busy = cli([fixture("twoShots"), "--for", "360x640", "--plan", "--out", out]);
   assert.equal(busy.status, 1);
-  assert.match(busy.stderr, /Another reframekit run \(process 1\) is writing in .*stale-owner\. Wait for it to end, or pick another folder with --out\. If no reframekit run is going on, remove .*stale-owner\/\.reframekit-Zz9Yy8\./);
+  assert.match(busy.stderr, /Another reframekit run \(process 1\) is writing in .*stale-owner\. Wait for it to end, or pick another folder with --out\. If no reframekit run is going on, remove the hidden folder it left there: its name starts with \.reframekit-, and the \.owner file in it names process 1\.\n/);
+  assert.doesNotMatch(busy.stderr, /Zz9Yy8/);
   fs.rmSync(left, { recursive: true, force: true });
   // A run records when its process started.
   const { openStage, drop, startOf } = require("../skills/reframekit/scripts/lib/folder");
@@ -852,7 +854,7 @@ test("a run going on in a folder stops a run there however the folder is named, 
     assert.match(String(dry.refused), new RegExp(`^Another reframekit run \\(process ${process.pid}\\) is writing in ${out}\\.`), out);
     const r = cli([fixture("twoShots"), "--for", "360x640", "--plan", "--out", out]);
     assert.equal(r.status, 1, r.stderr);
-    assert.ok(r.stderr.includes(`is writing in ${out}. Wait for it to end, or pick another folder with --out. If no reframekit run is going on, remove ${path.join(out, ".reframekit-Busy01")}.`), r.stderr);
+    assert.ok(r.stderr.includes(`is writing in ${out}. Wait for it to end, or pick another folder with --out. If no reframekit run is going on, remove the hidden folder it left there: its name starts with .reframekit-, and the .owner file in it names process ${process.pid}.`), r.stderr);
     assert.doesNotMatch(r.stderr, /Reading/);
   }
   assert.ok(fs.existsSync(path.join(stage, ".owner")));

@@ -372,8 +372,12 @@ function build(r) {
 // The options a command line gives.
 const parse = (argv) => build(readArgv(argv));
 
-const { size: bytes, limitSize, madeBefore, quote } = require("./lib/report");
+const { size: bytes, limitSize, madeBefore, quote, paramsLine, runWith } = require("./lib/report");
 const sec = (t) => `${Number(t).toFixed(2)} s`;
+// A path the summary says to read, as it names it: after ./ when it is
+// relative and starts with no ./ or ../, so no folder's name reads as an
+// option, as a folder named -x; a whole path as it is.
+const readable = (p) => (path.isAbsolute(p) || /^\.\.?[\\/]/.test(p) ? p : `.${path.sep}${p}`);
 
 // What a run would make and where, from the arguments and the output
 // folder, reading no video and starting no ffmpeg. The files the
@@ -499,7 +503,7 @@ function summary(result) {
     if (result.kept.length) lines.push(`  Kept from an earlier render in the folder: ${result.kept.join(", ")}`);
     if (result.keptBefore.length) lines.push(`  Made before ${c.video} changed: ${result.keptBefore.join(", ")}`);
     if (result.removed.length) lines.push(`  Removed from the earlier run: ${result.removed.join(", ")}`);
-    lines.push("", `Look at ${result.sheets.map((s) => path.join(result.dir, s)).join(", ")}, then render, from the folder this plan was started in, with:`, `  ${result.next}`);
+    lines.push("", `Look at ${result.sheets.map((s) => readable(path.join(result.dir, s))).join(", ")}, then render it, from the folder this plan was started in: write these parameters to a new file and run ${runWith(result.program || "reframekit")}.`, `  ${paramsLine(result.next)}`);
     return lines.join("\n");
   }
   const f = result.formats;
@@ -538,18 +542,18 @@ function summary(result) {
   for (const n of f.notes) lines.push(`  Note: ${n}`);
   if (result.removed.length) lines.push(`  Removed from the earlier run: ${result.removed.join(", ")}`);
   if (!made.length) lines.push("  Nothing was made.");
-  lines.push("", `Read ${path.join(result.dir, "FORMATS.md")} and look at ${path.join(result.dir, "sheet.png")}. After editing ${path.join(result.dir, "crop.json")}, render it again, from the folder this run was started in, with:`, `  ${result.next}`);
+  lines.push("", `Read ${readable(path.join(result.dir, "FORMATS.md"))} and look at ${readable(path.join(result.dir, "sheet.png"))}. After editing ${readable(path.join(result.dir, "crop.json"))}, render it again, from the folder this run was started in: write these parameters to a new file and run ${runWith(result.program || "reframekit")}.`, `  ${paramsLine(result.next)}`);
   return lines.join("\n");
 }
 
-// The program the way this run was started, for the command that renders
-// a crop.json again: reframekit for a copy npm installed globally, npx
-// with this version for one it put in another node_modules folder (npx's
-// own, or a project's), node with this script for a skill folder or a
-// checkout. A global copy runs from npm's global node_modules: on Windows,
-// through npm's reframekit.cmd, from %APPDATA%\npm or the folder of
-// node.exe; elsewhere through a link in PATH, or from lib/node_modules
-// under node's prefix.
+// The program the way this run was started, which the parameters that
+// render a crop.json again are given to: reframekit for a copy npm
+// installed globally, npx with this version for one it put in another
+// node_modules folder (npx's own, or a project's), node with this script
+// for a skill folder or a checkout. A global copy runs from npm's global
+// node_modules: on Windows, through npm's reframekit.cmd, from
+// %APPDATA%\npm or the folder of node.exe; elsewhere through a link in
+// PATH, or from lib/node_modules under node's prefix.
 function program({ script = process.argv[1] || "", platform = process.platform, env = process.env, execPath = process.execPath } = {}) {
   const p = platform === "win32" ? path.win32 : path.posix;
   const globals = platform === "win32" ? [env.APPDATA ? p.join(env.APPDATA, "npm") : "", p.dirname(execPath), env.npm_config_prefix || ""].filter(Boolean).map((prefix) => p.join(prefix, "node_modules")) : [p.dirname(p.dirname(execPath)), env.npm_config_prefix || ""].filter(Boolean).map((prefix) => p.join(prefix, "lib", "node_modules"));
@@ -568,7 +572,7 @@ function checkSummary(r) {
   for (const x of r.results) {
     for (const c of x.checks.filter((c) => c.status === "fail" || c.status === "warn")) lines.push(`  ${c.status.padEnd(5)} ${x.file} for ${x.label}: ${c.name} ${c.found}${c.expected ? ` (asked for ${c.expected})` : ""}`);
   }
-  lines.push("", `Read ${path.join(r.shown || r.dir, "CHECK.md")}.`);
+  lines.push("", `Read ${readable(path.join(r.shown || r.dir, "CHECK.md"))}.`);
   return lines.join("\n");
 }
 

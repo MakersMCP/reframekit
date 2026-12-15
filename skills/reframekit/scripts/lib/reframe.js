@@ -18,7 +18,7 @@ const { outputRate, rateText, rateValue, jobsFor, encodeJob, measureLoudness, lo
 const { drawSheets } = require("./sheet");
 const { checkFile, layoutOf } = require("./check");
 const { cutText } = require("./mp4");
-const { formatsJson, formatsMarkdown, planMarkdown, nextCommand, madeBefore, resizedText } = require("./report");
+const { formatsJson, formatsMarkdown, planMarkdown, nextParams, madeBefore, resizedText } = require("./report");
 const { parsePlaces, placeFor, PLACES, NAMES } = require("./places");
 const { slug, defaultOut, digestOf, handMade, claim, openStage, finishStage, drop, turn, printOf, printOfBytes, sizeOf, folded, pathFrom, fromStart, SHEET, WHY } = require("./folder");
 const version = require("./version");
@@ -408,7 +408,7 @@ function pickFolder(video, options, places, take, args = null) {
 
 // options: { places, mode, pad, brand, crop, cuts, steps, seconds, trim,
 // lufs, fps, cover, out, plan, log, program (the command it was started
-// with, for the command FORMATS.md gives to render again) }
+// with, which FORMATS.md says to give the parameters that render again) }
 async function reframe(video, options = {}) {
   const log = options.log || (() => {});
   const tools = checkTools();
@@ -591,9 +591,11 @@ async function reframe(video, options = {}) {
     const sheets = await drawSheets({ info, picture, shots, shapes, work, title, held: held ? held.from : null });
     for (const s of sheets.pages) fs.writeFileSync(path.join(stage.stage, s.file), s.png);
     const sheetFiles = sheets.pages.map((s) => s.file);
-    // The run that renders crop.json again, the video, the folder and the
-    // brand kit given from the folder this run was started in.
-    const next = nextCommand({ program: options.program, video: fromStart(video), dir: fromStart(dir), places: places.map((p) => p.name), pad: options.pad || null, brand: options.brand ? fromStart(options.brand) : null, seconds: options.seconds ?? null, trim: options.trim !== false, lufs: options.lufs ?? null, fps: options.fps ? rateText(outputRate(v, options.fps)) : null });
+    // The parameters that render crop.json again, the video, the folder and
+    // the brand kit given from the folder this run was started in, and the
+    // program they are given to, the way this run was started.
+    const next = nextParams({ video: fromStart(video), dir: fromStart(dir), places: places.map((p) => p.name), pad: options.pad || null, brand: options.brand ? fromStart(options.brand) : null, seconds: options.seconds ?? null, trim: options.trim !== false, lufs: options.lufs ?? null, fps: options.fps ? rateText(outputRate(v, options.fps)) : null });
+    const program = options.program || "reframekit";
 
     // What the earlier run in the folder leaves: the files this run makes
     // again are replaced; its other sheet pages go, and so does a check of
@@ -632,13 +634,13 @@ async function reframe(video, options = {}) {
       // Those of them made before the video changed, with their covers.
       const stale = new Set(earlierFiles.filter((f) => madeBefore(f, { source: { bytes: sourceBytes } })).flatMap((f) => [path.basename(f.file), ...(typeof f.cover === "string" ? [path.basename(f.cover)] : [])]));
       const before = rendered.filter((n) => stale.has(n));
-      fs.writeFileSync(path.join(stage.stage, "FORMATS.md"), planMarkdown({ video: path.basename(video), info, shots, shapes, cover, notes, mode, sheets, next, rendered, before, given: fromCrop }));
+      fs.writeFileSync(path.join(stage.stage, "FORMATS.md"), planMarkdown({ video: path.basename(video), info, shots, shapes, cover, notes, mode, sheets, next, program, rendered, before, given: fromCrop }));
       fs.writeFileSync(path.join(stage.stage, "crop.json"), sealed(crop, writtenOf(kept)));
       // A signal that came while the end's own work held the event loop is
       // heard before the files move in (folder.js turn()).
       await turn();
       finishStage(stage, removed, folder);
-      return { dir, plan: true, crop: JSON.parse(fs.readFileSync(path.join(folder.dir, "crop.json"), "utf8")), sheets: sheetFiles, sheetNote: sheets.note, next, kept: rendered, keptBefore: before, removed, given: Boolean(given) };
+      return { dir, plan: true, crop: JSON.parse(fs.readFileSync(path.join(folder.dir, "crop.json"), "utf8")), sheets: sheetFiles, sheetNote: sheets.note, next, program, kept: rendered, keptBefore: before, removed, given: Boolean(given) };
     }
 
     const fps = outputRate(v, options.fps);
@@ -754,7 +756,7 @@ async function reframe(video, options = {}) {
     for (const f of keptFiles) if (f.sameAs && !keptFiles.some((g) => g.file === f.sameAs)) f.sameAs = null;
     const formats = formatsJson({ version, video: path.basename(video), sourceFile, sourceBytes, info, picture, mode, pad, files: [...files, ...keptFiles], shots, cover, places: [...places, ...keptPlaces], notes, fps: rateText(fps), trim: ctx.trim, seconds: options.seconds ?? null, lufs });
     formats.ffmpeg = tools.version;
-    fs.writeFileSync(path.join(stage.stage, "FORMATS.md"), formatsMarkdown({ ...formats, shotsFull: shots, loudnorm }, { modeNotes: mode === "pad" ? ["Every shot is padded (--mode pad)."] : mode === "center" ? ["Every window sits in the middle (--mode center)."] : [], next, removed, given: fromCrop, sheets: sheetFiles }));
+    fs.writeFileSync(path.join(stage.stage, "FORMATS.md"), formatsMarkdown({ ...formats, shotsFull: shots, loudnorm }, { modeNotes: mode === "pad" ? ["Every shot is padded (--mode pad)."] : mode === "center" ? ["Every window sits in the middle (--mode center)."] : [], next, program, removed, given: fromCrop, sheets: sheetFiles }));
     const written = writtenOf(kept);
     Object.assign(formats, written);
     fs.writeFileSync(path.join(stage.stage, "formats.json"), JSON.stringify(formats, null, 2) + "\n");
@@ -764,7 +766,7 @@ async function reframe(video, options = {}) {
     // in (folder.js turn()).
     await turn();
     finishStage(stage, removed, folder);
-    return { dir, plan: false, formats, crop, sheets: sheetFiles, fps: rateValue(fps), next, removed, given: Boolean(given), fromCrop };
+    return { dir, plan: false, formats, crop, sheets: sheetFiles, fps: rateValue(fps), next, program, removed, given: Boolean(given), fromCrop };
   } catch (err) {
     drop(stage);
     throw refusedWrite(err, dir);

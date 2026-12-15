@@ -155,17 +155,15 @@ function realOf(p) {
   }
 }
 
-// A path as a run reframekit suggests gives it: the render FORMATS.md and
-// the summary give (report.js nextCommand()), and the --crop the refusal
-// of a crop.json edited by hand gives (judge()). It is given from the
-// folder the run was started in, `start`, never whole, since a whole path
-// names every folder above that one: a hosted job runs in a folder of its
-// own and is given its files by whole paths there, so the FORMATS.md it
-// kept, which the person downloads, named the worker's disk. It starts
-// with ./, or with ../ where it leads out of that folder, so no name reads
-// as an option, and quote() leaves such a path as it is on POSIX; the
-// folder itself is ., and a path on another drive, which no relative path
-// leads to, stays whole.
+// A path as a run reframekit suggests gives it: in the parameters of the
+// render FORMATS.md and the summary give (report.js nextParams()). It is
+// given from the folder the run was started in, `start`, never whole,
+// since a whole path names every folder above that one: a hosted job runs
+// in a folder of its own and is given its files by whole paths there, so
+// the FORMATS.md it kept, which the person downloads, named the worker's
+// disk. It starts with ./, or with ../ where it leads out of that folder,
+// so no name reads as an option; the folder itself is ., and a path on
+// another drive, which no relative path leads to, stays whole.
 // The system gives the run that folder as its real one (process.cwd()),
 // while a whole path can reach it through a link, as makersmcp starts a
 // kit in its base folder and names the files through that folder as it
@@ -528,7 +526,10 @@ function sweep(folder) {
   return live;
 }
 
-const busy = (owner, dir) => new Error(`Another reframekit run (process ${owner.pid}) is writing in ${dir}. Wait for it to end, or pick another folder with --out. If no reframekit run is going on, remove ${path.join(dir, owner.stage)}.`);
+// A run going on in `dir`, and how to tell the hidden folder it writes in,
+// in words: its name is read from the folder, where anyone may have made
+// a folder of such a name, and a path of it is no command to type.
+const busy = (owner, dir) => new Error(`Another reframekit run (process ${owner.pid}) is writing in ${dir}. Wait for it to end, or pick another folder with --out. If no reframekit run is going on, remove the hidden folder it left there: its name starts with .reframekit-, and the .owner file in it names process ${owner.pid}.`);
 
 // A name as a disk that ignores letter case (macOS, Windows, exFAT)
 // compares it, as near as can be told: without the code points such disks
@@ -621,13 +622,11 @@ function judge(dir, full, s, { video, writes, crop = null, cropPrint = null, inp
     const other = ownCrop ? null : otherVideo(s.run, full, video);
     if (other) throw Object.assign(new Error(`${dir} holds a run for ${other.was}, not for ${other.now}. Pick another folder with --out.`), { code: "OTHER_VIDEO" });
     if (s.run.cropEdited && !ownCrop) {
-      // The crop.json named as the folder was given, and the --crop to
-      // render it with as a run gives it (fromStart()), a word for the
-      // shell. report.js is read here, not above: it reads ffmpeg.js, which
-      // reads this file.
+      // The crop.json named as the folder was given, and what to do with it
+      // in words: reframekit 0.1.5 gave the --crop to render it with as a
+      // word for the shell, where cmd on Windows takes no single quotes.
       const file = path.join(dir, "crop.json");
-      const given = require("./report").quote(fromStart(file));
-      throw new Error(crop ? `${file} was edited by hand, and this run would replace it with the windows of ${crop}. Render it with --crop ${given} instead, or move it out of ${dir} first.` : `${file} was edited by hand, and this run would plan over it. Render it with --crop ${given}, or move it out of ${dir} to plan again.`);
+      throw new Error(crop ? `${file} was edited by hand, and this run would replace it with the windows of ${crop}. Render it by giving it with --crop instead, or move it out of ${dir} first.` : `${file} was edited by hand, and this run would plan over it. Render it by giving it with --crop, or move it out of ${dir} to plan again.`);
     }
   }
   return { dir: full, exists: true, run: s.run, own: s.own, checks: s.checks, prints: s.prints };
@@ -981,9 +980,10 @@ function finishStage(rec, remove = [], folder = null) {
     open.delete(rec);
     freeReserve();
     unguard();
-    // Named as the folder was given, as every other error names it.
+    // Named as the folder was given, as every other error names it, and
+    // the hidden folder by its own name, in words.
     const shown = rec.shown || dir;
-    throw new Error(`Moving the finished files into ${shown} failed (${err.message}). The folder is as it was; the finished files are in ${path.join(shown, path.basename(stage))}, which stays until you remove it.`);
+    throw new Error(`Moving the finished files into ${shown} failed (${err.message}). The folder is as it was; the finished files are in its hidden folder ${path.basename(stage)}, which stays until you remove it.`);
   }
   // The files are in their folder; what is left is the earlier files set
   // aside, which the next run here removes if they cannot go now.

@@ -1072,16 +1072,19 @@ test("caption boxes follow libass when the script's PlayRes has another shape th
   assert.equal(widthOf("été"), widthOf("été"));
 });
 
-test("the check's summary names CHECK.md by the folder as it was given, as a run's summary names FORMATS.md, and --help says only an ASS file's text is placed", () => {
+test("the check's summary names CHECK.md by the folder as it was given, after ./ where that is a path from the start folder, as a run's summary names FORMATS.md, and --help says only an ASS file's text is placed", () => {
   const here = path.join(dir, "named-check");
   fs.mkdirSync(path.join(here, "video"), { recursive: true });
   fs.copyFileSync(fixture("twoShots"), path.join(here, "video", "clip.mp4"));
   const run = cli(["video/clip.mp4", "--for", "360x640", "--out", "video/formats"], { cwd: here });
   assert.equal(run.status, 0, run.stderr);
-  assert.match(run.stdout, /Read video\/formats\/FORMATS\.md and look at video\/formats\/sheet\.png\./);
-  assert.match(cli(["check", "video/formats"], { cwd: here }).stdout, /\nRead video\/formats\/CHECK\.md\.\n$/);
-  assert.match(cli(["check", "video/formats/formats.json"], { cwd: here }).stdout, /\nRead video\/formats\/CHECK\.md\.\n$/);
-  assert.match(cli(["check", "video/clip.mp4", "--for", "youtube"], { cwd: here }).stdout, /\nRead video\/reframekit-check-clip\/CHECK\.md\.\n$/);
+  assert.match(run.stdout, /Read \.\/video\/formats\/FORMATS\.md and look at \.\/video\/formats\/sheet\.png\./);
+  assert.match(cli(["check", "video/formats"], { cwd: here }).stdout, /\nRead \.\/video\/formats\/CHECK\.md\.\n$/);
+  assert.match(cli(["check", "video/formats/formats.json"], { cwd: here }).stdout, /\nRead \.\/video\/formats\/CHECK\.md\.\n$/);
+  assert.match(cli(["check", "video/clip.mp4", "--for", "youtube"], { cwd: here }).stdout, /\nRead \.\/video\/reframekit-check-clip\/CHECK\.md\.\n$/);
+  // A folder whose name starts with a dash reads as a path, never an
+  // option.
+  assert.match(cli(["check", "video/formats", "--out", "-checked"], { cwd: here }).stdout, /\nRead \.\/-checked\/CHECK\.md\.\n$/);
   const out = path.join(here, "elsewhere");
   const given = cli(["check", "video/clip.mp4", "--for", "youtube", "--out", out], { cwd: here });
   assert.ok(given.stdout.endsWith(`\nRead ${path.join(out, "CHECK.md")}.\n`), given.stdout);

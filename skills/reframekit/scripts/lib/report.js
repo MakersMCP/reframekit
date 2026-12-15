@@ -3,7 +3,7 @@
 // formats.json for tools and FORMATS.md for people and coding agents:
 // every file with its size, length and loudness, what was cut and why,
 // the limits each file was checked against with the page and the day
-// they were read, the command to render again, and last the shots and
+// they were read, the parameters that render again, and last the shots and
 // what each window does.
 
 const { SOURCES } = require("./places");
@@ -79,8 +79,10 @@ function formatsJson({ version, video, sourceFile = null, sourceBytes = null, in
 // the size it was made from is not the size the video has now.
 const madeBefore = (f, r) => typeof f.videoBytes === "number" && typeof r.source.bytes === "number" && f.videoBytes !== r.source.bytes;
 
-// A word for the shell the command is run in: as it is, or quoted. A
-// POSIX shell takes single quotes. On Windows the command is run by cmd,
+// A word for the shell a command is run in: as it is, or quoted, for the
+// program a run suggests starts with (reframekit.js program()), a path the
+// person or the runner chose, which no input names. A POSIX shell takes
+// single quotes. On Windows the command is run by cmd,
 // by PowerShell (Codex and Cursor), or by Git Bash (Claude Code), and a
 // word goes as it is only when it holds none of the signs any of them
 // reads: a # starts a comment in PowerShell, a comma splits a word in cmd,
@@ -118,30 +120,50 @@ const codeSpan = (text) => {
   return `${fence}${pad}${value}${pad}${fence}`;
 };
 
-// The command that renders the folder's crop.json again: the program the
-// way this run was started, the video, the crop.json in the folder, the
-// folder and the brand kit by their paths from the folder the run was
-// started in (reframe.js gives them so, folder.js fromStart()), the
-// places, and the options of this run that crop.json does not hold, so
-// the files come out as this run made them: what goes behind a padded
-// picture, the length, the loudness and the frame rate. crop.json's path
-// is the folder's and its name, after the separator of the system the
-// command is for, with the separators that end the folder's path taken
-// off first: / on POSIX, where a backslash is a letter of a name, as in a
-// folder named x\, and \ or / on Windows. A plan made with --mode fit
-// needs no --mode, since its crop.json says fit.
-function nextCommand({ program = "reframekit", video, dir, places, pad = null, brand = null, seconds = null, trim = true, lufs = null, fps = null, platform = process.platform }) {
+// The parameters that render the folder's crop.json again, as the JSON
+// object --params-once reads: the video, the crop.json in the folder, the
+// places, the folder and the brand kit by their paths from the folder the
+// run was started in (reframe.js gives them so, folder.js fromStart()),
+// and the options of this run that crop.json does not hold, so the files
+// come out as this run made them: what goes behind a padded picture, the
+// length in seconds, the loudness and the frame rate. crop.json's path is
+// the folder's and its name, after the separator of the system the run is
+// for, with the separators that end the folder's path taken off first: /
+// on POSIX, where a backslash is a letter of a name, as in a folder named
+// x\, and \ or / on Windows. A plan made with --mode fit needs no mode,
+// since its crop.json says fit. As parameters, no name stands in a command
+// a shell reads: the command that runs them is the program and
+// --params-once with a file of the reader's own (runWith()), which
+// reframekit 0.1.5 gave as a command line holding every name, quoted for
+// a shell, where cmd on Windows takes no single quotes, so the & of a
+// video named a$&calc&.mp4 would have started calc there.
+function nextParams({ video, dir, places, pad = null, brand = null, seconds = null, trim = true, lufs = null, fps = null, platform = process.platform }) {
   const crop = platform === "win32" ? `${dir.replace(/[\\/]+$/, "")}\\crop.json` : `${dir.replace(/\/+$/, "")}/crop.json`;
-  const q = (word) => quote(word, platform);
-  const words = [program, q(video), "--crop", q(crop), "--for", q(places.join(",")), "--out", q(dir)];
-  if (brand) words.push("--brand", q(brand));
-  if (pad) words.push("--pad", q(pad));
-  if (seconds !== null && seconds !== undefined) words.push("--seconds", String(seconds));
-  if (trim === false) words.push("--no-trim");
-  if (lufs !== null && lufs !== undefined) words.push("--lufs", String(lufs));
-  if (fps) words.push("--fps", String(fps));
-  return words.join(" ");
+  const next = { video, crop, for: places.join(","), out: dir };
+  if (brand) next.brand = brand;
+  if (pad) next.pad = pad;
+  if (seconds !== null && seconds !== undefined) next.seconds = seconds;
+  if (trim === false) next["no-trim"] = true;
+  if (lufs !== null && lufs !== undefined) next.lufs = lufs;
+  if (fps) next.fps = String(fps);
+  return next;
 }
+
+// Such parameters on one line, as JSON writes them with a space after each
+// colon and comma, and with every character that acts on a terminal or
+// hides in text, and a backtick, as its \u escape, which JSON reads as that
+// character, so a name keeps whatever it holds and the line can be copied
+// whole from a terminal and from FORMATS.md.
+const ESCAPED = /[`\p{Cc}\u2028\u2029\u061c\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff\u{e0000}-\u{e007f}]/gu;
+const paramsLine = (object) =>
+  `{${Object.entries(object)
+    .map(([key, value]) => `${JSON.stringify(key)}: ${JSON.stringify(value)}`)
+    .join(", ")}}`.replace(ESCAPED, (ch) => [...Array(ch.length).keys()].map((k) => `\\u${ch.charCodeAt(k).toString(16).padStart(4, "0")}`).join(""));
+
+// How a reader renders with such parameters: written to a file of its own
+// and given to the program the way this run was started (reframekit.js
+// program()) with --params-once, which reads that file and removes it.
+const runWith = (program) => `${program} --params-once <that file>`;
 
 // Why loudnorm worked dynamically on a sound, as the run found it
 // (render.js dynamicWhy()), in the words that follow "as it does on".
@@ -252,8 +274,9 @@ function reasons(shots, keys, { given = [], padsOnly = false } = {}) {
 
 const LEGEND = "follows: the window moves with what moves. holds: it stays put for the shot. A share is how much of what moves stays inside the window. pad: the whole picture, smaller, on a blurred copy of itself or a color. full: the picture already has that shape.";
 
-// options: { modeNotes, next, removed, given, sheets }
-function formatsMarkdown(r, { modeNotes = [], next = "", removed = [], given = [], sheets = ["sheet.png"] } = {}) {
+// options: { modeNotes, next (nextParams()), program, removed, given,
+// sheets }
+function formatsMarkdown(r, { modeNotes = [], next = null, program = "reframekit", removed = [], given = [], sheets = ["sheet.png"] } = {}) {
   const lines = [];
   const made = r.files.filter((f) => !f.earlier);
   const kept = r.files.filter((f) => f.earlier);
@@ -372,14 +395,15 @@ function formatsMarkdown(r, { modeNotes = [], next = "", removed = [], given = [
   if (extra.length) lines.push(...extra.map((n) => `- ${n}`), "");
 
   lines.push("## Change it", "");
-  if (r.mode === "fit") lines.push("- These files keep the picture's shape, as crop.json's top mode, fit, says. To crop or pad each shot to each place's shape instead, set that mode to windows and render again with the command below: crop.json holds the windows planned for each shot.");
+  if (r.mode === "fit") lines.push("- These files keep the picture's shape, as crop.json's top mode, fit, says. To crop or pad each shot to each place's shape instead, set that mode to windows and render again with the parameters below: crop.json holds the windows planned for each shot.");
   else {
     lines.push("- Move a window: edit its path in crop.json (seconds, then x and y of the window's top left corner in the video's pixels).");
     lines.push("- Show a shot whole: set its window's mode to pad. Crop it instead: set mode to follow.");
     lines.push("- Switch between crop and pad inside a shot: split it in crop.json into two shots, each with its own windows.");
   }
-  if (next) lines.push(`- Then render again, from the folder this run was started in: ${codeSpan(next)}. It has the options this run had. Without --crop a run plans afresh, which it does not do over a crop.json edited by hand.`);
-  lines.push("- The cover: `--cover <seconds>`.", "");
+  lines.push(`- The cover: add the moment it shows, in seconds, to the parameters below, as ${codeSpan('"cover": 4.5')}.`);
+  if (next) lines.push(`- Then render again, from the folder this run was started in: write the parameters below to a new file and run ${codeSpan(runWith(program))}, which reads that file and removes it before it starts. They have the options this run had. Without crop a run plans afresh, which it does not do over a crop.json edited by hand.`, "", "```json", paramsLine(next), "```");
+  lines.push("");
 
   lines.push("## Shots", "");
   const keys = Object.keys(r.shots[0].windows);
@@ -403,9 +427,10 @@ function limitNotes(r) {
   return out;
 }
 
-// options: { video, info, shots, shapes, cover, notes, mode, sheets, next,
-// rendered, before (those of them made before the video changed), given }
-function planMarkdown({ video, info, shots, shapes, cover, notes, mode, sheets, next, rendered = [], before = [], given = [] }) {
+// options: { video, info, shots, shapes, cover, notes, mode, sheets, next
+// (nextParams()), program, rendered, before (those of them made before the
+// video changed), given }
+function planMarkdown({ video, info, shots, shapes, cover, notes, mode, sheets, next, program = "reframekit", rendered = [], before = [], given = [] }) {
   const lines = [];
   const files = sheets.pages.map((s) => s.file);
   lines.push(`# The plan for ${video}`, "");
@@ -425,11 +450,11 @@ function planMarkdown({ video, info, shots, shapes, cover, notes, mode, sheets, 
     lines.push("- To move a window, edit its path in crop.json: [seconds, x, y], the window's top left corner in the video's pixels. One point holds it still; more points glide through them.");
     lines.push("- To show a shot whole, set its window's mode to pad; to crop it, set mode to follow. To switch inside a shot, split it into two shots in crop.json.");
   }
-  lines.push(`- Then render, from the folder this plan was started in: ${codeSpan(next)}.`, "");
+  lines.push(`- Then render, from the folder this plan was started in: write the parameters below to a new file and run ${codeSpan(runWith(program))}, which reads that file and removes it before it starts.`, "", "```json", paramsLine(next), "```", "");
   const keys = Object.keys(shapes);
   lines.push("## Shots", "");
   lines.push(...shotTable(shots, keys), ...reasons(shots, keys, { given }));
   return lines.join("\n").replace(/\n+$/, "") + "\n";
 }
 
-module.exports = { formatsJson, formatsMarkdown, planMarkdown, sourcesOf, nextCommand, madeBefore, quote, codeSpan, size, limitSize, resizedText };
+module.exports = { formatsJson, formatsMarkdown, planMarkdown, sourcesOf, nextParams, paramsLine, runWith, madeBefore, quote, codeSpan, size, limitSize, resizedText };

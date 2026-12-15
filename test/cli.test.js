@@ -124,7 +124,7 @@ test("crop.json is refused with shots shorter than 0.4 s, more points than a pat
   assert.equal(readCrop(faded(0.4), at).shots[1].fade, 0.4);
 });
 
-test("the command to render again starts with the program the way it was run", () => {
+test("the parameters to render again are given to the program the way the run was started, and name the video, crop.json, the folder and the brand kit as the run names them, with the options crop.json does not hold", () => {
   const { program } = require("../skills/reframekit/scripts/reframekit");
   const version = require("../skills/reframekit/scripts/lib/version");
   const was = process.argv[1];
@@ -142,24 +142,25 @@ test("the command to render again starts with the program the way it was run", (
     process.argv[1] = was;
   }
   // On Windows: npm's reframekit.cmd runs the script from npm's global
-  // node_modules, and names with spaces, backslashes or signs cmd,
-  // PowerShell or Git Bash read go in double quotes.
+  // node_modules, and a skill folder's script path with a space in double
+  // quotes.
   const win = (script, execPath = "C:\\Program Files\\nodejs\\node.exe") => program({ script, platform: "win32", env: { APPDATA: "C:\\Users\\Emin Budak\\AppData\\Roaming" }, execPath });
   assert.equal(win("C:\\Users\\Emin Budak\\AppData\\Roaming\\npm\\node_modules\\reframekit\\skills\\reframekit\\scripts\\reframekit.js"), "reframekit");
   assert.equal(win("C:\\Program Files\\nodejs\\node_modules\\reframekit\\skills\\reframekit\\scripts\\reframekit.js"), "reframekit");
   assert.equal(win("C:\\Users\\Emin Budak\\AppData\\Local\\npm-cache\\_npx\\0a1b\\node_modules\\reframekit\\skills\\reframekit\\scripts\\reframekit.js"), `npx reframekit@${version}`);
   assert.equal(win("C:\\Users\\Emin Budak\\.claude\\skills\\reframekit\\scripts\\reframekit.js"), 'node "C:\\Users\\Emin Budak\\.claude\\skills\\reframekit\\scripts\\reframekit.js"');
   assert.equal(win("C:\\Users\\emin\\.claude\\skills\\reframekit\\scripts\\reframekit.js"), 'node "C:\\Users\\emin\\.claude\\skills\\reframekit\\scripts\\reframekit.js"');
-  // The paths as a run gives them, from the folder it was started in
-  // (folder.js fromStart()): on POSIX after ./, a plain word unless a name
-  // in it needs quotes, and on Windows after .\, crop.json's path with the
-  // folder's separator too, in double quotes; a video on another drive,
-  // which no relative path leads to, whole.
-  const { nextCommand } = require("../skills/reframekit/scripts/lib/report");
-  assert.equal(nextCommand({ program: "reframekit", video: ".\\Emin's film.mp4", dir: ".\\reframekit-emin-s-film", places: ["tiktok", "square"], pad: "#0f172a", platform: "win32" }), 'reframekit ".\\Emin\'s film.mp4" --crop ".\\reframekit-emin-s-film\\crop.json" --for "tiktok,square" --out ".\\reframekit-emin-s-film" --pad "#0f172a"');
-  assert.equal(nextCommand({ program: "reframekit", video: "D:\\clips\\film.mp4", dir: ".", places: ["square"], platform: "win32" }), 'reframekit "D:\\clips\\film.mp4" --crop ".\\crop.json" --for square --out .');
-  assert.equal(nextCommand({ program: "reframekit", video: "./Emin's film.mp4", dir: "./out", places: ["tiktok", "square"], pad: "#0f172a", brand: "../brand kit", platform: "linux" }), "reframekit './Emin'\\''s film.mp4' --crop ./out/crop.json --for tiktok,square --out ./out --brand '../brand kit' --pad '#0f172a'");
-  assert.equal(nextCommand({ program: "reframekit", video: "./film.mp4", dir: ".", places: ["square"], platform: "linux" }), "reframekit ./film.mp4 --crop ./crop.json --for square --out .");
+  // The parameters, with the paths as a run gives them, from the folder it
+  // was started in (folder.js fromStart()): crop.json's path with the
+  // folder's separator, on Windows a video on another drive, which no
+  // relative path leads to, whole; the length in seconds, the loudness as
+  // numbers, the frame rate as the run gives it.
+  const { nextParams, paramsLine, runWith } = require("../skills/reframekit/scripts/lib/report");
+  assert.deepEqual(nextParams({ video: ".\\Emin's film.mp4", dir: ".\\reframekit-emin-s-film", places: ["tiktok", "square"], pad: "#0f172a", platform: "win32" }), { video: ".\\Emin's film.mp4", crop: ".\\reframekit-emin-s-film\\crop.json", for: "tiktok,square", out: ".\\reframekit-emin-s-film", pad: "#0f172a" });
+  assert.deepEqual(nextParams({ video: "D:\\clips\\film.mp4", dir: ".", places: ["square"], platform: "win32" }), { video: "D:\\clips\\film.mp4", crop: ".\\crop.json", for: "square", out: "." });
+  assert.deepEqual(nextParams({ video: "./Emin's film.mp4", dir: "./out", places: ["tiktok", "square"], pad: "#0f172a", brand: "../brand kit", seconds: 30, trim: false, lufs: -16, fps: "30000/1001", platform: "linux" }), { video: "./Emin's film.mp4", crop: "./out/crop.json", for: "tiktok,square", out: "./out", brand: "../brand kit", pad: "#0f172a", seconds: 30, "no-trim": true, lufs: -16, fps: "30000/1001" });
+  assert.equal(paramsLine(nextParams({ video: "./film.mp4", dir: ".", places: ["square"], platform: "linux" })), '{"video": "./film.mp4", "crop": "./crop.json", "for": "square", "out": "."}');
+  assert.equal(runWith(`npx reframekit@${version}`), `npx reframekit@${version} --params-once <that file>`);
 });
 
 test("a run reframekit suggests names each path from the folder it was started in, after ./ or ../, through the real place of each folder: one under it by its own names, one through a link to it as makersmcp names its base folder, never up and back down through the link, one outside it from the real folder of its own folder, and the folder itself as .", { skip: process.platform === "win32" }, () => {
@@ -256,63 +257,66 @@ test("--for is read in one pass: 32,000 sizes take no longer than reading them, 
   assert.deepEqual(parsePlaces("square,TikTok,all,square, tiktok").map((p) => p.name), ["square", "tiktok", "reels", "shorts", "youtube", "x", "linkedin", "feed"]);
 });
 
-test("the command to render again on Windows reaches Git Bash, as Claude Code runs it there, with every name whole and nothing in a name run", { skip: process.platform === "win32" }, () => {
-  const { nextCommand } = require("../skills/reframekit/scripts/lib/report");
-  const here = outDir("win-bash");
-  fs.mkdirSync(here, { recursive: true });
-  const printer = path.join(here, "args.js");
-  fs.writeFileSync(printer, "process.stdout.write(JSON.stringify(process.argv.slice(2)));\n");
-  const program = `'${process.execPath}' '${printer}'`;
-  const said = (video, dir) => {
-    const command = nextCommand({ program, video, dir, places: ["tiktok", "square"], pad: "#0f172a", platform: "win32" });
-    const r = spawnSync("bash", ["-c", command], { cwd: here, encoding: "utf8" });
-    assert.equal(r.status, 0, `${command}\n${r.stderr}`);
-    return { command, args: JSON.parse(r.stdout) };
-  };
-  // Each of these reaches the program as it is, the paths a run gives
-  // after .\ among them, and crop.json's path after the folder's.
-  for (const [video, dir] of [
-    ["clip$(touch PWNED).mp4", "reframekit-clip-touch-pwned"],
-    ["Q4 $5 offer.mp4", "reframekit-q4-5-offer"],
-    ["Emin's film (final) #2, half off & more!.mp4", "out"],
-    ["C:\\Users\\Emin\\clip.mp4", "C:\\Users\\Emin\\reframekit-clip"],
-    ["\\\\server\\share\\clip.mp4", "out dir\\"],
-    ["My \u201cbest\u201d film.mp4", "out"],
-    [".\\clip$(touch PWNED).mp4", ".\\reframekit-clip-touch-pwned"],
-    [".\\-it's a film.mp4", "..\\--out=x"],
-    [".\\film.mp4", "."],
-    [".\\%USERNAME% 50% off.mp4", ".\\%TEMP%"],
-  ]) {
-    const { command, args } = said(video, dir);
-    assert.equal(args[0], video, command);
-    assert.equal(args[2], `${dir.replace(/[\\/]+$/, "")}\\crop.json`, command);
-    assert.equal(args[6], dir, command);
-    assert.equal(args[4], "tiktok,square", command);
-    assert.equal(args[args.length - 1], "#0f172a", command);
-    assert.doesNotMatch(command, /"[^"]*\$[^"]*"/, "a $ inside double quotes");
-    assert.doesNotMatch(command, /(?:^| )"[^"]*%[^"]*"(?: |$)/, "a % inside double quotes");
+test("no run reframekit suggests names an input in a command line: the parameters to render again hold every name whole, as JSON reads it back, names a shell or cmd.exe would act on among them, as a$&calc&.mp4, %USERNAME%, $(touch PWNED), a backtick and quotes, on POSIX and on Windows, and the command the summary and FORMATS.md give is the program and --params-once alone", { skip: process.platform === "win32" }, () => {
+  const { nextParams, paramsLine } = require("../skills/reframekit/scripts/lib/report");
+  const names = ["a$&calc&.mp4", "%USERNAME% & calc.mp4", "clip$(touch PWNED).mp4", "it's `touch PWNED`.mp4", 'My "best" film.mp4', "Q4 $5 offer!.mp4", "a|b<c>d^e.mp4", "-it's a film.mp4", "50% off.mp4"];
+  for (const platform of ["linux", "win32"]) {
+    const sep = platform === "win32" ? "\\" : "/";
+    for (const name of names) {
+      const given = { video: `.${sep}${name}`, dir: `.${sep}%TEMP% $(id)`, places: ["tiktok", "square"], pad: "#0f172a", brand: `..${sep}${name} kit`, platform };
+      const next = nextParams(given);
+      const line = paramsLine(next);
+      // One line of JSON, read back as it was made, every name whole.
+      assert.ok(!line.includes("\n"), line);
+      assert.deepEqual(JSON.parse(line), next, line);
+      assert.equal(next.video, given.video);
+      assert.equal(next.brand, given.brand);
+      assert.equal(next.out, given.dir);
+    }
   }
-  // A name with both an apostrophe and a $, a backtick or a % is quoted as
-  // PowerShell reads it, where Git Bash loses the apostrophe; nothing in
-  // it runs either way.
-  const { command, args } = said("it's `touch PWNED`.mp4", "out");
-  assert.equal(command.split(" --crop")[0].slice(program.length + 1), "'it''s `touch PWNED`.mp4'");
-  assert.equal(args[0], "its `touch PWNED`.mp4");
-  const off = said("Emin's film, 50% off.mp4", "out");
-  assert.equal(off.command.split(" --crop")[0].slice(program.length + 1), "'Emin''s film, 50% off.mp4'");
-  assert.equal(off.args[0], "Emins film, 50% off.mp4");
+  // A plan of a video so named, from the folder it is in: its summary and
+  // FORMATS.md give the parameters, and the command to run them names no
+  // input; the parameters, written to a file and run from that folder with
+  // --params-once, render that video into that folder, and nothing in a
+  // name runs.
+  const here = outDir("no-name-in-a-command");
+  fs.mkdirSync(here, { recursive: true });
+  for (const name of ["a$&calc&.mp4", "clip$(touch PWNED).mp4", "%USERNAME% & calc.mp4"]) {
+    fs.copyFileSync(fixture("twoShots"), path.join(here, name));
+    const plan = cli([name, "--for", "180x180", "--plan", "--lufs", "-16"], { cwd: here });
+    assert.equal(plan.status, 0, plan.stderr);
+    const lines = plan.stdout.trim().split("\n");
+    const next = JSON.parse(lines.pop().trim());
+    assert.equal(next.video, `./${name}`);
+    const said = lines.pop();
+    // The command it gives is the program and --params-once alone; the
+    // sentence names the sheet to look at, a path to read, and no name the
+    // video gave.
+    assert.equal(/ and run (.*)\.$/.exec(said)[1], `node ${CLI} --params-once <that file>`, said);
+    assert.ok(!said.includes(name), `${name} in: ${said}`);
+    const md = fs.readFileSync(path.join(here, next.out, "FORMATS.md"), "utf8");
+    assert.ok(md.includes(`run \`node ${CLI} --params-once <that file>\`, which reads that file and removes it before it starts.\n\n\`\`\`json\n${paramsLine(next)}\n\`\`\`\n`), md);
+    const file = path.join(here, "job.json");
+    fs.writeFileSync(file, JSON.stringify(next));
+    const made = cli(["--params-once", file], { cwd: here });
+    assert.equal(made.status, 0, made.stderr);
+    assert.ok(!fs.existsSync(file));
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(here, next.out, "formats.json"), "utf8")).files.map((f) => f.file), ["180x180.mp4"]);
+    assert.deepEqual(JSON.parse(made.stdout.trim().split("\n").pop().trim()), next);
+  }
   assert.ok(!fs.existsSync(path.join(here, "PWNED")), "a name ran a command");
 });
 
-test("the command to render again sits whole in FORMATS.md's code span when a name holds a backtick", () => {
+test("the parameters to render again sit whole on one line of the summary and in FORMATS.md's JSON block when a name holds a backtick, which they write as its escape", () => {
   const here = outDir("backtick");
   fs.mkdirSync(here, { recursive: true });
   fs.copyFileSync(fixture("twoShots"), path.join(here, "a`b`.mp4"));
   const r = cli(["a`b`.mp4", "--for", "180x320", "--plan", "--out", "bt"], { cwd: here });
   assert.equal(r.status, 0, r.stderr);
-  const next = r.stdout.trim().split("\n").pop().trim();
-  assert.match(next, /'\.\/a`b`\.mp4'/);
-  assert.ok(fs.readFileSync(path.join(here, "bt", "FORMATS.md"), "utf8").includes(`- Then render, from the folder this plan was started in: \`\`${next}\`\`.\n`));
+  const line = r.stdout.trim().split("\n").pop().trim();
+  assert.equal(line, '{"video": "./a\\u0060b\\u0060.mp4", "crop": "./bt/crop.json", "for": "180x320", "out": "./bt"}');
+  assert.equal(JSON.parse(line).video, "./a`b`.mp4");
+  assert.ok(fs.readFileSync(path.join(here, "bt", "FORMATS.md"), "utf8").includes(`\n\`\`\`json\n${line}\n\`\`\`\n`));
   const { codeSpan } = require("../skills/reframekit/scripts/lib/report");
   assert.equal(codeSpan("reframekit film.mp4"), "`reframekit film.mp4`");
   assert.equal(codeSpan("x ``y`` z"), "```x ``y`` z```");
@@ -419,27 +423,28 @@ test("README's Limits and SKILL.md say a path holding a control character, a lin
   assert.ok(skill.includes("- \"holds a line break or a control character\", \"a bidi control\", \"a tag character\" or \"a lone half of a surrogate pair\": reframekit prints the paths it is given as they are, so it refuses before any work a path that holds one, and writes it in the refusal as its escape, as `\\x0a` for a line feed. Ask the user to rename the file or the folder that holds it, or to copy the file to a path without it; for `--out`, give another folder."), "SKILL.md");
 });
 
-test("on POSIX a folder whose name ends in a backslash keeps it in the crop.json the run to render again names, a backslash being a letter of a POSIX name, and on Windows either separator at the end of a folder's path comes off", () => {
-  const { nextCommand } = require("../skills/reframekit/scripts/lib/report");
-  assert.equal(nextCommand({ program: "reframekit", video: "./film.mp4", dir: "./x\\", places: ["square"], platform: "linux" }), "reframekit ./film.mp4 --crop './x\\/crop.json' --for square --out './x\\'");
-  assert.equal(nextCommand({ program: "reframekit", video: "./film.mp4", dir: "./x/", places: ["square"], platform: "linux" }), "reframekit ./film.mp4 --crop ./x/crop.json --for square --out ./x/");
+test("on POSIX a folder whose name ends in a backslash keeps it in the crop.json the parameters to render again name, a backslash being a letter of a POSIX name, and on Windows either separator at the end of a folder's path comes off", () => {
+  const { nextParams } = require("../skills/reframekit/scripts/lib/report");
+  const crop = (dir, platform) => nextParams({ video: "./film.mp4", dir, places: ["square"], platform });
+  assert.deepEqual(crop("./x\\", "linux"), { video: "./film.mp4", crop: "./x\\/crop.json", for: "square", out: "./x\\" });
+  assert.deepEqual(crop("./x/", "linux"), { video: "./film.mp4", crop: "./x/crop.json", for: "square", out: "./x/" });
   // On Windows a folder's path ends in either separator, and both come
   // off.
-  assert.equal(nextCommand({ program: "reframekit", video: ".\\film.mp4", dir: ".\\x\\", places: ["square"], platform: "win32" }), "reframekit \".\\film.mp4\" --crop \".\\x\\crop.json\" --for square --out '.\\x\\'");
-  assert.equal(nextCommand({ program: "reframekit", video: ".\\film.mp4", dir: "./x/", places: ["square"], platform: "win32" }), "reframekit \".\\film.mp4\" --crop \"./x\\crop.json\" --for square --out ./x/");
+  assert.equal(crop(".\\x\\", "win32").crop, ".\\x\\crop.json");
+  assert.equal(crop("./x/", "win32").crop, "./x\\crop.json");
 });
 
-test("on Windows a name with a % goes in single quotes, as cmd replaces the name of one of its variables between two % signs inside double quotes, and README says what cmd keeps of a name in double quotes", () => {
-  const { nextCommand, quote } = require("../skills/reframekit/scripts/lib/report");
+test("the program the parameters are given to is quoted as the shell reads it, on Windows a name with a % in single quotes, as cmd replaces the name of one of its variables between two % signs inside double quotes; the parameters themselves keep such a name as it is, and README no longer has cmd's reader type a name", () => {
+  const { nextParams, quote } = require("../skills/reframekit/scripts/lib/report");
   assert.equal(quote("50% off.mp4", "win32"), "'50% off.mp4'");
   assert.equal(quote("it's 50%.mp4", "win32"), "'it''s 50%.mp4'");
   assert.equal(quote(".\\%USERNAME%\\film.mp4", "win32"), "'.\\%USERNAME%\\film.mp4'");
-  assert.equal(nextCommand({ program: "reframekit", video: ".\\%TEMP% film.mp4", dir: ".\\out", places: ["square"], platform: "win32" }), "reframekit '.\\%TEMP% film.mp4' --crop \".\\out\\crop.json\" --for square --out \".\\out\"");
+  assert.equal(nextParams({ video: ".\\%TEMP% film.mp4", dir: ".\\out", places: ["square"], platform: "win32" }).video, ".\\%TEMP% film.mp4");
   // A POSIX shell reads no % there.
   assert.equal(quote("50%.mp4", "linux"), "50%.mp4");
   const readme = fs.readFileSync(path.join(__dirname, "..", "README.md"), "utf8").replace(/\s+/g, " ");
-  assert.ok(readme.includes("or in single quotes when it holds a sign one of them would still read inside double quotes: a $ or a backtick, which PowerShell and Git Bash read there, or a %, as cmd replaces the name of one of its variables between two % signs there with its value, as %USERNAME%. cmd takes no single quotes, so type such a name there in double quotes, which keep a $ and a backtick as they are but not a variable's name between two % signs: rename a file whose name holds one before you run the command in cmd."), "README on cmd");
-  assert.doesNotMatch(readme, /cmd takes no single quotes, so type such a name there in double quotes\. /);
+  assert.doesNotMatch(readme, /cmd takes no single quotes/);
+  assert.doesNotMatch(readme, /type such a name there in double quotes/);
 });
 
 test("options: places, sizes, times and the rest", () => {
