@@ -1066,6 +1066,30 @@ test("a run that ends by its exit code with words still held for a reader that t
   assert.ok(spent >= 9000 && spent < 30000, `${spent} ms`);
 });
 
+test("a write to stdout that fails ends the run with its own exit code and no trace of Node's: a terminal gone (EIO), as a pty closed on its other side gives, for a refusal, the help and the version, and a full disk (ENOSPC), as /dev/full gives, for the same", { skip: (process.platform !== "linux" && "/dev/full and a pty") || (spawnSync("python3", ["-c", "import os; os.openpty"]).status !== 0 && "no python3 to open a pty") }, () => {
+  const job = write("write-fails.json", { json: true, video: "a.mp4", wat: 1 });
+  // A pty whose other side is closed before the kit starts: every write
+  // to it fails with EIO.
+  const GONE = "import os, subprocess, sys\nm, s = os.openpty()\nos.close(m)\np = subprocess.Popen(sys.argv[1:], stdin=subprocess.DEVNULL, stdout=s, stderr=subprocess.PIPE)\nos.close(s)\nerr = p.stderr.read()\nsys.stderr.buffer.write(err)\nsys.exit(p.wait() & 255)\n";
+  const cases = [[["--params", job], 2, "reframekit: Unknown option: --wat\n"], [["--help"], 0, ""], [["--version"], 0, ""]];
+  for (const [argv, status, said] of cases) {
+    const r = spawnSync("python3", ["-c", GONE, process.execPath, CLI, ...argv], { cwd: dir, encoding: "utf8", timeout: 60000 });
+    assert.equal(r.status, status, `${argv.join(" ")} on a terminal gone: ${r.stderr}`);
+    assert.equal(r.stderr, said, `${argv.join(" ")} on a terminal gone`);
+  }
+  // /dev/full, where every write fails with ENOSPC.
+  for (const [argv, status, said] of cases) {
+    const full = fs.openSync("/dev/full", "w");
+    try {
+      const r = spawnSync(process.execPath, [CLI, ...argv], { cwd: dir, encoding: "utf8", stdio: ["ignore", full, "pipe"], timeout: 60000 });
+      assert.equal(r.status, status, `${argv.join(" ")} into /dev/full: ${r.stderr}`);
+      assert.equal(r.stderr, said, `${argv.join(" ")} into /dev/full`);
+    } finally {
+      fs.closeSync(full);
+    }
+  }
+});
+
 test("a close of the file of parameters that fails, as on a disk gone, never takes the place of the run's own words: a run with --params and with --params-once goes on, and a refusal keeps its words and what became of the file", () => {
   const hook = path.join(dir, "close-fails.js");
   fs.writeFileSync(hook, `"use strict";

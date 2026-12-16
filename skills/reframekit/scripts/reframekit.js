@@ -606,16 +606,17 @@ function say(fd, text) {
 }
 
 async function main() {
-  // First, before any write: when whatever reads stdout or stderr goes
-  // away (a pipe into head or true, a closed terminal), the run goes on
-  // quietly to its end, and a refusal ends with its own exit code, instead
-  // of failing half way in Node's trace of an unhandled EPIPE. Touching
-  // both streams also makes their descriptors not wait, as writeAll()
-  // needs to give up on a reader that never reads (lib/params.js).
+  // First, before any write: when a write to stdout or stderr fails, as
+  // when whatever reads it went away (EPIPE: a pipe into head or true), a
+  // terminal was closed (EIO) or the disk is full (ENOSPC, /dev/full), the
+  // run goes on quietly to its end, and ends with its own exit code,
+  // instead of failing half way in Node's trace of an unhandled error.
+  // Touching both streams also makes a pipe's descriptor not wait, as
+  // writeAll() needs to give up on a reader that never reads
+  // (lib/params.js).
   let quiet = false;
   for (const stream of [process.stdout, process.stderr]) {
-    stream.on("error", (err) => {
-      if (err.code !== "EPIPE") throw err;
+    stream.on("error", () => {
       quiet = true;
     });
   }
