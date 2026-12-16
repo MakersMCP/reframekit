@@ -964,6 +964,47 @@ fs.fstatSync = function (of, ...rest) { const st = fstatSync.call(this, of, ...r
   assert.equal(told.stderr, `reframekit: --params-once ${asNamed(job)} changed while it was opened, so it is not read, and ${asNamed(job)} was left as it was\n`);
 });
 
+test("a refusal or a run whose reader went away ends with the kit's own exit code and no trace of Node's, stdout's reader or stderr's, as into | true: a refusal of the parameters asked for as JSON, one after flags, the help, the version and a dry run", async () => {
+  const job = write("pipe-gone.json", { json: true, video: "a.mp4", wat: 1 });
+  const gone = (argv, closing) => new Promise((resolve) => {
+    const child = spawn(process.execPath, [CLI, ...argv], { cwd: dir, stdio: ["ignore", "pipe", "pipe"] });
+    let stderr = "";
+    if (closing === "stdout") {
+      child.stdout.destroy();
+      child.stderr.on("data", (d) => (stderr += d));
+    } else {
+      child.stderr.destroy();
+      child.stdout.on("data", () => {});
+    }
+    child.on("close", (status) => resolve({ status, stderr }));
+  });
+  for (const [argv, status] of [[["--params-once", job], 2], [["a.mp4", "--wat", "--json"], 2], [["--help"], 0], [["--version"], 0], [[fixture("twoShots"), "--for", "180x320", "--dry-run"], 0]]) {
+    for (const closing of ["stdout", "stderr"]) {
+      const r = await gone(argv, closing);
+      assert.equal(r.status, status, `${argv.join(" ")} with ${closing} gone: ${r.stderr}`);
+      assert.doesNotMatch(r.stderr, /Unhandled 'error' event|EPIPE|node:internal/, `${argv.join(" ")} with ${closing} gone`);
+    }
+  }
+});
+
+test("a run that ends by its exit code with words still held for a reader that takes none of them ends anyway once the reader has taken nothing for 10 s, as writeAll gives up, with its own exit code", async () => {
+  // 50,000 cuts past the end of the video, which the refusal of 500 KB
+  // lists, asked for as JSON, into a stdout nobody reads.
+  const late = Array.from({ length: 50000 }, (_, i) => String(1000.5 + i));
+  const job = write("held-words.json", { video: fixture("twoShots"), for: "180x320", plan: true, out: outDir("held-words"), cuts: late.join(","), json: true });
+  const child = spawn(process.execPath, [CLI, "--params", job], { cwd: dir, stdio: ["ignore", "pipe", "pipe"] });
+  child.stdout.pause();
+  child.stderr.on("data", () => {});
+  const began = Date.now();
+  const bound = setTimeout(() => child.kill("SIGKILL"), 40000);
+  const [status, signal] = await new Promise((resolve) => child.on("exit", (code, sig) => resolve([code, sig])));
+  clearTimeout(bound);
+  child.stdout.destroy();
+  assert.deepEqual([status, signal], [1, null]);
+  const spent = Date.now() - began;
+  assert.ok(spent >= 9000 && spent < 30000, `${spent} ms`);
+});
+
 test("params.js says at its top what a kit gives it, (a) to (g), so another kit takes the file as it is but for KIT and HOW", () => {
   const source = fs.readFileSync(path.join(__dirname, "..", "skills", "reframekit", "scripts", "lib", "params.js"), "utf8");
   const head = source.slice(0, source.indexOf('const fs = require("node:fs");'));

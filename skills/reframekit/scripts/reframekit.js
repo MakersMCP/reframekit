@@ -606,6 +606,19 @@ function say(fd, text) {
 }
 
 async function main() {
+  // First, before any write: when whatever reads stdout or stderr goes
+  // away (a pipe into head or true, a closed terminal), the run goes on
+  // quietly to its end, and a refusal ends with its own exit code, instead
+  // of failing half way in Node's trace of an unhandled EPIPE. Touching
+  // both streams also makes their descriptors not wait, as writeAll()
+  // needs to give up on a reader that never reads (lib/params.js).
+  let quiet = false;
+  for (const stream of [process.stdout, process.stderr]) {
+    stream.on("error", (err) => {
+      if (err.code !== "EPIPE") throw err;
+      quiet = true;
+    });
+  }
   const argv = process.argv.slice(2);
   const { spellingAt, paramsForm, takeParams, removedWords } = require("./lib/params");
   let options;
@@ -669,16 +682,8 @@ async function main() {
       say(2, `${terminal(`reframekit: ${message}`)}\n`);
     }
   });
-  // When whatever reads stdout or stderr goes away (a pipe into head, a
-  // closed terminal), the run goes on quietly to its end instead of
-  // failing half way.
-  let quiet = Boolean(options.json);
-  for (const stream of [process.stdout, process.stderr]) {
-    stream.on("error", (err) => {
-      if (err.code !== "EPIPE") throw err;
-      quiet = true;
-    });
-  }
+  // With --json, no progress lines: stdout's JSON is what a program reads.
+  if (options.json) quiet = true;
   const log = (line) => {
     if (!quiet) process.stderr.write(`${terminal(line)}\n`);
   };
@@ -717,6 +722,8 @@ async function main() {
   }
 }
 
-if (require.main === module) main();
+// The process ends once main's last words are written, or 10 s after the
+// reader last took any of them (lib/params.js endInTime()).
+if (require.main === module) main().finally(() => require("./lib/params").endInTime());
 
 module.exports = { parse, readArgv, readObject, build, parseTime, summary, dryRunPlan, program, stoppedText, USAGE, PLACES };
