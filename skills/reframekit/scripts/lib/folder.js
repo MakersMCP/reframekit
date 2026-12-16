@@ -512,33 +512,62 @@ function startOf(pid) {
   }
 }
 
-// Whether a process runs reframekit, as its command line tells: a word of
-// it is reframekit.js's path or reframekit's, as node, npx and the command
-// installed start it. null where that cannot be told.
-const KIT_WORD = /(?:^|[\\/])reframekit(?:\.js)?$/;
-function runsKit(pid) {
+// Whether the process `pid` holds the hidden folder `stage` open, as a run
+// holds its own from the start to the end (openStage()): true, false, or
+// null where that cannot be told. On Linux its open files are read in
+// /proc, which only a process of the same user gives, so a process of
+// another user, which runs no run of this user's, is false; elsewhere but
+// Windows lsof tells, for a process of the same user, as ps tells the
+// user.
+function holds(pid, stage) {
+  let real;
   try {
-    if (process.platform === "linux") return fs.readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0").some((word) => KIT_WORD.test(word));
-    if (process.platform === "win32") return null;
-    const r = require("node:child_process").spawnSync("ps", ["-o", "command=", "-p", String(pid)], { encoding: "utf8", timeout: 10_000 });
-    return r.status === 0 ? r.stdout.trim().split(/\s+/).some((word) => KIT_WORD.test(word)) : null;
+    real = fs.realpathSync.native(stage);
   } catch {
-    return null;
+    return false;
   }
+  if (process.platform === "linux") {
+    let fds;
+    try {
+      fds = fs.readdirSync(`/proc/${pid}/fd`);
+    } catch {
+      return false;
+    }
+    for (const fd of fds) {
+      try {
+        if (fs.readlinkSync(`/proc/${pid}/fd/${fd}`) === real) return true;
+      } catch {
+        // Closed meanwhile.
+      }
+    }
+    return false;
+  }
+  const { spawnSync } = require("node:child_process");
+  const ps = spawnSync("ps", ["-o", "uid=", "-p", String(pid)], { encoding: "utf8", timeout: 10_000 });
+  if (ps.status !== 0 || !ps.stdout.trim()) return null;
+  if (typeof process.getuid === "function" && Number(ps.stdout.trim()) !== process.getuid()) return false;
+  const lsof = spawnSync("lsof", ["-a", "-p", String(pid), "-d", "^txt", "-Fn"], { encoding: "utf8", timeout: 10_000 });
+  if (lsof.error || lsof.status === null) return null;
+  return lsof.stdout.split("\n").includes(`n${real}`);
 }
 
 // Whether the run an owner file names is still going on: its process is
-// there, on this machine, it started when the owner file says, and it runs
-// reframekit. So neither a later process that took the id of a killed run
-// (after a restart, say) nor an owner file that says no start, or names
-// another process, as one put there with {"pid": 1} to stop every run in
-// the folder, counts: its hidden folder is removed as a killed run's. On
-// Windows, where a process's start cannot be told, a process of that id
-// counts, as a run there writes no start.
-function going(owner) {
+// there, on this machine, it started when the owner file says, and it
+// holds the hidden folder `stage` open, as every run holds its own however
+// it was started (node with the script or a link to it, the command
+// installed, a program that calls the library's reframe()). So neither a
+// later process that took the id of a killed run (after a restart, say)
+// nor an owner file that names another process, as one put there with
+// {"pid": 1} or with a process's true start to stop every run in the
+// folder, counts: its hidden folder is removed as a killed run's. Where
+// the hold cannot be told, a process of that id started then counts. On
+// Windows, where neither a process's start nor its open files can be
+// told, a process of that id counts, as a run there writes no start.
+function going(owner, stage) {
   if (!owner || owner.host !== os.hostname() || typeof owner.pid !== "number" || owner.pid === process.pid || !alive(owner.pid)) return false;
   if (process.platform === "win32") return true;
-  return typeof owner.started === "string" && startOf(owner.pid) === owner.started && runsKit(owner.pid) === true;
+  if (typeof owner.started !== "string" || startOf(owner.pid) !== owner.started) return false;
+  return holds(owner.pid, stage) !== false;
 }
 
 // The hidden folders in `folder`: its folders named like one, never a
@@ -555,7 +584,7 @@ function stagesIn(folder) {
 // owner file with the hidden folder's name (`stage`).
 function running(folder) {
   const names = stagesIn(folder);
-  return names.map((name) => ({ name, owner: readOwner(path.join(folder, name, ".owner")) })).filter((x) => going(x.owner)).map((x) => ({ ...x.owner, stage: x.name }));
+  return names.map((name) => ({ name, owner: readOwner(path.join(folder, name, ".owner")) })).filter((x) => going(x.owner, path.join(folder, x.name))).map((x) => ({ ...x.owner, stage: x.name }));
 }
 
 // The hidden folders runs left in `folder`: those of runs still going on
@@ -570,7 +599,7 @@ function sweep(folder) {
     // failed move; it is left for the person to take. One of another
     // machine, as on a shared disk, is left too.
     if (!owner || owner.host !== os.hostname() || typeof owner.pid !== "number") continue;
-    if (going(owner)) live.push({ ...owner, stage: name });
+    if (going(owner, at)) live.push({ ...owner, stage: name });
     else removeStage(at);
   }
   return live;
@@ -846,16 +875,30 @@ function openStage(full, { stop = () => {}, shown = full } = {}) {
     freeReserve();
     throw err;
   }
-  const rec = { dir: full, shown, stage, work: path.join(stage, ".work"), created, keep: false };
+  const rec = { dir: full, shown, stage, work: path.join(stage, ".work"), created, keep: false, hold: null };
   open.add(rec);
   try {
     fs.writeFileSync(path.join(stage, ".owner"), JSON.stringify({ pid: process.pid, host: os.hostname(), dir: full, started: startOf(process.pid) }));
+    // The hidden folder held open while the run goes on, which tells
+    // another run that this one is going on (going()).
+    if (process.platform !== "win32") rec.hold = fs.openSync(stage, fs.constants.O_RDONLY | (fs.constants.O_DIRECTORY || 0));
     fs.mkdirSync(rec.work);
   } catch (err) {
     drop(rec);
     throw err;
   }
   return rec;
+}
+
+// The run's hold of its hidden folder, let go once the run is over.
+function release(rec) {
+  if (rec.hold === null || rec.hold === undefined) return;
+  try {
+    fs.closeSync(rec.hold);
+  } catch {
+    // Closed already.
+  }
+  rec.hold = null;
 }
 
 // The topmost folder of `full` that is not there yet, or null.
@@ -924,6 +967,7 @@ function removeStage(stage) {
 function drop(rec) {
   if (!open.has(rec)) return null;
   open.delete(rec);
+  release(rec);
   freeReserve();
   const gone = rec.keep ? false : removeStage(rec.stage);
   removeCreated(rec.dir, rec.created);
@@ -1030,6 +1074,7 @@ function finishStage(rec, remove = [], folder = null) {
     rec.keep = true;
     fs.rmSync(path.join(stage, ".owner"), { force: true });
     open.delete(rec);
+    release(rec);
     freeReserve();
     unguard();
     // Named as the folder was given, as every other error names it, and
@@ -1039,10 +1084,11 @@ function finishStage(rec, remove = [], folder = null) {
   }
   // The files are in their folder; what is left is the earlier files set
   // aside, which the next run here removes if they cannot go now.
+  release(rec);
   removeStage(stage);
   open.delete(rec);
   freeReserve();
   unguard();
 }
 
-module.exports = { slug, defaultOut, digestOf, handMade, survey, claim, wouldClaim, checkWritable, unwritable, WHY, CHECKS, SYSTEM, SIGNALS, guard, turn, openStage, finishStage, drop, sweep, running, startOf, readText, readJson, readOwner, marked, printOf, printOfBytes, sizeOf, folded, pathFrom, fromStart, real, idOf, reportWritten, firstMissing, removeCreated, SHEET, STAGE };
+module.exports = { slug, defaultOut, digestOf, handMade, survey, claim, wouldClaim, checkWritable, unwritable, WHY, CHECKS, SYSTEM, SIGNALS, guard, turn, openStage, finishStage, drop, sweep, running, startOf, holds, going, readText, readJson, readOwner, marked, printOf, printOfBytes, sizeOf, folded, pathFrom, fromStart, real, idOf, reportWritten, firstMissing, removeCreated, SHEET, STAGE };

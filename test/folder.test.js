@@ -21,13 +21,19 @@ const { slug } = require("../skills/reframekit/scripts/lib/folder");
 const hashes = (folder) => Object.fromEntries(fs.readdirSync(folder).sort().map((n) => [n, require("node:crypto").createHash("sha256").update(fs.readFileSync(path.join(folder, n))).digest("hex")]));
 const hidden = (folder) => fs.readdirSync(folder).filter((n) => n.startsWith(".reframekit-"));
 
-// A run going on, as another run sees it: a process that runs a script
-// named reframekit.js, made in `folder`, until it is killed.
-function runGoingOn(folder) {
+// A process that runs a script named reframekit.js, made in `folder`,
+// until it is killed, and, given a hidden folder `stage`, holds it open as
+// a run holds its own (folder.js openStage()). Resolves once the process
+// holds it, with the child.
+function runGoingOn(folder, stage = null) {
   fs.mkdirSync(folder, { recursive: true });
   const script = path.join(folder, "reframekit.js");
-  fs.writeFileSync(script, "setInterval(() => {}, 1000);\n");
-  return spawn(process.execPath, [script], { stdio: "ignore" });
+  fs.writeFileSync(script, `${stage ? `require("node:fs").openSync(${JSON.stringify(stage)}, "r");\n` : ""}process.stdout.write("held\\n");\nsetInterval(() => {}, 1000);\n`);
+  const child = spawn(process.execPath, [script], { stdio: ["ignore", "pipe", "ignore"] });
+  return new Promise((resolve, reject) => {
+    child.stdout.once("data", () => resolve(child));
+    child.once("error", reject);
+  });
 }
 
 test("someone's files, with a crop.json copied in among them, are never taken for a run", () => {
@@ -852,30 +858,37 @@ test("a link named like a hidden folder of a run is never followed: what it lead
   assert.equal(fs.readFileSync(path.join(victim, "a.txt"), "utf8"), "precious");
 });
 
-test("a hidden folder whose owner file names no reframekit run going on is removed: a killed run's whose process id another process took since, one that says no start, one that names a process that runs no reframekit, as process 1, and one of no process, as 0 or -1; one of a reframekit run going on, started when it says, is named in the refusal", { skip: process.platform !== "linux" }, () => {
+test("a hidden folder whose owner file names no run going on is removed: a killed run's whose process id another process took since, one that says no start, one that names another user's process, as process 1, with its true start or none, one of no process, as 0 or -1, and one that names a process of this user started when it says that holds no hidden folder, though its command line names reframekit.js; one whose process holds the hidden folder open, as a run holds its own, is named in the refusal", { skip: process.platform !== "linux" }, async () => {
   const { openStage, drop, startOf } = require("../skills/reframekit/scripts/lib/folder");
   const out = outDir("stale-owner");
   assert.equal(cli([fixture("twoShots"), "--for", "360x640", "--plan", "--out", out]).status, 0);
   const left = path.join(out, ".reframekit-Zz9Yy8");
-  // Process 1 is there, started before any run, and runs no reframekit:
-  // an owner file of another start, of none, or of its own start, as one
-  // put there to stop every run in the folder.
-  for (const owner of [{ pid: 1, started: "another boot:12345" }, { pid: 1 }, { pid: 1, started: startOf(1) }, { pid: 0 }, { pid: -1 }]) {
+  const removed = (owner, what) => {
     fs.mkdirSync(left);
     fs.writeFileSync(path.join(left, ".owner"), JSON.stringify({ ...owner, host: os.hostname(), dir: out }));
     const dry = JSON.parse(cli([fixture("twoShots"), "--for", "360x640", "--plan", "--out", out, "--dry-run", "--json"]).stdout);
-    assert.equal(dry.refused, null, JSON.stringify(owner));
+    assert.equal(dry.refused, null, what);
     const r = cli([fixture("twoShots"), "--for", "360x640", "--plan", "--out", out]);
-    assert.equal(r.status, 0, `${JSON.stringify(owner)}: ${r.stderr}`);
-    assert.ok(!fs.existsSync(left), `${JSON.stringify(owner)}: the hidden folder is still there`);
-  }
-  // A reframekit run going on, started when its owner file says: the
-  // refusal tells the hidden folder in words, never by a path for a shell,
-  // and the folder stays. Said to have started at another time, the same
-  // process is not that run.
-  const run = runGoingOn(outDir("stale-owner-run"));
+    assert.equal(r.status, 0, `${what}: ${r.stderr}`);
+    assert.ok(!fs.existsSync(left), `${what}: the hidden folder is still there`);
+  };
+  // Process 1 is there, started before any run, and is another user's.
+  for (const owner of [{ pid: 1, started: "another boot:12345" }, { pid: 1 }, { pid: 1, started: startOf(1) }, { pid: 0 }, { pid: -1 }]) removed(owner, JSON.stringify(owner));
+  // A process of this user, started when the owner file says, whose
+  // command line names reframekit.js, which holds no hidden folder.
+  const idle = await runGoingOn(outDir("stale-owner-idle"));
   try {
-    fs.mkdirSync(left);
+    removed({ pid: idle.pid, started: startOf(idle.pid) }, "a process that holds nothing");
+  } finally {
+    idle.kill();
+  }
+  // A process that holds the hidden folder open, started when its owner
+  // file says: the refusal tells the hidden folder in words, never by a
+  // path for a shell, and the folder stays. Said to have started at
+  // another time, the same process is not that run.
+  fs.mkdirSync(left);
+  const run = await runGoingOn(outDir("stale-owner-run"), left);
+  try {
     fs.writeFileSync(path.join(left, ".owner"), JSON.stringify({ pid: run.pid, host: os.hostname(), dir: out, started: startOf(run.pid) }));
     const busy = cli([fixture("twoShots"), "--for", "360x640", "--plan", "--out", out]);
     assert.equal(busy.status, 1);
@@ -888,13 +901,61 @@ test("a hidden folder whose owner file names no reframekit run going on is remov
   } finally {
     run.kill();
   }
-  // A run records when its process started.
+  // A run records when its process started, and holds its hidden folder
+  // open until it is over.
+  const { holds } = require("../skills/reframekit/scripts/lib/folder");
   const rec = openStage(outDir("owner-started"));
   try {
     assert.equal(JSON.parse(fs.readFileSync(path.join(rec.stage, ".owner"), "utf8")).started, startOf(process.pid));
     assert.match(startOf(process.pid), /^[\w-]+:\d+$/);
+    assert.equal(holds(process.pid, rec.stage), true);
   } finally {
     drop(rec);
+  }
+  assert.equal(rec.hold, null);
+});
+
+test("a run going on is seen as one however it was started, by node with the script, by the command's #! line, by node with a link of another name and by a program that calls the library's reframe(): while it encodes, a run into its folder and the dry run of one are refused in words naming its process, and its hidden folder stays", { skip: process.platform !== "linux" }, async () => {
+  const lib = path.join(__dirname, "..", "skills", "reframekit", "scripts", "lib", "reframe.js");
+  const bin = outDir("ways-bin");
+  fs.mkdirSync(bin, { recursive: true });
+  const which = (tool) => spawnSync("sh", ["-c", `command -v ${tool}`], { encoding: "utf8" }).stdout.trim();
+  // An ffmpeg that waits a minute where it would encode, and marks when.
+  const mark = path.join(bin, "encoding");
+  const ffmpeg = path.join(bin, "ffmpeg");
+  fs.writeFileSync(ffmpeg, `#!/bin/sh\ncase "$*" in *libx264*) : > "${mark}"; exec sleep 60;; esac\nexec "${which("ffmpeg")}" "$@"\n`);
+  fs.chmodSync(ffmpeg, 0o755);
+  const link = path.join(bin, "rk");
+  fs.symlinkSync(CLI, link);
+  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const env = { ...process.env, FFMPEG_PATH: ffmpeg, FFPROBE_PATH: which("ffprobe") };
+  for (const [way, command] of [
+    ["node with the script", (args) => [process.execPath, [CLI, ...args]]],
+    ["the command by its #! line", (args) => [CLI, args]],
+    ["node with a link named rk", (args) => [process.execPath, [link, ...args]]],
+    ["a program calling reframe()", (args) => [process.execPath, ["-e", `const { parse } = require(${JSON.stringify(CLI)}); const { reframe } = require(${JSON.stringify(lib)}); const o = parse(${JSON.stringify(args)}); reframe(o.video, { ...o, log: () => {}, program: "reframekit" }).catch((err) => { process.stderr.write(err.message); process.exitCode = 1; });`]]],
+  ]) {
+    const out = outDir(`ways-${way.replace(/\W+/g, "-")}`);
+    fs.rmSync(mark, { force: true });
+    const [program, args] = command([fixture("twoShots"), "--for", "180x320", "--out", out]);
+    const first = spawn(program, args, { cwd: dir, env, stdio: "ignore", detached: true });
+    const ended = new Promise((resolve) => first.on("close", resolve));
+    try {
+      for (let i = 0; i < 3000 && !fs.existsSync(mark); i++) await sleep(10);
+      assert.ok(fs.existsSync(mark), `${way}: it never encoded`);
+      const stage = hidden(out);
+      assert.equal(stage.length, 1, way);
+      const said = `Another reframekit run (process ${first.pid}) is writing in ${out}.`;
+      const second = cli([fixture("twoShots"), "--for", "180x320", "--plan", "--out", out]);
+      assert.equal(second.status, 1, `${way}: ${second.stderr}`);
+      assert.ok(second.stderr.includes(said), `${way}: ${second.stderr}`);
+      const dry = JSON.parse(cli([fixture("twoShots"), "--for", "180x320", "--plan", "--out", out, "--dry-run", "--json"]).stdout);
+      assert.ok(String(dry.refused).startsWith(said), `${way}: ${dry.refused}`);
+      assert.deepEqual(hidden(out), stage, way);
+    } finally {
+      process.kill(-first.pid, "SIGTERM");
+      await ended;
+    }
   }
 });
 
@@ -940,7 +1001,7 @@ test("an owner file that is no regular file, a named pipe or a link to /dev/zero
   assert.equal(report.status, 1, report.stderr);
 });
 
-test("a run going on in a folder stops a run there however the folder is named, through a link or as it was given", { skip: process.platform === "win32" }, () => {
+test("a run going on in a folder stops a run there however the folder is named, through a link or as it was given", { skip: process.platform !== "linux" }, async () => {
   const real = outDir("busy-real");
   assert.equal(cli([fixture("twoShots"), "--for", "360x640", "--plan", "--out", real]).status, 0);
   const alias = outDir("busy-alias");
@@ -949,9 +1010,9 @@ test("a run going on in a folder stops a run there however the folder is named, 
   // The hidden folder of a run going on there, given as the folder itself:
   // a process that runs reframekit, started when its owner file says.
   const { startOf } = require("../skills/reframekit/scripts/lib/folder");
-  const run = runGoingOn(outDir("busy-run"));
   const stage = path.join(real, ".reframekit-Busy01");
   fs.mkdirSync(stage);
+  const run = await runGoingOn(outDir("busy-run"), stage);
   fs.writeFileSync(path.join(stage, ".owner"), JSON.stringify({ pid: run.pid, host: os.hostname(), dir: path.resolve(real), started: startOf(run.pid) }));
   try {
     for (const out of [alias, real]) {
