@@ -15,7 +15,7 @@ const { SOURCES, placeFor, parsePlaces, NAMES, PLACES, shapeOf, safeAreaFor } = 
 const { readCaptions, boxesFor } = require("./captions");
 const { slug, readJson, readText, marked, pathFrom, real, unwritable, reportWritten, firstMissing, removeCreated, turn, WHY } = require("./folder");
 const { layoutOf, cutText, strayText, MOST } = require("./mp4");
-const { whereItBreaks } = require("./json");
+const { whereItBreaks, toJson } = require("./json");
 const { md } = require("./text");
 const { cut } = require("./params");
 
@@ -267,7 +267,10 @@ function writeReports(dir, report, md, target, shown = dir) {
   const at = (name) => path.join(dir, name);
   const hash = crypto.createHash("sha256").update(md).digest("hex").slice(0, 16);
   const json = { ...report, checked: pathFrom(dir, target), written: { "CHECK.md": Buffer.byteLength(md) }, hashes: { "CHECK.md": hash } };
-  const reports = { "CHECK.md": md, "check.json": JSON.stringify(json, null, 2) + "\n" };
+  // check.json through toJson(), as every JSON the kit writes: a place, a
+  // file or a label a checked folder's formats.json gives, and a caption's
+  // text, keep no character that acts on a terminal (ESCAPE-RULE).
+  const reports = { "CHECK.md": md, "check.json": toJson(json, 2) + "\n" };
   const created = firstMissing(dir);
   const passing = [];
   try {

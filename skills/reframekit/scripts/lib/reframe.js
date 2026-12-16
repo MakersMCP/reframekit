@@ -22,7 +22,7 @@ const { formatsJson, formatsMarkdown, planMarkdown, nextParams, madeBefore, resi
 const { parsePlaces, placeFor, PLACES, NAMES } = require("./places");
 const { slug, defaultOut, digestOf, handMade, claim, openStage, finishStage, drop, turn, printOf, printOfBytes, sizeOf, folded, pathFrom, fromStart, SHEET, WHY } = require("./folder");
 const version = require("./version");
-const { whereItBreaks } = require("./json");
+const { whereItBreaks, toJson } = require("./json");
 const { md } = require("./text");
 
 const r3 = (x) => Math.round(x * 1000) / 1000;
@@ -366,11 +366,16 @@ async function keptEntry(f, dir, work, shown = dir) {
 }
 
 // crop.json with the folder's files, their sizes and hashes, and its
-// digest.
+// digest, written through toJson(), as every JSON the kit writes is: each
+// character that acts on a terminal or hides in text, past the C0 controls
+// JSON.stringify escapes, as its \u escape, which JSON reads back as that
+// character, so a mode, a reason, a cut or a place a crop.json edited by
+// hand gives reaches no one who reads the file raw (ESCAPE-RULE, kit
+// lessons 3.18). The digest is of what JSON.parse reads back, the same.
 function sealed(crop, { written, hashes }) {
   const out = { ...crop, written, hashes };
   out.digest = digestOf(out);
-  return JSON.stringify(out, null, 2) + "\n";
+  return toJson(out, 2) + "\n";
 }
 
 // What a run asks of its folder (folder.js claim()): the names it writes,
@@ -766,7 +771,7 @@ async function reframe(video, options = {}) {
     fs.writeFileSync(path.join(stage.stage, "FORMATS.md"), formatsMarkdown({ ...formats, shotsFull: shots, loudnorm }, { modeNotes: mode === "pad" ? ["Every shot is padded (--mode pad)."] : mode === "center" ? ["Every window sits in the middle (--mode center)."] : [], next, program, removed, given: fromCrop, sheets: sheetFiles }));
     const written = writtenOf(kept);
     Object.assign(formats, written);
-    fs.writeFileSync(path.join(stage.stage, "formats.json"), JSON.stringify(formats, null, 2) + "\n");
+    fs.writeFileSync(path.join(stage.stage, "formats.json"), toJson(formats, 2) + "\n");
     fs.writeFileSync(path.join(stage.stage, "crop.json"), sealed(crop, written));
     // A signal that came while ffprobe read the files kept, or while the
     // end's own work held the event loop, is heard before the files move
