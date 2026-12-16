@@ -443,7 +443,8 @@ test("a file --params-once refuses is left as it was, byte for byte, and the ref
   const report = path.join(checked, "check.json");
   const firstMember = (file) => Object.keys(JSON.parse(fs.readFileSync(file, "utf8")))[0];
   const cases = [
-    [film, `--params-once ${asNamed(film)} is not JSON: ${HOW}`],
+    // A video's bytes are not UTF-8 text, as JSON is.
+    [film, `--params-once ${asNamed(film)} is not UTF-8 text: ${HOW}`],
     [crop, "Unknown option: --reframekit"],
     [report, `Unknown option: --${firstMember(report)}`],
     [write("left-empty.json", ""), `--params-once ${asNamed(path.join(dir, "left-empty.json"))} is not JSON: ${HOW}`],
@@ -454,6 +455,9 @@ test("a file --params-once refuses is left as it was, byte for byte, and the ref
     [write("left-lufs.json", { video: "a.mp4", lufs: -4 }), "--lufs takes -40 to -5, for example -14 or -16"],
     [write("left-for.json", { video: "a.mp4", for: "1081x1920" }), /must be even/],
     [write("left-path.json", { video: "a".repeat(5000) }), `The video's path is 5000 bytes, longer than any file's path can be: ${"a".repeat(100)}...`],
+    // A refusal that ends with a value cut after 100 characters: the words
+    // come after its dots, all three kept.
+    [write("left-cut.json", { video: "a.mp4", pad: "9".repeat(200) }), `--pad takes blur, black, white, brand or a color like '#0f172a' or 0f172a, not ${"9".repeat(100)}...`],
     // A refusal that ends a sentence: the words come before its period.
     [write("left-period.json", { video: "a\u0007.mp4" }), "The video, a\\x07.mp4, holds a line break or a control character (U+0007), which reframekit prints as it is: rename it, or the folder on its path that holds it, or copy it to a path without it."],
   ];
@@ -466,7 +470,7 @@ test("a file --params-once refuses is left as it was, byte for byte, and the ref
     if (said instanceof RegExp) {
       assert.match(line, said);
       assert.ok(line.endsWith(left), line);
-    } else assert.equal(line, `reframekit: ${said.endsWith(".") ? `${said.slice(0, -1)}${left}.` : `${said}${left}`}`);
+    } else assert.equal(line, `reframekit: ${said.endsWith(".") && !said.endsWith("...") ? `${said.slice(0, -1)}${left}.` : `${said}${left}`}`);
     assert.ok(fs.readFileSync(file).equals(before), `${file} changed`);
   }
   // Asked for JSON, the refusal on stdout says so too.
@@ -708,54 +712,265 @@ test("writeAll, which the last words before a signal ends the run go through, wr
   assert.equal(Number(took), filled + text.length);
 });
 
-test("a --params-once file is held open from the read to its removal: what takes its name meanwhile, a file renamed over it, a file written anew at its name or a link, is left and the run refused, and so is a file with a second name, given meanwhile or there from the start; a file that took the name in the instant before the removal is said to have been removed in its place, and the file read is left under the other name it has", () => {
+// What becomes of a --params-once file, and of what takes its name, when it
+// changes at each moment of a run: after the read, after take(), before
+// the run renames it aside, once it is aside, and right before the private
+// name is removed. Each case is a change (test/fixtures/swap.js SWAP_HOW)
+// at a moment (SWAP_AT), and what the run then does: its exit code, the
+// words of its refusal after the file's name, where it refuses, and what
+// the name holds after.
+const REMOVAL = (() => {
+  const left = (file) => `, and ${file} was left as it was`;
+  const changed = "changed while it was read, so the run is refused";
+  const linked = "has another name too, a hard link that would keep the parameters once this name went, so the run is refused";
+  const rewritten = "was changed while it was read, so the run is refused";
+  const gone = "was taken away while it was read, so the run is refused";
+  const cases = [];
+  for (const at of ["close", "take", "aside", "look", "unlink"]) {
+    const before = ["close", "take", "aside"].includes(at);
+    for (const how of ["rename", "recreate", "fifo", "link", "folder"]) {
+      // What a change at the name makes of it after: once the file is
+      // aside, the name is free, and the run removes the file it read.
+      if (!before) cases.push([at, how, 0, null, how]);
+      else if (how === "folder" && at === "aside") cases.push([at, how, 2, (file) => new RegExp(`^${escapedRe(changed)}, and what was at its name was left under the name \\.${escapedRe(path.basename(file))}\\.params-[0-9a-f]{32} beside it, as it could not be linked back \\(permission denied\\)$`), "aside"]);
+      else cases.push([at, how, 2, (file) => `${changed}${left(file)}`, how]);
+    }
+    if (at !== "unlink") {
+      cases.push([at, "hardlink", 2, (file) => `${linked}${left(file)}`, "kept"]);
+      cases.push([at, "rewrite", 2, (file) => `${rewritten}${left(file)}`, "rewritten"]);
+      cases.push([at, "remove", 2, () => gone, "nothing"]);
+    }
+  }
+  // A change of mode, which changes the file's change time and no byte of
+  // it, before the removal looks at it.
+  for (const at of ["close", "take"]) cases.push([at, "chmod", 2, (file) => `${rewritten}${left(file)}`, "original"]);
+  // A disk that will not let the run look at the file aside, or remove it:
+  // the refusal says so, and what is aside is left there, or put back.
+  cases.push(["look", "fail:EACCES", 2, (file) => new RegExp(`^could not be looked at once moved aside \\(permission denied\\), so the run is refused, and what was at its name was left under the name \\.${escapedRe(path.basename(file))}\\.params-[0-9a-f]{32} beside it$`), "aside-file"]);
+  cases.push(["unlink", "fail:EBUSY", 2, (file) => `could not be removed (it is in use), so the run is refused${left(file)}: --params-once removes its file once it takes the parameters, so give one in a folder you may write to, or keep the file with --params`, "original"]);
+  // A name taken again while the file was aside, which the file read cannot
+  // be put back over: left at its private name, which the refusal gives.
+  cases.push(["look", "rewrite,take", 2, (file) => new RegExp(`^${escapedRe(rewritten)}, and what was at its name was left under the name \\.${escapedRe(path.basename(file))}\\.params-[0-9a-f]{32} beside it, as the name was taken again meanwhile$`), "taken"]);
+  // Out of reach of any look: a change to the private name in the instant
+  // between the look and the removal, as a rewrite, goes with the file.
+  cases.push(["unlink", "rewrite", 0, null, "nothing"]);
+  return cases;
+})();
+
+// Each case of REMOVAL in `folder`, given what that disk can make (`can`, a
+// Set of the changes it takes), each checked as it says.
+function removals(folder, can) {
   const swap = path.join(__dirname, "fixtures", "swap.js");
   const object = { video: "no-film.mp4", "dry-run": true };
-  const run = (file, env) => spawnSync(process.execPath, ["--require", swap, CLI, "--params-once", file], { cwd: dir, encoding: "utf8", env: { ...process.env, ...env } });
-  const said = (file, words) => `reframekit: --params-once ${asNamed(file)} ${words}\n`;
-  // Between the read and the removal, as a disk gives a freed inode's
-  // number to the next file made, which a file held open keeps taken.
-  for (const how of ["rename", "recreate", "link"]) {
-    const file = write(`held-${how}.json`, object);
-    const other = how === "recreate" ? "" : write(`held-${how}-other.json`, { video: "other.mp4", "dry-run": true });
-    const r = run(file, { SWAP_AT: "close", SWAP_HOW: how, SWAP_FROM: other, SWAP_TO: file, SWAP_TEXT: '{"video": "new.mp4", "dry-run": true}' });
-    assert.equal(r.status, 2, `${how}: ${r.stderr}`);
-    assert.equal(r.stderr, said(file, `changed while it was read, so the run is refused, and ${asNamed(file)} was left as it was`), how);
-    if (how === "link") assert.ok(fs.lstatSync(file).isSymbolicLink());
-    else assert.match(fs.readFileSync(file, "utf8"), how === "rename" ? /other\.mp4/ : /new\.mp4/);
-    assert.equal(r.stdout, "");
+  const text = '{"video": "new.mp4", "dry-run": true}';
+  let n = 0;
+  for (const [at, kind, status, words, after] of REMOVAL) {
+    const [how, code = ""] = kind.split(":");
+    if (!how.split(",").every((h) => can.has(h))) continue;
+    const file = path.join(folder, `job-${++n}.json`);
+    fs.writeFileSync(file, JSON.stringify(object));
+    const other = path.join(folder, `other-${n}.json`);
+    if (how === "rename") fs.writeFileSync(other, JSON.stringify({ video: "other.mp4", "dry-run": true }));
+    if (how === "link") fs.writeFileSync(other, "{}");
+    const label = `${at} ${kind}`;
+    const r = spawnSync(process.execPath, ["--require", swap, CLI, "--params-once", file], { cwd: folder, encoding: "utf8", timeout: 60000, killSignal: "SIGKILL", env: { ...process.env, SWAP_AT: at, SWAP_HOW: how, SWAP_CODE: code, SWAP_FROM: other, SWAP_TO: file, SWAP_TEXT: text } });
+    assert.equal(r.signal, null, `${label}: held`);
+    assert.equal(r.status, status, `${label}: ${r.stderr}`);
+    if (words) {
+      const said = words(file);
+      const line = r.stderr.replace(/\n$/, "");
+      const prefix = `reframekit: --params-once ${asNamed(file)} `;
+      assert.ok(line.startsWith(prefix), `${label}: ${line}`);
+      if (said instanceof RegExp) assert.match(line.slice(prefix.length), said, label);
+      else assert.equal(line.slice(prefix.length), said, label);
+    }
+    // What the name holds after, and what is left aside.
+    const st = fs.lstatSync(file, { throwIfNoEntry: false });
+    const asides = fs.readdirSync(folder).filter((name) => name.startsWith(`.${path.basename(file)}.params-`));
+    if (after === "nothing" || after === "aside" || after === "aside-file") assert.equal(st, undefined, `${label}: the name holds something`);
+    else if (after === "original") assert.deepEqual(JSON.parse(fs.readFileSync(file, "utf8")), object, label);
+    else if (after === "rename") assert.match(fs.readFileSync(file, "utf8"), /other\.mp4/, label);
+    else if (after === "recreate" || after === "rewritten" || after === "taken") assert.equal(fs.readFileSync(file, "utf8"), text, label);
+    else if (after === "fifo") assert.ok(st.isFIFO(), label);
+    else if (after === "link") assert.ok(st.isSymbolicLink(), label);
+    else if (after === "folder") assert.ok(st.isDirectory(), label);
+    else if (after === "kept") {
+      assert.deepEqual(JSON.parse(fs.readFileSync(file, "utf8")), object, label);
+      assert.deepEqual(JSON.parse(fs.readFileSync(other, "utf8")), object, label);
+    }
+    // Aside: a folder that takes no link, or a file whose name was taken
+    // again; else nothing is left at a private name.
+    assert.equal(asides.length, after === "aside" || after === "aside-file" || after === "taken" ? 1 : 0, `${label}: ${asides.join(", ")}`);
+    if (after === "taken") assert.equal(fs.readFileSync(path.join(folder, asides[0]), "utf8"), text, label);
+    if (after === "aside-file") assert.deepEqual(JSON.parse(fs.readFileSync(path.join(folder, asides[0]), "utf8")), object, label);
   }
-  // A second name, given meanwhile or there from the start, would keep the
-  // parameters once this one went.
-  const linked = write("held-hardlink.json", object);
-  const second = path.join(dir, "held-hardlink-second.json");
-  const twice = write("held-twice.json", object);
-  fs.linkSync(twice, path.join(dir, "held-twice-second.json"));
-  for (const [file, r] of [[linked, run(linked, { SWAP_AT: "close", SWAP_HOW: "hardlink", SWAP_FROM: second, SWAP_TO: linked })], [twice, kit(["--params-once", twice])]]) {
-    assert.equal(r.status, 2, r.stderr);
-    assert.equal(r.stderr, said(file, `has another name too, a hard link that would keep the parameters once this name went, so the run is refused, and ${asNamed(file)} was left as it was`));
-    assert.deepEqual(JSON.parse(fs.readFileSync(file, "utf8")), object);
+  return n;
+}
+
+test("a --params-once file is removed only as it was read, whatever changes at its name or in it, at each moment of the run, on this disk: before the run moves it aside, what took the name is left and the run refused in true words, and a second name or a rewrite in place refuses it too; once it is aside, what is put at the free name is left alone and the file read removed; what cannot be put back is left aside under the private name the refusal gives; and two runs given one file remove it once", () => {
+  const folder = path.join(dir, "removals");
+  fs.mkdirSync(folder);
+  const n = removals(folder, new Set(["rename", "recreate", "fifo", "link", "folder", "hardlink", "rewrite", "remove", "take", "chmod", "fail"]));
+  assert.equal(n, REMOVAL.length);
+  // Two runs given one file, at once: one removes it, the other finds it
+  // gone, and nothing is left aside.
+  const both = path.join(folder, "both.json");
+  fs.writeFileSync(both, JSON.stringify({ video: "no-film.mp4", "dry-run": true }));
+  const runs = [0, 1].map(() => spawn(process.execPath, [CLI, "--params-once", both], { cwd: folder, stdio: ["ignore", "ignore", "pipe"] }));
+  return Promise.all(runs.map((child) => new Promise((resolve) => {
+    let stderr = "";
+    child.stderr.on("data", (d) => (stderr += d));
+    child.on("close", (status) => resolve({ status, stderr }));
+  }))).then((results) => {
+    assert.deepEqual(results.map((x) => x.status).sort(), [0, 2], JSON.stringify(results));
+    const refused = results.find((x) => x.status === 2).stderr;
+    assert.ok([`reframekit: --params-once ${asNamed(both)} was taken away while it was read, so the run is refused\n`, `reframekit: Cannot read ${asNamed(both)}: no such file\n`].includes(refused), refused);
+    assert.ok(!fs.existsSync(both));
+    assert.deepEqual(fs.readdirSync(folder).filter((name) => name.startsWith(".both.json.params-")), []);
+  });
+});
+
+test("the private name a --params-once file is moved aside to is drawn again while a file has it, as rename() would replace that file, and where every draw meets one the run is refused and the file left", () => {
+  const random = path.join(__dirname, "fixtures", "random.js");
+  const hex = "ab".repeat(16);
+  for (const [times, status] of [[1, 0], [99, 2]]) {
+    const folder = path.join(dir, `drawn-${times}`);
+    fs.mkdirSync(folder);
+    const job = path.join(folder, "job.json");
+    fs.writeFileSync(job, JSON.stringify({ video: "no-film.mp4", "dry-run": true }));
+    // A file of someone's at the first name drawn.
+    const theirs = path.join(folder, `.job.json.params-${hex}`);
+    fs.writeFileSync(theirs, "theirs");
+    const r = spawnSync(process.execPath, ["--require", random, CLI, "--params-once", job], { cwd: folder, encoding: "utf8", env: { ...process.env, RANDOM_HEX: hex, RANDOM_TIMES: String(times) } });
+    assert.equal(r.status, status, r.stderr);
+    assert.equal(fs.readFileSync(theirs, "utf8"), "theirs");
+    if (status === 0) assert.ok(!fs.existsSync(job));
+    else {
+      assert.equal(r.stderr, `reframekit: --params-once ${asNamed(job)} could not be moved aside to be removed, so the run is refused, and ${asNamed(job)} was left as it was\n`);
+      assert.ok(fs.existsSync(job));
+    }
   }
-  assert.ok(fs.existsSync(second));
-  // In the instant before the removal, which no look can reach: the file
-  // read moved to another name and a new file written at its name, which
-  // the removal takes away. The count of the file's names after tells.
-  const instant = write("held-instant.json", object);
-  const moved = path.join(dir, "held-instant-moved.json");
-  const r = run(instant, { SWAP_AT: "unlink", SWAP_HOW: "move", SWAP_FROM: moved, SWAP_TO: instant, SWAP_TEXT: '{"video": "new.mp4"}' });
+});
+
+test("on an NTFS disk by ntfs-3g, which keeps a removed open file under a hidden name until it is closed, a --params-once file is removed as on any other, with nothing left behind once the run is over, and each change at each moment of the run is met as there", { skip: ["mkntfs", "ntfs-3g", "fusermount"].some((tool) => spawnSync("sh", ["-c", `command -v ${tool}`]).status !== 0) && "mkntfs, ntfs-3g or fusermount is not on this system" }, (t) => {
+  const image = path.join(dir, "ntfs.img");
+  const mount = path.join(dir, "ntfs");
+  fs.mkdirSync(mount);
+  fs.closeSync(fs.openSync(image, "w"));
+  fs.truncateSync(image, 24 * 1048576);
+  const made = spawnSync("mkntfs", ["-F", "-f", "-Q", image], { encoding: "utf8" });
+  assert.equal(made.status, 0, made.stderr);
+  const mounted = spawnSync("ntfs-3g", ["-o", `uid=${process.getuid()},gid=${process.getgid()}`, image, mount], { encoding: "utf8" });
+  if (mounted.status !== 0) {
+    t.diagnostic(`ntfs-3g could not mount the image here: ${mounted.stderr.trim()}`);
+    return;
+  }
+  try {
+    // A plain run: the file removed, and no hidden name left after.
+    const job = path.join(mount, "job.json");
+    fs.writeFileSync(job, JSON.stringify({ video: "no-film.mp4", "dry-run": true }));
+    const r = kit(["--params-once", job], { cwd: mount });
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual(fs.readdirSync(mount), []);
+    // Each change at each moment, of those this disk can make: ntfs-3g
+    // mounted without its permissions keeps no mode, so a chmod changes
+    // nothing there, and it may make no named pipe.
+    const can = new Set(["rename", "recreate", "link", "folder", "hardlink", "rewrite", "remove", "take", "fail"]);
+    const fifo = path.join(mount, "fifo-probe");
+    if (spawnSync("mkfifo", [fifo]).status === 0) {
+      can.add("fifo");
+      fs.rmSync(fifo);
+    }
+    const n = removals(mount, can);
+    assert.ok(n >= REMOVAL.length - 7, `${n} cases`);
+    assert.deepEqual(fs.readdirSync(mount).filter((name) => name.startsWith(".fuse_hidden")), []);
+  } finally {
+    spawnSync("fusermount", ["-u", mount]);
+  }
+});
+
+test("the rules a file of parameters keeps, a regular file of this user's of 64 MiB at most, hold for the file opened, not only the name looked at: a file of another user put at the name between the look and the open, which ext4 gives the inode number of the one removed, is refused and left, in a user namespace where root inside may give a file to another user", { skip: (process.platform !== "linux" || spawnSync("unshare", ["--user", "--map-auto", "--map-root-user", "true"]).status !== 0) && "no user namespace with other users mapped here" }, (t) => {
+  const folder = path.join(dir, "other-user");
+  fs.mkdirSync(folder);
+  const job = path.join(folder, "job.json");
+  fs.writeFileSync(job, JSON.stringify({ video: "no-film.mp4", "dry-run": true }));
+  // Before the run opens the name: the file removed and made again, until
+  // the new one has the number of the one removed, given to user 1.
+  const hook = path.join(folder, "hook.js");
+  const marks = path.join(folder, "reused");
+  fs.writeFileSync(hook, `"use strict";
+const fs = require("node:fs");
+const open = fs.openSync;
+let done = false;
+fs.openSync = function (name, ...rest) {
+  if (!done && String(name) === ${JSON.stringify(job)}) {
+    done = true;
+    const ino = fs.lstatSync(name).ino;
+    fs.unlinkSync(name);
+    for (let i = 0; i < 200; i++) {
+      fs.writeFileSync(name, '{"video": "theirs.mp4", "dry-run": true}');
+      if (fs.lstatSync(name).ino === ino) {
+        fs.writeFileSync(${JSON.stringify(marks)}, "yes");
+        break;
+      }
+      fs.renameSync(name, name + "." + i);
+    }
+    fs.chownSync(name, 1, 1);
+  }
+  return open.call(this, name, ...rest);
+};
+`);
+  const r = spawnSync("unshare", ["--user", "--map-auto", "--map-root-user", process.execPath, "--require", hook, CLI, "--params-once", job], { cwd: folder, encoding: "utf8", timeout: 60000, killSignal: "SIGKILL" });
+  if (!fs.existsSync(marks)) {
+    t.diagnostic("this disk gave the new file another inode number: the case is not reached");
+    return;
+  }
   assert.equal(r.status, 2, r.stderr);
-  assert.equal(r.stderr, said(instant, "was replaced by another file in the instant before its removal, and that file was removed in its place, so the run is refused: the file of parameters read was left as it was, under the other name it has"));
-  assert.ok(!fs.existsSync(instant));
-  assert.deepEqual(JSON.parse(fs.readFileSync(moved, "utf8")), object);
-  // Taken away in that instant: nothing is said of a file there.
-  const vanished = write("held-vanished.json", object);
-  const gone = run(vanished, { SWAP_AT: "unlink", SWAP_HOW: "remove", SWAP_TO: vanished });
-  assert.equal(gone.status, 2, gone.stderr);
-  assert.equal(gone.stderr, said(vanished, "was taken away while it was read, so the run is refused"));
-  // And a file left alone is removed, its descriptor closed.
-  const plain = write("held-plain.json", object);
-  assert.equal(kit(["--params-once", plain]).status, 0);
-  assert.ok(!fs.existsSync(plain));
+  assert.equal(r.stderr, `reframekit: --params-once ${asNamed(job)} belongs to another user: reframekit reads parameters only from a file of the user it runs as, and ${asNamed(job)} was left as it was\n`);
+  assert.ok(fs.existsSync(job));
+});
+
+test("a read that fails is said in words, never in Node's own, a text that is not UTF-8 is refused before any removal, and the stats a file is tied by are bigints, so two file ids that differ past 2 ** 53 are told apart", { skip: process.platform !== "linux" && "reads /proc" }, () => {
+  // /proc's files, which the system will not read as files.
+  for (const [file, said] of [["/proc/self/mem", "it gave an input or output error"], ["/proc/self/pagemap", "it cannot be read as a file"]]) {
+    const r = kit(["--params", file]);
+    assert.equal(r.status, 2, r.stderr);
+    assert.equal(r.stderr, `reframekit: Cannot read ${file}: ${said}\n`);
+  }
+  // Latin-1, as a name typed on another system: no name read in its place.
+  const latin = path.join(dir, "latin.json");
+  fs.writeFileSync(latin, Buffer.from('{"video": "caf\xe9.mp4", "dry-run": true}', "latin1"));
+  const r = kit(["--params-once", latin]);
+  assert.equal(r.status, 2, r.stderr);
+  assert.equal(r.stderr, `reframekit: --params-once ${asNamed(latin)} is not UTF-8 text: ${HOW}, and ${asNamed(latin)} was left as it was\n`);
+  assert.ok(fs.existsSync(latin));
+  const stdin = kit(["--params", "-"], { input: Buffer.from('{"video": "caf\xe9.mp4", "dry-run": true}', "latin1") });
+  assert.equal(stdin.stderr, `reframekit: What --params - read on stdin is not UTF-8 text: ${HOW}\n`);
+  // File ids past 2 ** 53, as NTFS gives, that differ only in their low
+  // bits: one for the name looked at, the next for the file opened.
+  const lie = path.join(dir, "ino-lie.js");
+  const job = write("ino.json", { video: "no-film.mp4", "dry-run": true });
+  fs.writeFileSync(lie, `"use strict";
+const fs = require("node:fs");
+const { lstatSync, fstatSync, openSync } = fs;
+let fd = null;
+const big = (st, ino) => { st.ino = typeof st.ino === "bigint" ? ino : Number(ino); return st; };
+fs.openSync = function (name, ...rest) { const got = openSync.call(this, name, ...rest); if (String(name) === ${JSON.stringify(job)}) fd = got; return got; };
+fs.lstatSync = function (name, ...rest) { const st = lstatSync.call(this, name, ...rest); return String(name) === ${JSON.stringify(job)} && st ? big(st, 2n ** 60n + 1n) : st; };
+fs.fstatSync = function (of, ...rest) { const st = fstatSync.call(this, of, ...rest); return of === fd ? big(st, 2n ** 60n + 2n) : st; };
+`);
+  const told = spawnSync(process.execPath, ["--require", lie, CLI, "--params-once", job], { cwd: dir, encoding: "utf8" });
+  assert.equal(told.status, 2, told.stderr);
+  assert.equal(told.stderr, `reframekit: --params-once ${asNamed(job)} changed while it was opened, so it is not read, and ${asNamed(job)} was left as it was\n`);
+});
+
+test("params.js says at its top what a kit gives it, (a) to (g), so another kit takes the file as it is but for KIT and HOW", () => {
+  const source = fs.readFileSync(path.join(__dirname, "..", "skills", "reframekit", "scripts", "lib", "params.js"), "utf8");
+  const head = source.slice(0, source.indexOf('const fs = require("node:fs");'));
+  for (const item of ["(a) ./errors, exporting ArgumentError(message)", "(b) paramsForm(argv, valued)", "(c) to takeParams(), a take() that is synchronous", "(d) once takeParams() resolves", "(e) every message printed with its control characters escaped", "(f) first thing in main, before any write: listeners for EPIPE", "(g) none of the old API"]) assert.ok(head.includes(item), item);
+  // Nothing of reframekit's but its name and its example.
+  const rest = source.replace(/^const KIT = .*$/m, "").replace(/^const HOW = .*$/m, "");
+  assert.doesNotMatch(rest, /reframe|crop|formats\.json|tiktok/i);
 });
 
 test("anything but an object at the top of the parameters is refused at once, and the whole text holds at most 65,536 values, before JSON.parse: the verify's five shapes of 60 MB, a list of 20 million empty objects, an object holding 5.2 million members, one holding such a list, a list of 30 million numbers and an object holding one, and a string of 30 million escaped quotes, are each refused in words within a second of the thread's time and a heap of 256 MB, where they took up to 22 s and 1.9 GB", () => {
@@ -820,7 +1035,7 @@ test("what the system said of a file is told in words, never as a bare code, and
     ["EISDIR", "it is a folder"],
     ["EROFS", "the disk is read-only"],
     ["EBUSY", "it is in use"],
-    ["EIO", "the disk gave an error reading it"],
+    ["EIO", "it gave an input or output error"],
     ["EMFILE", "too many files are open"],
     ["ENOSPC", "no space is left on the disk"],
     ["EXDEV", "the system refused it (EXDEV)"],
@@ -842,15 +1057,15 @@ test("a refusal of the file of parameters or of its text, made before the object
   const readme = fs.readFileSync(path.join(__dirname, "..", "README.md"), "utf8").replace(/\s+/g, " ");
   for (const words of [
     "and leaves as it was when it refuses them, as the refusal then says wherever a file was there to leave,",
-    "as are, before the text is parsed, anything but an object at its top, an object nested more than 8 levels deep, one of more than 64 members and one of more than 65,536 values in all, which no parameters reach;",
+    "as are, before the text is parsed, a text that is not UTF-8, anything but an object at its top, an object nested more than 8 levels deep, one of more than 64 members and one of more than 65,536 values in all, which no parameters reach;",
     "but a refusal of the file of parameters or of its text, made before the object is read, goes to stderr only, as its `json` is not read then.",
-    "and a `--params-once` file that has a second name (a hard link), that cannot be removed or that is replaced while it is read refuses the run, and is left as it was.",
+    "and a `--params-once` file that has a second name (a hard link), that is replaced or written anew while it is read, or that cannot be removed refuses the run, and is left as it was, or, where its name was taken again meanwhile, beside it under the private name the refusal gives.",
   ]) assert.ok(readme.includes(words), words);
   const skill = fs.readFileSync(path.join(__dirname, "..", "skills", "reframekit", "SKILL.md"), "utf8").replace(/\s+/g, " ");
   for (const words of [
-    '"is not JSON", "holds a list", "is nested more than 8 levels deep", "holds more than 64 members" or "holds more than 65,536 values" means its text, to write again;',
-    '"is a link", "belongs to another user", "has another name too" or "could not be removed" means the file itself',
-    'Where a refusal of a `--params-once` run says the file "was left as it was" or "was removed", at its end or within it, that is what became of it; one that says neither, as "no such file" or "was taken away while it was read", found no file there to leave.',
+    '"is not JSON", "is not UTF-8 text", "holds a list", "is nested more than 8 levels deep", "holds more than 64 members" or "holds more than 65,536 values" means its text, to write again;',
+    '"is a link", "belongs to another user", "has another name too", "changed while it was read" or "could not be removed" means the file itself',
+    'Where a refusal of a `--params-once` run says the file "was left as it was" or "was removed", at its end or within it, that is what became of it; one that says neither, as "no such file" or "was taken away while it was read", found no file there to leave, and one that says what was at its name "was left under the name" of a hidden file beside it gives where that is: tell the user.',
   ]) assert.ok(skill.includes(words), words);
   assert.doesNotMatch(skill, /ends by saying the file/);
 });

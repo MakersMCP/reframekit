@@ -18,9 +18,36 @@
 // goes back through a reader of words: it hands takeParams() that check.
 //
 // This file is the same in every kit of MakersMCP but for KIT and HOW
-// below.
+// below. What a kit gives it, and does around it:
+//
+// (a) ./errors, exporting ArgumentError(message), the error of a wrong
+//     argument, and notFile(stat), what a file is that is no regular file
+//     or folder in words; this file never reads an error's exit code, so a
+//     kit keeps its own.
+// (b) paramsForm(argv, valued) with the kit's options that take the next
+//     word as their value, a Set, an empty one where it has none.
+// (c) to takeParams(), a take() that is synchronous, checks the values'
+//     forms only (a check that opens nothing, an address's form among
+//     them), throws Error objects that carry no `told` or `missing`, and
+//     sets the kit's own json switch from the object it is given.
+// (d) once takeParams() resolves, and a --params-once file is gone: the
+//     checks of the world (a file's presence or kind, a folder, a lock, a
+//     program, the network), and every message from then on through
+//     removedWords().
+// (e) every message printed with its control characters escaped: this file
+//     cuts a file's name and the other words of a command line but leaves
+//     their characters as they are, and JSON.stringify leaves C1, DEL and
+//     the bidi controls raw.
+// (f) first thing in main, before any write: listeners for EPIPE on
+//     process.stdout and process.stderr, which touches both streams and so
+//     makes their descriptors non-blocking, as writeAll() needs to give up;
+//     and endInTime() once main is over.
+// (g) none of the old API: readParams, fileFate, refusalWords, err.form
+//     and err.once are gone.
 
 const fs = require("node:fs");
+const path = require("node:path");
+const crypto = require("node:crypto");
 const { ArgumentError, notFile } = require("./errors");
 
 // The kit, as the messages name it, and an example of its parameters.
@@ -136,8 +163,8 @@ function paramsForm(argv, valued) {
 
 // A refusal with what became of a --params-once file said at its end, in
 // the words that follow ", and": where it ends a sentence, before its
-// period.
-const andSaid = (message, words) => (message.endsWith(".") ? `${message.slice(0, -1)}, and ${words}.` : `${message}, and ${words}`);
+// period, and after a value cut() ends with "...", after the dots, whole.
+const andSaid = (message, words) => (message.endsWith(".") && !message.endsWith("...") ? `${message.slice(0, -1)}, and ${words}.` : `${message}, and ${words}`);
 const leftWords = (message, file) => andSaid(message, `${cut(file)} was left as it was`);
 
 // Whether a name gives a file, of any kind, that the kit could leave or
@@ -150,7 +177,18 @@ function there(file) {
   }
 }
 
-const mib = (bytes) => `${Math.round(bytes / 1048576)} MiB`;
+const mib = (bytes) => `${Math.round(Number(bytes) / 1048576)} MiB`;
+
+// Bytes as UTF-8 text, as JSON is, or null where they are not: a decoder
+// that refuses what it cannot read, where toString() puts U+FFFD in its
+// place, so a name in another encoding never reads as another name.
+function utf8(bytes) {
+  try {
+    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+  } catch {
+    return null;
+  }
+}
 const seconds = (ms) => `${Math.round(ms / 100) / 10} s`;
 
 // stdin to its end, as text: refused when it is a terminal, which no
@@ -178,7 +216,10 @@ function readInput(limits = LIMITS) {
       if (got > limits.bytes) return end(new ArgumentError(`--params - read more than ${mib(limits.bytes)} on stdin, more than any parameters may hold`));
       chunks.push(chunk);
     });
-    input.on("end", () => end(null, Buffer.concat(chunks).toString("utf8")));
+    input.on("end", () => {
+      const text = utf8(Buffer.concat(chunks));
+      end(text === null ? new ArgumentError(`What --params - read on stdin is not UTF-8 text: ${HOW}`) : null, text);
+    });
     input.on("error", (err) => end(new ArgumentError(`--params - could not read stdin (${why(err)})`)));
   });
 }
@@ -197,7 +238,11 @@ const WORDS = {
   EROFS: "the disk is read-only",
   EBUSY: "it is in use",
   ETXTBSY: "it is in use",
-  EIO: "the disk gave an error reading it",
+  EIO: "it gave an input or output error",
+  EINVAL: "it cannot be read as a file",
+  EAGAIN: "it would have to be waited for",
+  ENXIO: "no device or reader is there",
+  EOVERFLOW: "it is too large to read",
   EMFILE: "too many files are open",
   ENFILE: "too many files are open",
   ENOSPC: "no space is left on the disk",
@@ -213,25 +258,34 @@ const cannotRead = (err, file, { onPath = false } = {}) => Object.assign(new Arg
 // A file of parameters, read as a regular file of the user who runs the
 // kit, without following a link and without waiting (kit lessons 3.2): a
 // link, a folder, a named pipe, a socket, a device, a file another user owns
-// and one past `bytes` are refused before any read. On Windows a file has no
-// owner the kit can tell, and that check is left out. Returns { text, fd }:
-// with `keep`, as for --params-once, the descriptor stays open for
-// removeFile() and the caller closes it; else it is closed and fd is null.
+// and one past `bytes` are refused before any read. The rules are checked on
+// the name, for their words, and again on the descriptor opened, which ties
+// them to the file read: a disk gives a removed file's inode number to the
+// next file made, so a file put at the name between the look and the open
+// can have the same dev and ino. Every stat is a bigint, as an NTFS file id
+// can pass 2 ** 53. On Windows a file has no owner the kit can tell, and
+// that check is left out. Returns { text, fd, stat }, `stat` the
+// descriptor's at the read: with `keep`, as for --params-once, the
+// descriptor stays open for removeFile() and the caller closes it; else it
+// is closed and fd is null.
 function readFile(flag, file, limits = LIMITS, keep = false) {
   const named = `${flag} ${cut(file)}`;
+  const uid = typeof process.getuid === "function" ? BigInt(process.getuid()) : null;
+  const rules = (stat) => {
+    if (stat.isDirectory()) throw new ArgumentError(`${named} is a folder, not a file`);
+    const kind = notFile(stat);
+    if (kind) throw new ArgumentError(`${named} is ${kind}, not a file`);
+    if (uid !== null && stat.uid !== uid) throw new ArgumentError(`${named} belongs to another user: ${KIT} reads parameters only from a file of the user it runs as`);
+    if (stat.size > BigInt(limits.bytes)) throw new ArgumentError(`${named} holds ${stat.size} bytes, more than the ${mib(limits.bytes)} any parameters may hold`);
+  };
   let before;
   try {
-    before = fs.lstatSync(file);
+    before = fs.lstatSync(file, { bigint: true });
   } catch (err) {
     throw cannotRead(err, file, { onPath: true });
   }
   if (before.isSymbolicLink()) throw new ArgumentError(`${named} is a link: give the file itself, which a link could lead away from`);
-  if (before.isDirectory()) throw new ArgumentError(`${named} is a folder, not a file`);
-  const kind = notFile(before);
-  if (kind) throw new ArgumentError(`${named} is ${kind}, not a file`);
-  const uid = typeof process.getuid === "function" ? process.getuid() : null;
-  if (uid !== null && before.uid !== uid) throw new ArgumentError(`${named} belongs to another user: ${KIT} reads parameters only from a file of the user it runs as`);
-  if (before.size > limits.bytes) throw new ArgumentError(`${named} holds ${before.size} bytes, more than the ${mib(limits.bytes)} any parameters may hold`);
+  rules(before);
   const { O_RDONLY, O_NOFOLLOW = 0, O_NONBLOCK = 0 } = fs.constants;
   let fd;
   try {
@@ -241,9 +295,11 @@ function readFile(flag, file, limits = LIMITS, keep = false) {
   }
   let kept = false;
   try {
-    // The file opened is the one looked at, or another put in its place.
-    const stat = fs.fstatSync(fd);
+    // The file opened is the one looked at, or another put in its place,
+    // and it keeps the rules itself.
+    const stat = fs.fstatSync(fd, { bigint: true });
     if (stat.dev !== before.dev || stat.ino !== before.ino) throw new ArgumentError(`${named} changed while it was opened, so it is not read`);
+    rules(stat);
     // Read to its end, one byte past the bound at most: a file that grew
     // past it since it was looked at is refused as one that was past it.
     const chunks = [];
@@ -251,57 +307,136 @@ function readFile(flag, file, limits = LIMITS, keep = false) {
     for (;;) {
       const buf = Buffer.alloc(Math.min(65536, limits.bytes + 1 - got));
       if (!buf.length) break;
-      const n = fs.readSync(fd, buf, 0, buf.length, null);
+      let n;
+      try {
+        n = fs.readSync(fd, buf, 0, buf.length, null);
+      } catch (err) {
+        throw cannotRead(err, file);
+      }
       if (!n) break;
       chunks.push(buf.subarray(0, n));
       got += n;
     }
     if (got > limits.bytes) throw new ArgumentError(`${named} holds more than the ${mib(limits.bytes)} any parameters may hold`);
+    const text = utf8(Buffer.concat(chunks));
+    if (text === null) throw new ArgumentError(`${named} is not UTF-8 text: ${HOW}`);
     kept = keep;
-    return { text: Buffer.concat(chunks).toString("utf8"), fd: keep ? fd : null };
+    return { text, fd: keep ? fd : null, stat };
   } finally {
     if (!kept) fs.closeSync(fd);
   }
 }
 
-// --params-once's file, removed once the kit has taken its parameters. The
-// descriptor read from is held from the read to the end of the removal,
-// which keeps the file's inode taken, so no file made meanwhile can have
-// its number, as ext4 gives a freed one again at once. Right before the
-// removal the name is looked at again: the file goes only while the name
-// gives that same file (its dev and ino) as its one name, as a second name
-// (a hard link) would keep the parameters after this one went; anything
-// else refuses the run and is left as it is, and the refusal says so
-// (`told`, as takeParams adds nothing). Whatever takes the name in the
-// instant between that look and the removal is out of reach of any look,
-// and is what the removal takes away: the count of the file's names after
-// it tells. Where the name removed was the file's, the file read has no
-// name left (nlink 0); where it still has one, the name removed was
-// another file's, and the run is refused, saying so. Windows keeps a file
-// removed while it is open, and its name, until it is closed, so the count
-// is not read there.
-function removeFile(flag, file, fd) {
+// --params-once's file, removed once the kit has taken its parameters, by a
+// way that holds on any disk however it removes an open file. The
+// descriptor read from is held from the read to the end, which keeps the
+// file's inode taken, so no file made meanwhile can have its number.
+//
+// 1. The name must still give the file held, and the file be as it was
+//    read (`read`, the descriptor's stat then): its one name (a hard link
+//    would keep the parameters once this one went), its size and its times
+//    (a file written anew in place keeps its inode). The name is looked at
+//    for itself, as a disk that hides a removed open file, as FUSE does,
+//    keeps its count of names at 1.
+// 2. The name is moved aside, by rename(), to a private name in the same
+//    folder that nobody can guess or make first: `.<name>.params-` and 32
+//    hex digits of crypto.randomBytes, drawn again while a file has it, as
+//    rename() replaces a name that is there.
+// 3. What the private name holds is looked at, and removed only where it is
+//    the file held: a regular file of its dev and ino, one name, and the
+//    size and the time of its contents read (its change time moves with
+//    the rename). Whatever took the name in any instant before the rename
+//    is what was moved aside, and nothing is removed but the file read.
+// 4. Anything else is put back with link(), never rename(): link() fails
+//    where the name is taken again, so a file someone put there meanwhile
+//    is never replaced; then the private name is removed. Where link()
+//    fails (the name taken again, or a folder, which takes no link), what
+//    was moved aside stays at the private name, and the refusal says so.
+//
+// What changes at the private name between that look and the removal is
+// out of reach of any look; its name is unguessable, so only a program
+// that watches the folder can find it. Nothing is read after the removal:
+// a disk that keeps an open file under a hidden name until it is closed,
+// as FUSE does (.fuse_hidden) and NFS (.nfs), still counts its name then,
+// and the caller closes the descriptor right after, which takes it away.
+// Windows: Node opens a file with FILE_SHARE_DELETE, so an open file can be
+// renamed and removed there, NTFS gives hard links and a file id as its
+// ino (a bigint), and a file removed while open goes once it is closed; a
+// step that fails there refuses the run and keeps the file, and nothing
+// falls back to a removal that was not looked at.
+// Each refusal is `told`, as takeParams adds nothing, and claims only what
+// is so: "left as it was" where the name gives what was there.
+function removeFile(flag, file, fd, read) {
   const named = `${flag} ${cut(file)}`;
   const refuse = (words) => Object.assign(new ArgumentError(`${named} ${words}`), { told: true });
-  const held = fs.fstatSync(fd);
+  const left = `${cut(file)} was left as it was`;
+  const advice = ": --params-once removes its file once it takes the parameters, so give one in a folder you may write to, or keep the file with --params";
+  const cannot = (err) => `could not be removed (${why(err)}), so the run is refused`;
+  const gone = "was taken away while it was read, so the run is refused";
+  const changed = `changed while it was read, so the run is refused`;
+  const linked = "has another name too, a hard link that would keep the parameters once this name went, so the run is refused";
+  const rewritten = "was changed while it was read, so the run is refused";
+  const mine = (st) => st.dev === read.dev && st.ino === read.ino;
+  const asRead = (st) => st.size === read.size && st.mtimeNs === read.mtimeNs;
+  // 1.
+  const held = fs.fstatSync(fd, { bigint: true });
   let now;
   try {
-    now = fs.lstatSync(file);
+    now = fs.lstatSync(file, { bigint: true });
   } catch (err) {
     // No file found at the name: nothing is said of what became of one.
-    throw refuse(err.code === "ENOENT" || err.code === "ENOTDIR" ? "was taken away while it was read, so the run is refused" : `could not be looked at again (${why(err, true)}), so the run is refused`);
+    throw refuse(err.code === "ENOENT" || err.code === "ENOTDIR" ? gone : `could not be looked at again (${why(err, true)}), so the run is refused`);
   }
-  // The same dev and ino as the file held: that very file, as no other
-  // can have its number while it is held, a link or a folder none.
-  if (now.dev !== held.dev || now.ino !== held.ino) throw refuse(`changed while it was read, so the run is refused, and ${cut(file)} was left as it was`);
-  if (held.nlink !== 1) throw refuse(`has another name too, a hard link that would keep the parameters once this name went, so the run is refused, and ${cut(file)} was left as it was`);
+  if (!mine(now)) throw refuse(`${changed}, and ${left}`);
+  if (held.nlink !== 1n) throw refuse(`${linked}, and ${left}`);
+  if (!asRead(held) || held.ctimeNs !== read.ctimeNs) throw refuse(`${rewritten}, and ${left}`);
+  // 2.
+  const dir = path.dirname(file);
+  const base = Array.from(path.basename(file)).slice(0, 64).join("");
+  let aside = null;
+  for (let tries = 0; tries < 8 && aside === null; tries++) {
+    const name = path.join(dir, `.${base}.params-${crypto.randomBytes(16).toString("hex")}`);
+    if (!there(name)) aside = name;
+  }
+  if (aside === null) throw refuse(`could not be moved aside to be removed, so the run is refused, and ${left}`);
   try {
-    fs.unlinkSync(file);
+    fs.renameSync(file, aside);
   } catch (err) {
-    if (err.code === "ENOENT") throw refuse("was taken away while it was read, so the run is refused");
-    throw refuse(`could not be removed (${why(err)}), so the run is refused, and ${cut(file)} was left as it was: --params-once removes its file once it takes the parameters, so give one in a folder you may write to, or keep the file with --params`);
+    throw refuse(err.code === "ENOENT" || err.code === "ENOTDIR" ? gone : `${cannot(err)}, and ${left}${advice}`);
   }
-  if (process.platform !== "win32" && fs.fstatSync(fd).nlink !== 0) throw refuse("was replaced by another file in the instant before its removal, and that file was removed in its place, so the run is refused: the file of parameters read was left as it was, under the other name it has");
+  // 3.
+  const away = `the name ${path.basename(aside)} beside it`;
+  let got;
+  try {
+    got = fs.lstatSync(aside, { bigint: true });
+  } catch (err) {
+    throw refuse(err.code === "ENOENT" ? gone : `could not be looked at once moved aside (${why(err)}), so the run is refused, and what was at its name was left under ${away}`);
+  }
+  const words = !mine(got) ? changed : got.nlink !== 1n ? linked : !asRead(got) ? rewritten : null;
+  if (words === null) {
+    try {
+      fs.unlinkSync(aside);
+      return;
+    } catch (err) {
+      // Not removed: put back, as anything else is.
+      return putBack(cannot(err), advice);
+    }
+  }
+  return putBack(words);
+  // 4.
+  function putBack(said, after = "") {
+    try {
+      fs.linkSync(aside, file);
+    } catch (err) {
+      throw refuse(`${said}, and what was at its name was left under ${away}${err.code === "EEXIST" ? ", as the name was taken again meanwhile" : `, as it could not be linked back (${why(err)})`}${after}`);
+    }
+    try {
+      fs.unlinkSync(aside);
+    } catch {
+      // Both names stay, the file back at its own.
+    }
+    throw refuse(`${said}, and ${left}${after}`);
+  }
 }
 
 // What one pass over a text that starts as an object tells before
@@ -409,21 +544,24 @@ async function takeParams(form, take, limits = LIMITS) {
   try {
     let text;
     let source;
+    let stat = null;
     if (form.flag === "--params" && form.value === "-") {
       text = await readInput(limits);
       if (!text.trim()) throw new ArgumentError(`--params - read ${text ? "nothing but white space" : "nothing"} on stdin: ${HOW}`);
       source = "What --params - read on stdin";
     } else {
-      ({ text, fd: held } = readFile(form.flag, form.value, limits, once));
+      ({ text, fd: held, stat } = readFile(form.flag, form.value, limits, once));
       source = `${form.flag} ${cut(form.value)}`;
     }
     const taken = take(parsed(text, source));
-    if (once) removeFile(form.flag, form.value, held);
+    if (once) removeFile(form.flag, form.value, held, stat);
     return taken;
   } catch (err) {
     if (once && !err.told && !err.missing) err.message = leftWords(err.message, form.value);
     throw err;
   } finally {
+    // Closed at once: a disk that keeps a removed open file under a hidden
+    // name, as FUSE and NFS do, takes it away now.
     if (held !== null) fs.closeSync(held);
   }
 }
@@ -438,7 +576,11 @@ const removedWords = (message, form) => (form && form.flag === "--params-once" ?
 // slowly leaves it, refuses a write with EAGAIN, and the rest was lost. It
 // waits a little and writes on until all of it went, giving up only once
 // the reader has taken nothing for `wait` ms, as one that never reads would
-// hold the process without end. Gives whether all of it went.
+// hold the process without end. Gives whether all of it went. It gives up
+// only on a descriptor that does not wait: Node makes a pipe's descriptor
+// so only once process.stdout or process.stderr is first touched, so a
+// kit touches both first thing in main (its EPIPE listeners do), or a
+// write to a full pipe waits for the reader without end.
 function writeAll(fd, text, wait = 10000) {
   const buf = Buffer.from(String(text));
   const pause = new Int32Array(new SharedArrayBuffer(4));
@@ -455,4 +597,26 @@ function writeAll(fd, text, wait = 10000) {
   return true;
 }
 
-module.exports = { spellingAt, paramsForm, takeParams, removedWords, writeAll, readInput, readFile, removeFile, parsed, outOfBounds, why, cut, cutJson, LIMITS, DEEPEST, MEMBERS, VALUES };
+// Where main ends by process.exitCode, with output still held for a reader
+// that takes none of it: the process ends anyway once the reader has taken
+// nothing for `wait` ms, as writeAll() gives up, where it would wait for
+// the reader without end. What a stream has yet to write is told by its
+// handle's write queue, which falls as a reader takes the bytes, and by
+// what the stream itself holds; a timer that keeps nothing alive looks at
+// them, and goes once all is written.
+function endInTime(streams = [process.stdout, process.stderr], wait = 10000) {
+  const state = () => streams.map((stream) => `${stream.writableLength}:${stream._handle ? stream._handle.writeQueueSize : ""}`).join(" ");
+  let last = state();
+  let since = Date.now();
+  const timer = setInterval(() => {
+    if (streams.every((stream) => !stream.writableLength)) return clearInterval(timer);
+    const now = state();
+    if (now !== last) {
+      last = now;
+      since = Date.now();
+    } else if (Date.now() - since >= wait) process.exit();
+  }, 200);
+  timer.unref();
+}
+
+module.exports = { spellingAt, paramsForm, takeParams, removedWords, writeAll, endInTime, readInput, readFile, removeFile, parsed, outOfBounds, why, cut, cutJson, LIMITS, DEEPEST, MEMBERS, VALUES };

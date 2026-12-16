@@ -8,6 +8,7 @@
 // --params-once file has to be gone before the first.
 
 const fs = require("node:fs");
+const path = require("node:path");
 const cp = require("node:child_process");
 
 const watch = process.env.SPAWNED_WATCH;
@@ -24,7 +25,10 @@ for (const name of ["spawn", "spawnSync", "execFile", "execFileSync", "exec", "e
 // are those Node makes to load the kit's modules: every other look at a
 // name, a folder's real name among them, is.
 const kit = __dirname.replace(/test[\\/]fixtures$/, "skills");
-const noted = (what) => what !== log && what !== watch && !what.startsWith(kit);
+// The removal's own looks at the private name it moves the file to
+// (lib/params.js removeFile()) are the file of parameters too.
+const aside = path.join(path.dirname(watch), `.${path.basename(watch)}.params-`);
+const noted = (what) => what !== log && what !== watch && !what.startsWith(aside) && !what.startsWith(kit);
 for (const name of ["existsSync", "statSync", "lstatSync", "readdirSync", "opendirSync", "mkdirSync", "mkdtempSync", "accessSync", "readFileSync", "writeFileSync", "renameSync", "rmSync", "readlinkSync", "realpathSync"]) {
   const original = fs[name];
   fs[name] = function (...args) {
