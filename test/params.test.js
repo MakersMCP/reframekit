@@ -408,6 +408,23 @@ test("a --params-once file whose parameters the kit takes is gone before the run
   assert.ok(fs.existsSync(path.join(checked, "CHECK.md")));
 });
 
+test("a check of the world, as the run's paths named from the folder it was started in through their real names, comes once a --params-once file is gone, and its refusal says the file was removed: --out through a link outside that folder to one whose real name holds an escape", { skip: process.platform === "win32" }, () => {
+  const top = path.join(dir, "world");
+  const start = path.join(top, "start");
+  const real = path.join(top, "real\u001bfolder");
+  fs.mkdirSync(start, { recursive: true });
+  fs.mkdirSync(real);
+  fs.symlinkSync(real, path.join(top, "outlink"));
+  const out = path.join("..", "outlink", "out");
+  const file = path.join(start, "job.json");
+  fs.writeFileSync(file, JSON.stringify({ video: fixture("twoShots"), for: "180x320", plan: true, out }));
+  const r = kit(["--params-once", file], { cwd: start });
+  assert.equal(r.status, 2, r.stderr);
+  assert.equal(r.stderr, `reframekit: --out, ${out}, named from the folder the run was started in as ${path.join("..", "real\\x1bfolder", "out")}, holds a line break or a control character (U+001B), which reframekit prints as it is: give another folder, and ${asNamed(file)} was removed.\n`);
+  assert.ok(!fs.existsSync(file));
+  assert.deepEqual(fs.readdirSync(real), []);
+});
+
 test("a file --params-once refuses is left as it was, byte for byte, and the refusal says so: a video and the kit's own crop.json, edited by hand, and check.json given there by mistake, a text that is no JSON, no object or nested too deep, a member no option has and a value out of bounds, on stderr and in JSON", () => {
   // A video, and the files a plan and a check write, as an assistant could
   // give one of them by mistake.

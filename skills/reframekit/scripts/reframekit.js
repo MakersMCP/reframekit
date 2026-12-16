@@ -141,33 +141,55 @@ const { toJson } = require("./lib/json");
 // What a character of UNPRINTABLE is, in the words makersmcp says it in.
 const kindOf = (c) => (/[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/.test(c) ? "a bidi control" : /[\u{e0000}-\u{e007f}]/u.test(c) ? "a tag character" : /\p{Cs}/u.test(c) ? "a lone half of a surrogate pair" : "a line break or a control character");
 
-// Before any work, the dry run's too: refuses a path given that holds a
-// character of UNPRINTABLE, as it was given, and for the video, --out and
-// --brand also as the run reframekit suggests names it, from the folder
-// the run was started in, where a folder outside that one is named by its
-// real name (folder.js fromStart()). The refusal names the option, writes
-// the path with those characters as escapes, and says to rename what
-// holds one or to give another folder. --cuts given as seconds is no path.
-function printable(options) {
-  const { fromStart } = require("./lib/folder");
+// The paths a run or a check is given, with what each is and how to mend
+// one that holds a character reframekit refuses: `run` marks the video,
+// --out and --brand, which the run to render again names from the folder
+// the run was started in. --cuts given as seconds is no path.
+function givenPaths(options) {
   const file = "rename it, or the folder on its path that holds it, or copy it to a path without it";
   const folder = "give another folder";
   const cuts = options.cuts !== undefined && !SECONDS_LIST.test(options.cuts) ? options.cuts : undefined;
-  const paths =
-    options.command === "check"
-      ? [["The folder or file to check", options.target, file], ["--out", options.out, folder], ["--captions", options.captions, file]]
-      : [["The video", options.video, file, true], ["--out", options.out, folder, true], ["--brand", options.brand, file, true], ["--crop", options.crop, file], ["--steps", options.steps, file], ["--cuts", cuts, file]];
-  for (const [what, given, fix, run] of paths) {
+  return options.command === "check"
+    ? [["The folder or file to check", options.target, file], ["--out", options.out, folder], ["--captions", options.captions, file]]
+    : [["The video", options.video, file, true], ["--out", options.out, folder, true], ["--brand", options.brand, file, true], ["--crop", options.crop, file], ["--steps", options.steps, file], ["--cuts", cuts, file]];
+}
+
+// The refusal of a path whose form `p` holds a character of UNPRINTABLE,
+// which names the option, writes the path with those characters as
+// escapes, and says to rename what holds one or to give another folder.
+function unprintable(what, given, p, fix) {
+  const [c] = UNPRINTABLE.exec(p) || [];
+  if (c === undefined) return null;
+  const code = `U+${c.codePointAt(0).toString(16).toUpperCase().padStart(4, "0")}`;
+  const named = p === given ? `${what}, ${escaped(given)},` : `${what}, ${escaped(given)}, named from the folder the run was started in as ${escaped(p)},`;
+  return new Error(`${named} holds ${kindOf(c)} (${code}), which reframekit prints as it is: ${fix}.`);
+}
+
+// Before any work, the dry run's too: refuses a path given that holds a
+// character of UNPRINTABLE, as it was given. A check of the value's form
+// alone, which looks at nothing on the disk, so build() makes it, before a
+// --params-once file is removed.
+function printable(options) {
+  for (const [what, given, fix] of givenPaths(options)) {
     if (typeof given !== "string") continue;
-    const forms = [given];
-    if (run && !UNPRINTABLE.test(given)) forms.push(fromStart(given));
-    for (const p of forms) {
-      const [c] = UNPRINTABLE.exec(p) || [];
-      if (c === undefined) continue;
-      const code = `U+${c.codePointAt(0).toString(16).toUpperCase().padStart(4, "0")}`;
-      const named = p === given ? `${what}, ${escaped(given)},` : `${what}, ${escaped(given)}, named from the folder the run was started in as ${escaped(p)},`;
-      throw new Error(`${named} holds ${kindOf(c)} (${code}), which reframekit prints as it is: ${fix}.`);
-    }
+    const err = unprintable(what, given, given, fix);
+    if (err) throw err;
+  }
+}
+
+// The same for the video, --out and --brand as the run reframekit
+// suggests names them, from the folder the run was started in, where a
+// folder outside that one is named by its real name (folder.js
+// fromStart()), which a link on the way can give a character the given
+// path does not hold. A check of the world: it reads the real names of
+// the start folder and of the folders on the way, so main makes it once
+// the parameters are taken and a --params-once file is gone.
+function printableFromStart(options) {
+  const { fromStart } = require("./lib/folder");
+  for (const [what, given, fix, run] of givenPaths(options)) {
+    if (typeof given !== "string" || !run) continue;
+    const err = unprintable(what, given, fromStart(given), fix);
+    if (err) throw err;
   }
 }
 
@@ -593,6 +615,8 @@ async function main() {
   // A run made with one of the parameters' spellings, which a program or an
   // assistant writes: its refusals come without the usage of the flags.
   const params = spellingAt(argv, VALUED) >= 0;
+  // Whether the parameters were taken, and a --params-once file is gone.
+  let taken = false;
   try {
     // The parameters as one JSON object, read and taken before any other
     // work: a --params-once file goes once they are taken, before the
@@ -604,7 +628,12 @@ async function main() {
         json = object.json === true;
         return build(readObject(object));
       });
+      taken = true;
     } else options = parse(argv);
+    // The checks of the world come once the parameters are taken: no name
+    // on the disk but the file of parameters is looked at before a
+    // --params-once file is gone.
+    if (!options.help && !options.version) printableFromStart(options);
   } catch (err) {
     // Asked for JSON, a caller reading stdout gets a wrong argument as JSON
     // too, as it gets any other failure. The usage of the flags follows on
@@ -612,8 +641,10 @@ async function main() {
     // and not after one made with the parameters.
     // The process ends once both are written, as a reader that reads
     // slowly gets all of a refusal (an exit here cut stdout at 64 KiB).
-    if (json) process.stdout.write(toJson({ ok: false, error: escaped(err.message) }) + "\n");
-    process.stderr.write(params ? `${terminal(`reframekit: ${err.message}`)}\n` : `${terminal(`reframekit: ${err.message}`)}\n\n${USAGE}\n`);
+    // Refused once a --params-once file was removed: the words say so.
+    const message = taken ? removedWords(err.message, form) : err.message;
+    if (json) process.stdout.write(toJson({ ok: false, error: escaped(message) }) + "\n");
+    process.stderr.write(params ? `${terminal(`reframekit: ${message}`)}\n` : `${terminal(`reframekit: ${message}`)}\n\n${USAGE}\n`);
     process.exitCode = 2;
     return;
   }

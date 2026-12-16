@@ -1,11 +1,11 @@
 "use strict";
 
 // Loaded with --require before the kit: each time the run starts a program,
-// through any of child_process's ways, or looks at a folder or a file on
-// the disk, by any of the calls below that a run makes for its folder, its
-// video and its other files, notes whether the file SPAWNED_WATCH names is
-// still there, a line in the file SPAWNED_LOG names. A --params-once file
-// has to be gone before the first.
+// through any of child_process's ways, or looks at a name on the disk, by
+// any of the calls below that a run makes for its folder, its video, its
+// other files and their real names, notes whether the file SPAWNED_WATCH
+// names is still there, a line in the file SPAWNED_LOG names. A
+// --params-once file has to be gone before the first.
 
 const fs = require("node:fs");
 const cp = require("node:child_process");
@@ -20,14 +20,24 @@ for (const name of ["spawn", "spawnSync", "execFile", "execFileSync", "exec", "e
     return original.apply(this, args);
   };
 }
-// The looks the kit's own reads of its parameters make (lstatSync,
-// openSync, fstatSync, readSync, closeSync, unlinkSync) are not among
-// these, nor are those Node makes to load the kit's modules.
-for (const name of ["existsSync", "statSync", "readdirSync", "opendirSync", "mkdirSync", "mkdtempSync", "accessSync", "readFileSync", "writeFileSync", "renameSync", "rmSync"]) {
+// The looks at the file of parameters itself are not among these, nor
+// are those Node makes to load the kit's modules: every other look at a
+// name, a folder's real name among them, is.
+const kit = __dirname.replace(/test[\\/]fixtures$/, "skills");
+const noted = (what) => what !== log && what !== watch && !what.startsWith(kit);
+for (const name of ["existsSync", "statSync", "lstatSync", "readdirSync", "opendirSync", "mkdirSync", "mkdtempSync", "accessSync", "readFileSync", "writeFileSync", "renameSync", "rmSync", "readlinkSync", "realpathSync"]) {
   const original = fs[name];
   fs[name] = function (...args) {
     const what = String(args[0]);
-    if (what !== log && what !== watch && !what.startsWith(__dirname.replace(/test[\\/]fixtures$/, "skills"))) note(name, what);
+    if (noted(what)) note(name, what);
     return original.apply(this, args);
   };
+  if (name === "realpathSync") {
+    const native = original.native;
+    fs.realpathSync.native = function (...args) {
+      const what = String(args[0]);
+      if (noted(what)) note("realpathSync.native", what);
+      return native.apply(this, args);
+    };
+  }
 }
