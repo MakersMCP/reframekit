@@ -13,7 +13,7 @@ const crypto = require("node:crypto");
 const { probe, measureLength } = require("./ffmpeg");
 const { SOURCES, placeFor, parsePlaces, NAMES, PLACES, shapeOf, safeAreaFor } = require("./places");
 const { readCaptions, boxesFor } = require("./captions");
-const { slug, readJson, marked, pathFrom, real, unwritable, reportWritten, firstMissing, removeCreated, turn, WHY } = require("./folder");
+const { slug, readJson, readText, marked, pathFrom, real, unwritable, reportWritten, firstMissing, removeCreated, turn, WHY } = require("./folder");
 const { layoutOf, cutText, strayText, MOST } = require("./mp4");
 const { whereItBreaks } = require("./json");
 const { md } = require("./text");
@@ -321,9 +321,11 @@ function listedFiles(formats, places = null) {
   let raw;
   let text;
   try {
-    text = fs.readFileSync(formats, "utf8");
+    // As a regular file, opened without waiting, so a named pipe put there
+    // as formats.json holds no check.
+    text = readText(formats);
   } catch (err) {
-    throw new Error(`Cannot read ${formats}: ${err.code === "ENOENT" ? "no such file" : err.code === "EISDIR" ? "it is a folder" : err.message}`);
+    throw new Error(`Cannot read ${formats}: ${err.code === "ENOENT" || err.code === "ENOTDIR" ? "no such file" : err.code === "EISDIR" || err.code === "ENOTFILE" || err.code === "EFBIG" ? err.message : WHY[err.code] || err.message}`);
   }
   // Where it breaks, and none of what it holds (kit lessons 3.25).
   try {

@@ -898,6 +898,48 @@ test("a hidden folder whose owner file names no reframekit run going on is remov
   }
 });
 
+test("an owner file that is no regular file, a named pipe or a link to /dev/zero, holds no run and fills no memory, nor does a formats.json or a check.json that is a named pipe: each is passed over or refused in words, within a time bound and, for /dev/zero, a hard cap of 3 GB of address space", { skip: process.platform !== "linux" }, () => {
+  const out = outDir("odd-owner");
+  assert.equal(cli([fixture("twoShots"), "--for", "180x320", "--plan", "--out", out]).status, 0);
+  const pipe = path.join(out, ".reframekit-pipe0001");
+  fs.mkdirSync(pipe);
+  assert.equal(spawnSync("mkfifo", [path.join(pipe, ".owner")]).status, 0);
+  const zero = path.join(out, ".reframekit-zero0001");
+  fs.mkdirSync(zero);
+  fs.symlinkSync("/dev/zero", path.join(zero, ".owner"));
+  // Under a cap of the address space, so a read of /dev/zero ends there
+  // and never takes the machine's memory, and killed after a minute.
+  const capped = (args) => spawnSync("sh", ["-c", 'ulimit -v 3000000; exec "$0" "$@"', process.execPath, CLI, ...args], { cwd: dir, encoding: "utf8", timeout: 60000, killSignal: "SIGKILL" });
+  for (const args of [[fixture("twoShots"), "--for", "180x320", "--plan", "--out", out, "--dry-run", "--json"], [fixture("twoShots"), "--for", "180x320", "--plan", "--out", out]]) {
+    const r = capped(args);
+    assert.equal(r.signal, null, `${args.join(" ")}: held`);
+    assert.equal(r.status, 0, `${args.join(" ")}: ${r.stderr}`);
+  }
+  // Neither is a run's: left for the person to take, as a hidden folder
+  // without its owner file is.
+  assert.ok(fs.lstatSync(path.join(pipe, ".owner")).isFIFO());
+  assert.ok(fs.lstatSync(path.join(zero, ".owner")).isSymbolicLink());
+  // A formats.json that is a named pipe in a folder a run or a check
+  // goes to, and a check.json there.
+  const fifoFolder = outDir("odd-formats");
+  fs.mkdirSync(fifoFolder);
+  assert.equal(spawnSync("mkfifo", [path.join(fifoFolder, "formats.json")]).status, 0);
+  const run = capped([fixture("twoShots"), "--for", "180x320", "--plan", "--out", fifoFolder]);
+  assert.equal(run.signal, null, "run: held");
+  assert.equal(run.status, 1, run.stderr);
+  assert.match(run.stderr, /is not empty and holds no earlier reframekit run|formats\.json in .* is not a file reframekit wrote/);
+  const check = capped(["check", fifoFolder]);
+  assert.equal(check.signal, null, "check: held");
+  assert.equal(check.status, 1, check.stderr);
+  assert.match(check.stderr, /^reframekit: Cannot read .*formats\.json: it is no regular file$/m);
+  const checked = outDir("odd-check");
+  fs.mkdirSync(checked);
+  assert.equal(spawnSync("mkfifo", [path.join(checked, "check.json")]).status, 0);
+  const report = capped(["check", fixture("twoShots"), "--for", "tiktok", "--out", checked]);
+  assert.equal(report.signal, null, "check.json: held");
+  assert.equal(report.status, 1, report.stderr);
+});
+
 test("a run going on in a folder stops a run there however the folder is named, through a link or as it was given", { skip: process.platform === "win32" }, () => {
   const real = outDir("busy-real");
   assert.equal(cli([fixture("twoShots"), "--for", "360x640", "--plan", "--out", real]).status, 0);

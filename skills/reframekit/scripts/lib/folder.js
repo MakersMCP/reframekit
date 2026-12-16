@@ -89,13 +89,43 @@ function slug(file) {
 
 const defaultOut = (video) => `reframekit-${slug(video)}`;
 
-function readJson(file) {
+// A JSON file of a folder, as a run reads its own files there (a
+// formats.json, a crop.json, a check.json, a hidden folder's .owner): read
+// only as a regular file of `most` bytes at most, opened without waiting,
+// so a named pipe or a device put there under such a name, or a link to
+// one, neither holds a run nor fills its memory, where a named pipe as an
+// .owner held every run and dry run in the folder and a link to /dev/zero
+// took one to 19.7 GB. With `follow` false a link is not followed, as for
+// an .owner, which a run writes as a file of a few hundred bytes. Gives
+// what JSON.parse makes of it, or null for anything else.
+const JSON_MOST = 64 * 1048576;
+const OWNER_MOST = 4096;
+// The text of such a file, or an error: the system's, or one whose code is
+// ENOTFILE for a folder, a named pipe, a socket or a device, or EFBIG for
+// a file past `most` bytes, read one byte past that at most.
+function readText(file, { follow = true, most = JSON_MOST } = {}) {
+  const { O_RDONLY, O_NOFOLLOW = 0, O_NONBLOCK = 0 } = fs.constants;
+  const fd = fs.openSync(file, O_RDONLY | O_NONBLOCK | (follow ? 0 : O_NOFOLLOW));
   try {
-    return JSON.parse(fs.readFileSync(file, "utf8"));
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile()) throw Object.assign(new Error(stat.isDirectory() ? "it is a folder" : "it is no regular file"), { code: stat.isDirectory() ? "EISDIR" : "ENOTFILE" });
+    const buf = Buffer.alloc(Math.min(stat.size, most) + 1);
+    let got = 0;
+    for (let n; got < buf.length && (n = fs.readSync(fd, buf, got, buf.length - got, null)) > 0; ) got += n;
+    if (got > most) throw Object.assign(new Error(`it holds more than ${Math.round(most / 1048576)} MiB`), { code: "EFBIG" });
+    return buf.subarray(0, got).toString("utf8");
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+function readJson(file, how = {}) {
+  try {
+    return JSON.parse(readText(file, how));
   } catch {
     return null;
   }
 }
+const readOwner = (file) => readJson(file, { follow: false, most: OWNER_MOST });
 
 const marked = (raw) => Boolean(raw) && typeof raw === "object" && !Array.isArray(raw) && "reframekit" in raw;
 
@@ -525,7 +555,7 @@ function stagesIn(folder) {
 // owner file with the hidden folder's name (`stage`).
 function running(folder) {
   const names = stagesIn(folder);
-  return names.map((name) => ({ name, owner: readJson(path.join(folder, name, ".owner")) })).filter((x) => going(x.owner)).map((x) => ({ ...x.owner, stage: x.name }));
+  return names.map((name) => ({ name, owner: readOwner(path.join(folder, name, ".owner")) })).filter((x) => going(x.owner)).map((x) => ({ ...x.owner, stage: x.name }));
 }
 
 // The hidden folders runs left in `folder`: those of runs still going on
@@ -535,7 +565,7 @@ function sweep(folder) {
   const live = [];
   for (const name of stagesIn(folder)) {
     const at = path.join(folder, name);
-    const owner = readJson(path.join(at, ".owner"));
+    const owner = readOwner(path.join(at, ".owner"));
     // One without its owner file is a run's finished files kept after a
     // failed move; it is left for the person to take. One of another
     // machine, as on a shared disk, is left too.
@@ -1015,4 +1045,4 @@ function finishStage(rec, remove = [], folder = null) {
   unguard();
 }
 
-module.exports = { slug, defaultOut, digestOf, handMade, survey, claim, wouldClaim, checkWritable, unwritable, WHY, CHECKS, SYSTEM, SIGNALS, guard, turn, openStage, finishStage, drop, sweep, running, startOf, readJson, marked, printOf, printOfBytes, sizeOf, folded, pathFrom, fromStart, real, idOf, reportWritten, firstMissing, removeCreated, SHEET, STAGE };
+module.exports = { slug, defaultOut, digestOf, handMade, survey, claim, wouldClaim, checkWritable, unwritable, WHY, CHECKS, SYSTEM, SIGNALS, guard, turn, openStage, finishStage, drop, sweep, running, startOf, readText, readJson, readOwner, marked, printOf, printOfBytes, sizeOf, folded, pathFrom, fromStart, real, idOf, reportWritten, firstMissing, removeCreated, SHEET, STAGE };
