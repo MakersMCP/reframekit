@@ -33,13 +33,16 @@ const HOW = 'give the parameters as one JSON object, like {"video": "film.mp4", 
 const LIMITS = { bytes: 64 * 1048576, wait: 120000 };
 const LONGEST_TIMER = 2 ** 31 - 1;
 const SPELLINGS = new Set(["--params", "--params-once"]);
-// The deepest lists and objects nest in the parameters, and the most
-// members their object holds: no kit's go past two levels (an object that
-// holds a list) or past 64 members. JSON.parse of 60 MB of brackets took
-// 15 s and 3.2 GB before the refusal, and of 64 MiB of 5.2 million
-// members 27 s and 1.56 GB (musicfit's verify).
+// The deepest lists and objects nest in the parameters, the most members
+// their object holds and the most values in all, each string, number,
+// true, false, null, list and object one: no kit's go past two levels (an
+// object that holds a list), past 64 members or near 65,536 values.
+// JSON.parse of 60 MB of brackets took 15 s and 3.2 GB before the
+// refusal, of 64 MiB of 5.2 million members 27 s and 1.56 GB (musicfit's
+// verify), and of a list of 20 million empty objects 22 s and 1.9 GB.
 const DEEPEST = 8;
 const MEMBERS = 64;
+const VALUES = 65536;
 
 // A value as a message shows it: on one line, cut at a code point after
 // `most` characters, so a value of a megabyte prints no megabyte. Only the
@@ -176,30 +179,51 @@ function readInput(limits = LIMITS) {
       chunks.push(chunk);
     });
     input.on("end", () => end(null, Buffer.concat(chunks).toString("utf8")));
-    input.on("error", (err) => end(new ArgumentError(`--params - could not read stdin (${err.code || err.message})`)));
+    input.on("error", (err) => end(new ArgumentError(`--params - could not read stdin (${why(err)})`)));
   });
 }
 
-// What the system said of a file it would not give, in words.
-const why = (err) => (err.code === "ENOENT" || err.code === "ENOTDIR" ? "no such file" : err.code === "ENAMETOOLONG" ? "its name is too long" : err.code === "EACCES" || err.code === "EPERM" ? "permission denied" : err.code === "ELOOP" ? "it is a link" : err.code || err.message);
+// What the system said of a file it would not give or take away, in words,
+// never a bare code. A loop of links met on the way to a name, as a look
+// at the name itself (lstat) meets it, is told from a link at the name, as
+// opening it without following one is refused.
+const WORDS = {
+  ENOENT: "no such file",
+  ENOTDIR: "no such file",
+  ENAMETOOLONG: "its name is too long",
+  EACCES: "permission denied",
+  EPERM: "permission denied",
+  EISDIR: "it is a folder",
+  EROFS: "the disk is read-only",
+  EBUSY: "it is in use",
+  ETXTBSY: "it is in use",
+  EIO: "the disk gave an error reading it",
+  EMFILE: "too many files are open",
+  ENFILE: "too many files are open",
+  ENOSPC: "no space is left on the disk",
+  EDQUOT: "the disk quota is used up",
+};
+const why = (err, onPath = false) => (err.code === "ELOOP" ? (onPath ? "its path goes round through links" : "it is a link") : WORDS[err.code] || (err.code ? `the system refused it (${err.code})` : String(err.message)));
 
-// A refusal of a file the system would not give: one that is not there,
-// as a name no file can have, is `missing`, which no word of what became
-// of it fits.
-const missing = (err) => Object.assign(new ArgumentError(`Cannot read ${err.file}: ${why(err)}`), { missing: ["ENOENT", "ENOTDIR", "ENAMETOOLONG"].includes(err.code) });
+// A refusal of a file the system would not give. Where no file was found
+// at the name, as when the first look at it fails, it is `missing`, and the
+// refusal claims nothing of what became of a file there.
+const cannotRead = (err, file, { onPath = false } = {}) => Object.assign(new ArgumentError(`Cannot read ${cut(file)}: ${why(err, onPath)}`), { missing: onPath || err.code === "ENOENT" || err.code === "ENOTDIR" });
 
 // A file of parameters, read as a regular file of the user who runs the
 // kit, without following a link and without waiting (kit lessons 3.2): a
 // link, a folder, a named pipe, a socket, a device, a file another user owns
 // and one past `bytes` are refused before any read. On Windows a file has no
-// owner the kit can tell, and that check is left out. Returns { text, stat }.
-function readFile(flag, file, limits = LIMITS) {
+// owner the kit can tell, and that check is left out. Returns { text, fd }:
+// with `keep`, as for --params-once, the descriptor stays open for
+// removeFile() and the caller closes it; else it is closed and fd is null.
+function readFile(flag, file, limits = LIMITS, keep = false) {
   const named = `${flag} ${cut(file)}`;
   let before;
   try {
     before = fs.lstatSync(file);
   } catch (err) {
-    throw missing(Object.assign(err, { file: cut(file) }));
+    throw cannotRead(err, file, { onPath: true });
   }
   if (before.isSymbolicLink()) throw new ArgumentError(`${named} is a link: give the file itself, which a link could lead away from`);
   if (before.isDirectory()) throw new ArgumentError(`${named} is a folder, not a file`);
@@ -213,8 +237,9 @@ function readFile(flag, file, limits = LIMITS) {
   try {
     fd = fs.openSync(file, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
   } catch (err) {
-    throw missing(Object.assign(err, { file: cut(file) }));
+    throw cannotRead(err, file);
   }
+  let kept = false;
   try {
     // The file opened is the one looked at, or another put in its place.
     const stat = fs.fstatSync(fd);
@@ -232,79 +257,131 @@ function readFile(flag, file, limits = LIMITS) {
       got += n;
     }
     if (got > limits.bytes) throw new ArgumentError(`${named} holds more than the ${mib(limits.bytes)} any parameters may hold`);
-    return { text: Buffer.concat(chunks).toString("utf8"), stat };
+    kept = keep;
+    return { text: Buffer.concat(chunks).toString("utf8"), fd: keep ? fd : null };
   } finally {
-    fs.closeSync(fd);
+    if (!kept) fs.closeSync(fd);
   }
 }
 
-// --params-once's file, removed once the kit has taken its parameters:
-// right before the removal the name is looked at again, and the file goes
-// only while the name still gives the file that was read; another put in
-// its place, or a file that cannot be removed, refuses the run and is left
-// as it is, and the refusal says so (`told`, as takeParams adds nothing).
-// A file taken away meanwhile refuses the run too, which leaves nothing.
-function removeFile(flag, file, stat) {
+// --params-once's file, removed once the kit has taken its parameters. The
+// descriptor read from is held from the read to the end of the removal,
+// which keeps the file's inode taken, so no file made meanwhile can have
+// its number, as ext4 gives a freed one again at once. Right before the
+// removal the name is looked at again: the file goes only while the name
+// gives that same file (its dev and ino) as its one name, as a second name
+// (a hard link) would keep the parameters after this one went; anything
+// else refuses the run and is left as it is, and the refusal says so
+// (`told`, as takeParams adds nothing). Whatever takes the name in the
+// instant between that look and the removal is out of reach of any look,
+// and is what the removal takes away: the count of the file's names after
+// it tells. Where the name removed was the file's, the file read has no
+// name left (nlink 0); where it still has one, the name removed was
+// another file's, and the run is refused, saying so. Windows keeps a file
+// removed while it is open, and its name, until it is closed, so the count
+// is not read there.
+function removeFile(flag, file, fd) {
   const named = `${flag} ${cut(file)}`;
-  let now = null;
+  const refuse = (words) => Object.assign(new ArgumentError(`${named} ${words}`), { told: true });
+  const held = fs.fstatSync(fd);
+  let now;
   try {
     now = fs.lstatSync(file);
-  } catch {
-    now = null;
+  } catch (err) {
+    // No file found at the name: nothing is said of what became of one.
+    throw refuse(err.code === "ENOENT" || err.code === "ENOTDIR" ? "was taken away while it was read, so the run is refused" : `could not be looked at again (${why(err, true)}), so the run is refused`);
   }
-  if (!now) throw Object.assign(new ArgumentError(`${named} was taken away while it was read, so the run is refused`), { told: true });
-  if (now.dev !== stat.dev || now.ino !== stat.ino) throw Object.assign(new ArgumentError(`${named} changed while it was read, so the run is refused, and ${cut(file)} was left as it was`), { told: true });
+  // The same dev and ino as the file held: that very file, as no other
+  // can have its number while it is held, a link or a folder none.
+  if (now.dev !== held.dev || now.ino !== held.ino) throw refuse(`changed while it was read, so the run is refused, and ${cut(file)} was left as it was`);
+  if (held.nlink !== 1) throw refuse(`has another name too, a hard link that would keep the parameters once this name went, so the run is refused, and ${cut(file)} was left as it was`);
   try {
     fs.unlinkSync(file);
   } catch (err) {
-    throw Object.assign(new ArgumentError(`${named} could not be removed (${why(err)}), so the run is refused, and ${cut(file)} was left as it was: --params-once removes its file once it takes the parameters, so give one in a folder you may write to, or keep the file with --params`), { told: true });
+    if (err.code === "ENOENT") throw refuse("was taken away while it was read, so the run is refused");
+    throw refuse(`could not be removed (${why(err)}), so the run is refused, and ${cut(file)} was left as it was: --params-once removes its file once it takes the parameters, so give one in a folder you may write to, or keep the file with --params`);
   }
+  if (process.platform !== "win32" && fs.fstatSync(fd).nlink !== 0) throw refuse("was replaced by another file in the instant before its removal, and that file was removed in its place, so the run is refused: the file of parameters read was left as it was, under the other name it has");
 }
 
-// What one pass over a text tells before JSON.parse meets it: "nested"
-// when it nests its lists and objects more than `deepest` levels, "members"
-// when the object it is holds more than `most` members, told by the colons
-// on its first level, else null. A bracket or a colon inside a string
-// counts for nothing, and an escaped quote or backslash ends no string: a
-// string is passed over to its closing quote by indexOf, and the next quote
-// ends it when no backslash stands before it, or an even run of them, which
-// escape each other. Each character is looked at once, or twice for a
-// backslash before a quote, so a string of 60 MB takes milliseconds.
-function outOfBounds(text, deepest = DEEPEST, most = MEMBERS) {
+// What one pass over a text that starts as an object tells before
+// JSON.parse meets it: "nested" when it nests its lists and objects more
+// than `deepest` levels, "members" when the object holds more than `most`
+// members, told by the colons on its first level, "values" when it holds
+// more than `values` values in all, each string, number, true, false,
+// null, list and object one, else null. A list or an object counts the
+// values in it by its commas and by its first value, so the count is the
+// values JSON.parse would make of the text. A bracket, a comma or a colon
+// inside a string counts for nothing, and an escaped quote or backslash
+// ends no string: a string is passed over to its next quote by indexOf,
+// while no backslash stands before that quote, and from its first
+// backslash on character by character, each escape two characters at a
+// time. The next backslash, once found, is kept until the pass is beyond
+// it, so each character is looked at once or twice, and a string of 60 MB
+// takes tens of milliseconds, of escaped quotes about a hundred.
+function outOfBounds(text, deepest = DEEPEST, most = MEMBERS, values = VALUES) {
+  const n = text.length;
   let depth = 0;
   let members = 0;
-  let object = false;
-  for (let i = 0; i < text.length; i++) {
+  let count = 1;
+  let fresh = false;
+  let slash = -2;
+  // The closing quote of the string that opens at `i`, or -1 where it has
+  // none, which JSON.parse refuses.
+  const close = (i) => {
+    const quote = text.indexOf('"', i + 1);
+    if (quote < 0) return -1;
+    if (slash !== -1 && slash <= i) slash = text.indexOf("\\", i + 1);
+    if (slash === -1 || slash > quote) return quote;
+    for (let k = slash; k < n; k++) {
+      const c = text.charCodeAt(k);
+      if (c === 0x5c) k++;
+      else if (c === 0x22) return k;
+    }
+    return -1;
+  };
+  for (let i = 0; i < n; i++) {
     const c = text.charCodeAt(i);
+    if (c === 0x20 || c === 0x0a || c === 0x0d || c === 0x09) continue;
+    if (c === 0x5d || c === 0x7d) {
+      depth--;
+      fresh = false;
+      continue;
+    }
+    // The first value in a list or an object just opened.
+    if (fresh) {
+      fresh = false;
+      if (++count > values) return "values";
+    }
     if (c === 0x22) {
-      for (;;) {
-        const quote = text.indexOf('"', i + 1);
-        // A string with no end, which JSON.parse refuses.
-        if (quote < 0) return null;
-        let run = 0;
-        while (text.charCodeAt(quote - 1 - run) === 0x5c) run++;
-        i = quote;
-        if (run % 2 === 0) break;
-      }
+      i = close(i);
+      if (i < 0) return null;
     } else if (c === 0x5b || c === 0x7b) {
-      if (depth === 0 && c === 0x7b) object = true;
       if (++depth > deepest) return "nested";
-    } else if (c === 0x5d || c === 0x7d) depth--;
-    else if (c === 0x3a && depth === 1 && object && ++members > most) return "members";
+      fresh = true;
+    } else if (c === 0x2c) {
+      if (++count > values) return "values";
+    } else if (c === 0x3a && depth === 1 && ++members > most) return "members";
   }
   return null;
 }
 
-// The text read, as one JSON object: refused when it nests deeper than any
-// parameters go or holds more members than any have, before JSON.parse, or
-// is no JSON, or is no object. Only a text that starts as a list or an
-// object can nest; any other, as a video given by mistake, JSON.parse
-// refuses at its first character.
+// The text read, as one JSON object: anything but an object at its top is
+// refused at once, a list without a parse, as no parameters are a list or
+// a single value, and an object that nests deeper than any parameters go,
+// or holds more members or values than any have, before JSON.parse, so
+// JSON.parse never makes more than VALUES values of the parameters; a text
+// that is no JSON is refused by JSON.parse, in words that quote none of it.
 function parsed(text, source) {
   const body = text.replace(/^\ufeff/, "");
-  const over = /^\s*[[{]/.test(body) ? outOfBounds(body) : null;
-  if (over === "nested") throw new ArgumentError(`${source} is nested more than ${DEEPEST} levels deep, deeper than any parameters go`);
-  if (over === "members") throw new ArgumentError(`${source} holds more than ${MEMBERS} members, more than any parameters have`);
+  const first = /\S/.exec(body);
+  if (first && first[0] === "[") throw new ArgumentError(`${source} holds a list, not one JSON object: ${HOW}`);
+  if (first && first[0] === "{") {
+    const over = outOfBounds(body);
+    if (over === "nested") throw new ArgumentError(`${source} is nested more than ${DEEPEST} levels deep, deeper than any parameters go`);
+    if (over === "members") throw new ArgumentError(`${source} holds more than ${MEMBERS} members, more than any parameters have`);
+    if (over === "values") throw new ArgumentError(`${source} holds more than ${VALUES.toLocaleString("en-US")} values, more than any parameters have`);
+  }
   let value;
   try {
     value = JSON.parse(body);
@@ -328,24 +405,26 @@ function parsed(text, source) {
 // stdin reads as an empty one, as Node gives it /dev/null).
 async function takeParams(form, take, limits = LIMITS) {
   const once = form.flag === "--params-once";
+  let held = null;
   try {
     let text;
-    let stat = null;
     let source;
     if (form.flag === "--params" && form.value === "-") {
       text = await readInput(limits);
       if (!text.trim()) throw new ArgumentError(`--params - read ${text ? "nothing but white space" : "nothing"} on stdin: ${HOW}`);
       source = "What --params - read on stdin";
     } else {
-      ({ text, stat } = readFile(form.flag, form.value, limits));
+      ({ text, fd: held } = readFile(form.flag, form.value, limits, once));
       source = `${form.flag} ${cut(form.value)}`;
     }
     const taken = take(parsed(text, source));
-    if (once) removeFile(form.flag, form.value, stat);
+    if (once) removeFile(form.flag, form.value, held);
     return taken;
   } catch (err) {
     if (once && !err.told && !err.missing) err.message = leftWords(err.message, form.value);
     throw err;
+  } finally {
+    if (held !== null) fs.closeSync(held);
   }
 }
 
@@ -376,4 +455,4 @@ function writeAll(fd, text, wait = 10000) {
   return true;
 }
 
-module.exports = { spellingAt, paramsForm, takeParams, removedWords, writeAll, readInput, readFile, removeFile, parsed, outOfBounds, cut, cutJson, LIMITS, DEEPEST, MEMBERS };
+module.exports = { spellingAt, paramsForm, takeParams, removedWords, writeAll, readInput, readFile, removeFile, parsed, outOfBounds, why, cut, cutJson, LIMITS, DEEPEST, MEMBERS, VALUES };

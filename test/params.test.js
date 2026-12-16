@@ -217,29 +217,45 @@ test("--params-once and --params read only a regular file of the user who runs t
   const big = path.join(dir, "params-big.json");
   fs.closeSync(fs.openSync(big, "w"));
   fs.truncateSync(big, 64 * 1048576 + 1);
-  for (const flag of ["--params-once", "--params"]) {
-    for (const [file, said] of [
-      [link, "is a link: give the file itself, which a link could lead away from"],
-      [folder, "is a folder, not a file"],
-      [fifo, "is a named pipe, not a file"],
-      [big, `holds ${64 * 1048576 + 1} bytes, more than the 64 MiB any parameters may hold`],
-    ]) {
-      const r = kit([flag, file], { timeout: 120000, killSignal: "SIGKILL" });
-      assert.equal(r.signal, null, `${flag} ${file}: held`);
-      assert.equal(r.status, 2, `${flag} ${file}: ${r.stderr}`);
-      assert.equal(first(r.stderr), `reframekit: ${flag} ${asNamed(file)} ${said}${flag === "--params-once" ? `, and ${asNamed(file)} was left as it was` : ""}`);
+  // A loop of links on the way to a name, and a folder on the way that
+  // this user may not enter, which keeps nothing from root.
+  const loop = path.join(dir, "params-loop");
+  fs.symlinkSync(loop, loop);
+  const root = typeof process.getuid === "function" && process.getuid() === 0;
+  const locked = root ? null : path.join(dir, "params-locked");
+  if (locked) {
+    fs.mkdirSync(locked);
+    fs.writeFileSync(path.join(locked, "params.json"), "{}");
+    fs.chmodSync(locked, 0o000);
+  }
+  try {
+    for (const flag of ["--params-once", "--params"]) {
+      for (const [file, said] of [
+        [link, "is a link: give the file itself, which a link could lead away from"],
+        [folder, "is a folder, not a file"],
+        [fifo, "is a named pipe, not a file"],
+        [big, `holds ${64 * 1048576 + 1} bytes, more than the 64 MiB any parameters may hold`],
+      ]) {
+        const r = kit([flag, file], { timeout: 120000, killSignal: "SIGKILL" });
+        assert.equal(r.signal, null, `${flag} ${file}: held`);
+        assert.equal(r.status, 2, `${flag} ${file}: ${r.stderr}`);
+        assert.equal(first(r.stderr), `reframekit: ${flag} ${asNamed(file)} ${said}${flag === "--params-once" ? `, and ${asNamed(file)} was left as it was` : ""}`);
+      }
+      // A file that is not there, or that no name of a path can give, as
+      // one under a file or one of a name too long: nothing to leave or
+      // remove.
+      const missing = kit([flag, path.join(dir, "no-params.json")]);
+      assert.equal(missing.status, 2, missing.stderr);
+      assert.equal(first(missing.stderr), `reframekit: Cannot read ${asNamed(path.join(dir, "no-params.json"))}: no such file`);
+      for (const [file, said] of [[path.join(good, "params.json"), "no such file"], ["p".repeat(5000), "its name is too long"], [path.join(loop, "params.json"), "its path goes round through links"], ...(locked ? [[path.join(locked, "params.json"), "permission denied"]] : [])]) {
+        const r = kit([flag, file]);
+        assert.equal(r.status, 2, r.stderr);
+        assert.equal(r.stderr, `reframekit: Cannot read ${asNamed(file)}: ${said}\n`);
+      }
     }
-    // A file that is not there, or that no name of a path can give, as
-    // one under a file or one of a name too long: nothing to leave or
-    // remove.
-    const missing = kit([flag, path.join(dir, "no-params.json")]);
-    assert.equal(missing.status, 2, missing.stderr);
-    assert.equal(first(missing.stderr), `reframekit: Cannot read ${asNamed(path.join(dir, "no-params.json"))}: no such file`);
-    for (const [file, said] of [[path.join(good, "params.json"), "no such file"], ["p".repeat(5000), "its name is too long"]]) {
-      const r = kit([flag, file]);
-      assert.equal(r.status, 2, r.stderr);
-      assert.equal(r.stderr, `reframekit: Cannot read ${asNamed(file)}: ${said}\n`);
-    }
+  } finally {
+    // Opened again, so the test's folder can be removed whatever failed.
+    if (locked) fs.chmodSync(locked, 0o755);
   }
   for (const f of [link, good, folder, fifo, big]) assert.ok(fs.lstatSync(f), f);
   assert.ok(fs.lstatSync(link).isSymbolicLink());
@@ -480,7 +496,7 @@ test("a text nested more than 8 levels deep is refused before JSON.parse meets i
   const used = path.join(__dirname, "fixtures", "used.js");
   const log = path.join(dir, "deep-used.json");
   for (const [text, said] of [
-    [`${"[".repeat(30e6)}${"]".repeat(30e6)}`, "What --params - read on stdin is nested more than 8 levels deep, deeper than any parameters go"],
+    [`{"video": ${"[".repeat(30e6)}${"]".repeat(30e6)}}`, "What --params - read on stdin is nested more than 8 levels deep, deeper than any parameters go"],
     [JSON.stringify({ video: `${"[".repeat(30e6)}${"]".repeat(30e6)}` }), `The video's path is 60000000 bytes, longer than any file's path can be: ${"[".repeat(100)}...`],
   ]) {
     fs.rmSync(log, { force: true });
@@ -673,6 +689,153 @@ test("writeAll, which the last words before a signal ends the run go through, wr
   assert.ok(spent > 1000, `${spent} ms`);
   assert.equal(await ended, 0);
   assert.equal(Number(took), filled + text.length);
+});
+
+test("a --params-once file is held open from the read to its removal: what takes its name meanwhile, a file renamed over it, a file written anew at its name or a link, is left and the run refused, and so is a file with a second name, given meanwhile or there from the start; a file that took the name in the instant before the removal is said to have been removed in its place, and the file read is left under the other name it has", () => {
+  const swap = path.join(__dirname, "fixtures", "swap.js");
+  const object = { video: "no-film.mp4", "dry-run": true };
+  const run = (file, env) => spawnSync(process.execPath, ["--require", swap, CLI, "--params-once", file], { cwd: dir, encoding: "utf8", env: { ...process.env, ...env } });
+  const said = (file, words) => `reframekit: --params-once ${asNamed(file)} ${words}\n`;
+  // Between the read and the removal, as a disk gives a freed inode's
+  // number to the next file made, which a file held open keeps taken.
+  for (const how of ["rename", "recreate", "link"]) {
+    const file = write(`held-${how}.json`, object);
+    const other = how === "recreate" ? "" : write(`held-${how}-other.json`, { video: "other.mp4", "dry-run": true });
+    const r = run(file, { SWAP_AT: "close", SWAP_HOW: how, SWAP_FROM: other, SWAP_TO: file, SWAP_TEXT: '{"video": "new.mp4", "dry-run": true}' });
+    assert.equal(r.status, 2, `${how}: ${r.stderr}`);
+    assert.equal(r.stderr, said(file, `changed while it was read, so the run is refused, and ${asNamed(file)} was left as it was`), how);
+    if (how === "link") assert.ok(fs.lstatSync(file).isSymbolicLink());
+    else assert.match(fs.readFileSync(file, "utf8"), how === "rename" ? /other\.mp4/ : /new\.mp4/);
+    assert.equal(r.stdout, "");
+  }
+  // A second name, given meanwhile or there from the start, would keep the
+  // parameters once this one went.
+  const linked = write("held-hardlink.json", object);
+  const second = path.join(dir, "held-hardlink-second.json");
+  const twice = write("held-twice.json", object);
+  fs.linkSync(twice, path.join(dir, "held-twice-second.json"));
+  for (const [file, r] of [[linked, run(linked, { SWAP_AT: "close", SWAP_HOW: "hardlink", SWAP_FROM: second, SWAP_TO: linked })], [twice, kit(["--params-once", twice])]]) {
+    assert.equal(r.status, 2, r.stderr);
+    assert.equal(r.stderr, said(file, `has another name too, a hard link that would keep the parameters once this name went, so the run is refused, and ${asNamed(file)} was left as it was`));
+    assert.deepEqual(JSON.parse(fs.readFileSync(file, "utf8")), object);
+  }
+  assert.ok(fs.existsSync(second));
+  // In the instant before the removal, which no look can reach: the file
+  // read moved to another name and a new file written at its name, which
+  // the removal takes away. The count of the file's names after tells.
+  const instant = write("held-instant.json", object);
+  const moved = path.join(dir, "held-instant-moved.json");
+  const r = run(instant, { SWAP_AT: "unlink", SWAP_HOW: "move", SWAP_FROM: moved, SWAP_TO: instant, SWAP_TEXT: '{"video": "new.mp4"}' });
+  assert.equal(r.status, 2, r.stderr);
+  assert.equal(r.stderr, said(instant, "was replaced by another file in the instant before its removal, and that file was removed in its place, so the run is refused: the file of parameters read was left as it was, under the other name it has"));
+  assert.ok(!fs.existsSync(instant));
+  assert.deepEqual(JSON.parse(fs.readFileSync(moved, "utf8")), object);
+  // Taken away in that instant: nothing is said of a file there.
+  const vanished = write("held-vanished.json", object);
+  const gone = run(vanished, { SWAP_AT: "unlink", SWAP_HOW: "remove", SWAP_TO: vanished });
+  assert.equal(gone.status, 2, gone.stderr);
+  assert.equal(gone.stderr, said(vanished, "was taken away while it was read, so the run is refused"));
+  // And a file left alone is removed, its descriptor closed.
+  const plain = write("held-plain.json", object);
+  assert.equal(kit(["--params-once", plain]).status, 0);
+  assert.ok(!fs.existsSync(plain));
+});
+
+test("anything but an object at the top of the parameters is refused at once, and the whole text holds at most 65,536 values, before JSON.parse: the verify's five shapes of 60 MB, a list of 20 million empty objects, an object holding 5.2 million members, one holding such a list, a list of 30 million numbers and an object holding one, and a string of 30 million escaped quotes, are each refused in words within a second of the thread's time and a heap of 256 MB, where they took up to 22 s and 1.9 GB", () => {
+  const { outOfBounds, VALUES } = require("../skills/reframekit/scripts/lib/params");
+  assert.equal(VALUES, 65536);
+  // The values JSON.parse makes: 65,536 are taken, one more is not.
+  assert.equal(outOfBounds(`{"a": [${Array(65534).fill(1).join(",")}]}`), null);
+  assert.equal(outOfBounds(`{"a": [${Array(65535).fill(1).join(",")}]}`), "values");
+  assert.equal(outOfBounds(`{"a": [${Array(32766).fill("{}").join(",")}]}`), null);
+  assert.equal(outOfBounds(`{"a": [${Array(32767).fill("[1]").join(",")}]}`), null);
+  assert.equal(outOfBounds(`{"a": [${Array(32768).fill("[1]").join(",")}]}`), "values");
+  // A comma or a bracket in a string is none.
+  assert.equal(outOfBounds(`{"a": "${",".repeat(70000)}", "b": "${"[{".repeat(40000)}"}`), null);
+  const used = path.join(__dirname, "fixtures", "used.js");
+  const log = path.join(dir, "shapes-used.json");
+  const stdin = "What --params - read on stdin";
+  const list = `holds a list, not one JSON object: ${HOW}`;
+  const values = "holds more than 65,536 values, more than any parameters have";
+  for (const [name, make, words] of [
+    ["a list of 20 million empty objects", () => `[${"{},".repeat(20e6 - 1)}{}]`, list],
+    ["an object holding 5.2 million members", () => `{"video": {${Array.from({ length: 5.2e6 }, (_, i) => `"${i.toString(36)}":1`).join(",")}}}`, values],
+    ["an object holding a list of 20 million empty objects", () => `{"video": [${"{},".repeat(20e6 - 1)}{}]}`, values],
+    ["a list of 30 million numbers", () => `[${"1,".repeat(30e6 - 1)}1]`, list],
+    ["an object holding a list of 30 million numbers", () => `{"for": [${"1,".repeat(30e6 - 1)}1]}`, values],
+  ]) {
+    fs.rmSync(log, { force: true });
+    const r = spawnSync(process.execPath, ["--max-old-space-size=256", "--require", used, CLI, "--params", "-"], { cwd: dir, input: make(), encoding: "utf8", timeout: 300000, killSignal: "SIGKILL", env: { ...process.env, USED_LOG: log } });
+    assert.equal(r.signal, null, name);
+    assert.equal(r.status, 2, `${name}\n${r.stderr.slice(0, 600)}`);
+    assert.equal(r.stderr, `reframekit: ${stdin} ${words}\n`, name);
+    const { ms, rss } = JSON.parse(fs.readFileSync(log, "utf8"));
+    assert.ok(ms < 1000, `${name}: ${ms} ms`);
+    assert.ok(rss < 512 * 1048576, `${name}: ${rss} bytes`);
+  }
+  // The pass itself over 30 million escaped quotes, in this process:
+  // within 270 ms of the thread's time, where going from quote to quote by
+  // indexOf took 0.4 s to 0.55 s.
+  const quotes = `{"video": "${'\\"'.repeat(30e6)}"}`;
+  const before = process.threadCpuUsage();
+  assert.equal(outOfBounds(quotes), null);
+  const spent = process.threadCpuUsage(before);
+  assert.ok((spent.user + spent.system) / 1000 < 270, `the pass: ${(spent.user + spent.system) / 1000} ms`);
+  // 30 million escaped quotes in a string: passed over within the bound,
+  // and the value then refused as the path it cannot be.
+  fs.rmSync(log, { force: true });
+  const r = spawnSync(process.execPath, ["--max-old-space-size=256", "--require", used, CLI, "--params", "-"], { cwd: dir, input: `{"video": "${'\\"'.repeat(30e6)}"}`, encoding: "utf8", timeout: 300000, killSignal: "SIGKILL", env: { ...process.env, USED_LOG: log } });
+  assert.equal(r.status, 2, r.stderr.slice(0, 600));
+  assert.equal(first(r.stderr), `reframekit: The video's path is 30000000 bytes, longer than any file's path can be: ${'"'.repeat(100)}...`);
+  const { ms, rss } = JSON.parse(fs.readFileSync(log, "utf8"));
+  assert.ok(ms < 1000, `escaped quotes: ${ms} ms`);
+  assert.ok(rss < 512 * 1048576, `escaped quotes: ${rss} bytes`);
+});
+
+test("what the system said of a file is told in words, never as a bare code, and a loop of links on a name's way is told from a link at the name", () => {
+  const { why } = require("../skills/reframekit/scripts/lib/params");
+  for (const [code, words] of [
+    ["ENOENT", "no such file"],
+    ["ENOTDIR", "no such file"],
+    ["ENAMETOOLONG", "its name is too long"],
+    ["EACCES", "permission denied"],
+    ["EPERM", "permission denied"],
+    ["EISDIR", "it is a folder"],
+    ["EROFS", "the disk is read-only"],
+    ["EBUSY", "it is in use"],
+    ["EIO", "the disk gave an error reading it"],
+    ["EMFILE", "too many files are open"],
+    ["ENOSPC", "no space is left on the disk"],
+    ["EXDEV", "the system refused it (EXDEV)"],
+  ]) assert.equal(why(Object.assign(new Error("x"), { code })), words, code);
+  assert.equal(why(Object.assign(new Error("x"), { code: "ELOOP" })), "it is a link");
+  assert.equal(why(Object.assign(new Error("x"), { code: "ELOOP" }), true), "its path goes round through links");
+});
+
+test("a refusal of the file of parameters or of its text, made before the object is read, goes to stderr only, json true or not, and README and SKILL.md tell each refusal of the parameters as it is: what became of a --params-once file where one was there, and nothing where none was", () => {
+  for (const text of [`{"json": true, "video": ${"[".repeat(9)}1${"]".repeat(9)}}`, `{"json": true, ${Array.from({ length: 65 }, (_, i) => `"m${i}": 1`).join(", ")}}`, '[{"json": true}]', '{"json": true,']) {
+    const r = params(text);
+    assert.equal(r.status, 2, r.stderr);
+    assert.equal(r.stdout, "", text.slice(0, 40));
+    assert.match(r.stderr, /^reframekit: What --params - read on stdin /);
+  }
+  // Once the object is read, json true sends a refusal to stdout too.
+  const after = params({ json: true, video: "a.mp4", wat: 1 });
+  assert.deepEqual(JSON.parse(after.stdout), { ok: false, error: "Unknown option: --wat" });
+  const readme = fs.readFileSync(path.join(__dirname, "..", "README.md"), "utf8").replace(/\s+/g, " ");
+  for (const words of [
+    "and leaves as it was when it refuses them, as the refusal then says wherever a file was there to leave,",
+    "as are, before the text is parsed, anything but an object at its top, an object nested more than 8 levels deep, one of more than 64 members and one of more than 65,536 values in all, which no parameters reach;",
+    "but a refusal of the file of parameters or of its text, made before the object is read, goes to stderr only, as its `json` is not read then.",
+    "and a `--params-once` file that has a second name (a hard link), that cannot be removed or that is replaced while it is read refuses the run, and is left as it was.",
+  ]) assert.ok(readme.includes(words), words);
+  const skill = fs.readFileSync(path.join(__dirname, "..", "skills", "reframekit", "SKILL.md"), "utf8").replace(/\s+/g, " ");
+  for (const words of [
+    '"is not JSON", "holds a list", "is nested more than 8 levels deep", "holds more than 64 members" or "holds more than 65,536 values" means its text, to write again;',
+    '"is a link", "belongs to another user", "has another name too" or "could not be removed" means the file itself',
+    'Where a refusal of a `--params-once` run says the file "was left as it was" or "was removed", at its end or within it, that is what became of it; one that says neither, as "no such file" or "was taken away while it was read", found no file there to leave.',
+  ]) assert.ok(skill.includes(words), words);
+  assert.doesNotMatch(skill, /ends by saying the file/);
 });
 
 // The refusals of the flags' own tests (cli.test.js), each a command line
