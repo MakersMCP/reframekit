@@ -720,9 +720,12 @@ test("writeAll, which the last words before a signal ends the run go through, wr
 // words of its refusal after the file's name, where it refuses, and what
 // the name holds after.
 const REMOVAL = (() => {
-  const left = (file) => `, and ${file} was left as it was`;
+  // The file as the kit's words name it, cut past 100 characters, which a
+  // long TMPDIR makes a test's paths reach.
+  const left = (file) => `, and ${asNamed(file)} was left as it was`;
   const changed = "changed while it was read, so the run is refused";
-  const linked = "has another name too, a hard link that would keep the parameters once this name went, so the run is refused";
+  const linked = "has another name too, a hard link or the short DOS name Windows gives a long name on NTFS, which would keep the parameters once this name went, so the run is refused";
+  const anew = ": write the parameters to a new file, or keep this one with --params";
   const rewritten = "was changed while it was read, so the run is refused";
   const gone = "was taken away while it was read, so the run is refused";
   const cases = [];
@@ -736,7 +739,7 @@ const REMOVAL = (() => {
       else cases.push([at, how, 2, (file) => `${changed}${left(file)}`, how]);
     }
     if (at !== "unlink") {
-      cases.push([at, "hardlink", 2, (file) => `${linked}${left(file)}`, "kept"]);
+      cases.push([at, "hardlink", 2, (file) => `${linked}${left(file)}${anew}`, "kept"]);
       cases.push([at, "rewrite", 2, (file) => `${rewritten}${left(file)}`, "rewritten"]);
       cases.push([at, "remove", 2, () => gone, "nothing"]);
     }
@@ -754,6 +757,18 @@ const REMOVAL = (() => {
   // Out of reach of any look: a change to the private name in the instant
   // between the look and the removal, as a rewrite, goes with the file.
   cases.push(["unlink", "rewrite", 0, null, "nothing"]);
+  // The file aside taken away in the instant before its removal, or
+  // before its link back: no word of a file left there.
+  cases.push(["unlink", "remove", 2, () => gone, "nothing"]);
+  cases.push(["look,link", "rewrite;remove", 2, () => gone, "nothing"]);
+  // A disk without hard links, FAT or exFAT, which refuses the link back
+  // (EPERM on Linux; Windows's ERROR_INVALID_FUNCTION comes as EISDIR):
+  // the file left at its private name, in words true there.
+  for (const code of ["EPERM", "EISDIR"]) cases.push(["look,link", `rewrite;fail:${code}`, 2, (file) => new RegExp(`^${escapedRe(rewritten)}, and what was at its name was left under the name \\.${escapedRe(path.basename(file))}\\.params-[0-9a-f]{32} beside it, as it could not be linked back \\(the disk takes no hard links, as FAT and exFAT disks do not\\)$`), "aside-text"]);
+  // A signal in the instant of the removal, as Ctrl-C or a supervisor
+  // sends one: the removal ends first, then the run ends by the signal,
+  // with nothing left under a private name.
+  for (const at of ["aside", "look", "unlink"]) cases.push([at, "signal", "SIGTERM", null, "nothing"]);
   return cases;
 })();
 
@@ -766,7 +781,7 @@ function removals(folder, can) {
   let n = 0;
   for (const [at, kind, status, words, after] of REMOVAL) {
     const [how, code = ""] = kind.split(":");
-    if (!how.split(",").every((h) => can.has(h))) continue;
+    if (!how.split(/[;,]/).every((h) => can.has(h))) continue;
     const file = path.join(folder, `job-${++n}.json`);
     fs.writeFileSync(file, JSON.stringify(object));
     const other = path.join(folder, `other-${n}.json`);
@@ -774,8 +789,11 @@ function removals(folder, can) {
     if (how === "link") fs.writeFileSync(other, "{}");
     const label = `${at} ${kind}`;
     const r = spawnSync(process.execPath, ["--require", swap, CLI, "--params-once", file], { cwd: folder, encoding: "utf8", timeout: 60000, killSignal: "SIGKILL", env: { ...process.env, SWAP_AT: at, SWAP_HOW: how, SWAP_CODE: code, SWAP_FROM: other, SWAP_TO: file, SWAP_TEXT: text } });
-    assert.equal(r.signal, null, `${label}: held`);
-    assert.equal(r.status, status, `${label}: ${r.stderr}`);
+    if (status === "SIGTERM") assert.deepEqual([r.status, r.signal], [null, "SIGTERM"], `${label}: ${r.stderr}`);
+    else {
+      assert.equal(r.signal, null, `${label}: held`);
+      assert.equal(r.status, status, `${label}: ${r.stderr}`);
+    }
     if (words) {
       const said = words(file);
       const line = r.stderr.replace(/\n$/, "");
@@ -787,7 +805,7 @@ function removals(folder, can) {
     // What the name holds after, and what is left aside.
     const st = fs.lstatSync(file, { throwIfNoEntry: false });
     const asides = fs.readdirSync(folder).filter((name) => name.startsWith(`.${path.basename(file)}.params-`));
-    if (after === "nothing" || after === "aside" || after === "aside-file") assert.equal(st, undefined, `${label}: the name holds something`);
+    if (["nothing", "aside", "aside-file", "aside-text"].includes(after)) assert.equal(st, undefined, `${label}: the name holds something`);
     else if (after === "original") assert.deepEqual(JSON.parse(fs.readFileSync(file, "utf8")), object, label);
     else if (after === "rename") assert.match(fs.readFileSync(file, "utf8"), /other\.mp4/, label);
     else if (after === "recreate" || after === "rewritten" || after === "taken") assert.equal(fs.readFileSync(file, "utf8"), text, label);
@@ -800,8 +818,8 @@ function removals(folder, can) {
     }
     // Aside: a folder that takes no link, or a file whose name was taken
     // again; else nothing is left at a private name.
-    assert.equal(asides.length, after === "aside" || after === "aside-file" || after === "taken" ? 1 : 0, `${label}: ${asides.join(", ")}`);
-    if (after === "taken") assert.equal(fs.readFileSync(path.join(folder, asides[0]), "utf8"), text, label);
+    assert.equal(asides.length, ["aside", "aside-file", "aside-text", "taken"].includes(after) ? 1 : 0, `${label}: ${asides.join(", ")}`);
+    if (after === "taken" || after === "aside-text") assert.equal(fs.readFileSync(path.join(folder, asides[0]), "utf8"), text, label);
     if (after === "aside-file") assert.deepEqual(JSON.parse(fs.readFileSync(path.join(folder, asides[0]), "utf8")), object, label);
   }
   return n;
@@ -810,7 +828,7 @@ function removals(folder, can) {
 test("a --params-once file is removed only as it was read, whatever changes at its name or in it, at each moment of the run, on this disk: before the run moves it aside, what took the name is left and the run refused in true words, and a second name or a rewrite in place refuses it too; once it is aside, what is put at the free name is left alone and the file read removed; what cannot be put back is left aside under the private name the refusal gives; and two runs given one file remove it once", () => {
   const folder = path.join(dir, "removals");
   fs.mkdirSync(folder);
-  const n = removals(folder, new Set(["rename", "recreate", "fifo", "link", "folder", "hardlink", "rewrite", "remove", "take", "chmod", "fail"]));
+  const n = removals(folder, new Set(["rename", "recreate", "fifo", "link", "folder", "hardlink", "rewrite", "remove", "take", "chmod", "fail", "signal"]));
   assert.equal(n, REMOVAL.length);
   // Two runs given one file, at once: one removes it, the other finds it
   // gone, and nothing is left aside.
@@ -852,6 +870,31 @@ test("the private name a --params-once file is moved aside to is drawn again whi
   }
 });
 
+test("the private name a --params-once file is moved aside to stays within every disk's bound of a name, the file's own name in it cut to 32 bytes of UTF-8 at a character: a name of 217 bytes and one of 253 are removed, and the private name of each, left aside where the name was taken again, holds the start of the name, 73 bytes at most", () => {
+  const folder = path.join(dir, "long-names");
+  fs.mkdirSync(folder);
+  const object = { video: "no-film.mp4", "dry-run": true };
+  const swap = path.join(__dirname, "fixtures", "swap.js");
+  // 53 and 62 clapper boards of 4 bytes each, and 20 characters of 3.
+  for (const [name, start] of [[`${"\u{1F3AC}".repeat(53)}.json`, "\u{1F3AC}".repeat(8)], [`${"\u{1F3AC}".repeat(62)}.json`, "\u{1F3AC}".repeat(8)], [`${"\u5b57".repeat(20)}.json`, "\u5b57".repeat(10)]]) {
+    const job = path.join(folder, name);
+    fs.writeFileSync(job, JSON.stringify(object));
+    const r = kit(["--params-once", job], { cwd: folder });
+    assert.equal(r.status, 0, `${Buffer.byteLength(name)} bytes: ${r.stderr}`);
+    assert.deepEqual(fs.readdirSync(folder), []);
+    // Left aside, as where the name was taken again meanwhile.
+    fs.writeFileSync(job, JSON.stringify(object));
+    const kept = spawnSync(process.execPath, ["--require", swap, CLI, "--params-once", job], { cwd: folder, encoding: "utf8", env: { ...process.env, SWAP_AT: "look", SWAP_HOW: "rewrite,take", SWAP_TO: job } });
+    assert.equal(kept.status, 2, kept.stderr);
+    const asides = fs.readdirSync(folder).filter((x) => x !== name);
+    assert.equal(asides.length, 1, asides.join(", "));
+    assert.match(asides[0], new RegExp(`^\\.${start}\\.params-[0-9a-f]{32}$`, "u"));
+    assert.ok(Buffer.byteLength(asides[0]) <= 73, asides[0]);
+    assert.ok(kept.stderr.includes(`under the name ${asides[0]} beside it, as the name was taken again meanwhile`), kept.stderr);
+    for (const x of fs.readdirSync(folder)) fs.rmSync(path.join(folder, x));
+  }
+});
+
 test("on an NTFS disk by ntfs-3g, which keeps a removed open file under a hidden name until it is closed, a --params-once file is removed as on any other, with nothing left behind once the run is over, and each change at each moment of the run is met as there", { skip: ["mkntfs", "ntfs-3g", "fusermount"].some((tool) => spawnSync("sh", ["-c", `command -v ${tool}`]).status !== 0) && "mkntfs, ntfs-3g or fusermount is not on this system" }, (t) => {
   const image = path.join(dir, "ntfs.img");
   const mount = path.join(dir, "ntfs");
@@ -862,9 +905,11 @@ test("on an NTFS disk by ntfs-3g, which keeps a removed open file under a hidden
   assert.equal(made.status, 0, made.stderr);
   const mounted = spawnSync("ntfs-3g", ["-o", `uid=${process.getuid()},gid=${process.getgid()}`, image, mount], { encoding: "utf8" });
   if (mounted.status !== 0) {
-    t.diagnostic(`ntfs-3g could not mount the image here: ${mounted.stderr.trim()}`);
+    t.skip(`ntfs-3g could not mount the image here: ${mounted.stderr.trim()}`);
     return;
   }
+  // Whether the image is mounted at `mount`, as the system's table says.
+  const isMounted = () => fs.readFileSync("/proc/self/mountinfo", "utf8").split("\n").some((line) => (line.split(" ")[4] || "").replace(/\\([0-7]{3})/g, (_, octal) => String.fromCharCode(parseInt(octal, 8))) === mount);
   try {
     // A plain run: the file removed, and no hidden name left after.
     const job = path.join(mount, "job.json");
@@ -875,7 +920,7 @@ test("on an NTFS disk by ntfs-3g, which keeps a removed open file under a hidden
     // Each change at each moment, of those this disk can make: ntfs-3g
     // mounted without its permissions keeps no mode, so a chmod changes
     // nothing there, and it may make no named pipe.
-    const can = new Set(["rename", "recreate", "link", "folder", "hardlink", "rewrite", "remove", "take", "fail"]);
+    const can = new Set(["rename", "recreate", "link", "folder", "hardlink", "rewrite", "remove", "take", "fail", "signal"]);
     const fifo = path.join(mount, "fifo-probe");
     if (spawnSync("mkfifo", [fifo]).status === 0) {
       can.add("fifo");
@@ -884,8 +929,24 @@ test("on an NTFS disk by ntfs-3g, which keeps a removed open file under a hidden
     const n = removals(mount, can);
     assert.ok(n >= REMOVAL.length - 7, `${n} cases`);
     assert.deepEqual(fs.readdirSync(mount).filter((name) => name.startsWith(".fuse_hidden")), []);
+    // A long name with the short DOS name Windows gives one, which ntfs-3g
+    // counts as a second name: refused in words true there, and left.
+    const python = spawnSync("python3", ["-c", "import os; os.setxattr"]).status === 0;
+    if (python) {
+      const long = path.join(mount, "jobparameters.json");
+      fs.writeFileSync(long, JSON.stringify({ video: "no-film.mp4", "dry-run": true }));
+      const named = spawnSync("python3", ["-c", "import os, sys; os.setxattr(sys.argv[1], 'system.ntfs_dos_name', b'JOBPAR~1.JSO', follow_symlinks=False)", long], { encoding: "utf8" });
+      assert.equal(named.status, 0, named.stderr);
+      const dos = kit(["--params-once", long], { cwd: mount });
+      assert.equal(dos.status, 2, dos.stderr);
+      assert.equal(dos.stderr, `reframekit: --params-once ${asNamed(long)} has another name too, a hard link or the short DOS name Windows gives a long name on NTFS, which would keep the parameters once this name went, so the run is refused, and ${asNamed(long)} was left as it was: write the parameters to a new file, or keep this one with --params\n`);
+      assert.ok(fs.existsSync(long));
+    } else t.diagnostic("no python3 with os.setxattr here: the short DOS name is not tried");
   } finally {
-    spawnSync("fusermount", ["-u", mount]);
+    const off = spawnSync("fusermount", ["-u", mount], { encoding: "utf8" });
+    // Unmounted, or the test fails saying so, as a mount left would hold
+    // the test's folder.
+    assert.ok(!isMounted(), `the NTFS image is still mounted at ${mount}: ${off.stderr.trim()}`);
   }
 });
 
@@ -922,7 +983,7 @@ fs.openSync = function (name, ...rest) {
 `);
   const r = spawnSync("unshare", ["--user", "--map-auto", "--map-root-user", process.execPath, "--require", hook, CLI, "--params-once", job], { cwd: folder, encoding: "utf8", timeout: 60000, killSignal: "SIGKILL" });
   if (!fs.existsSync(marks)) {
-    t.diagnostic("this disk gave the new file another inode number: the case is not reached");
+    t.skip("this disk gave the new file another inode number, as tmpfs can: the case is not reached");
     return;
   }
   assert.equal(r.status, 2, r.stderr);
@@ -1005,10 +1066,71 @@ test("a run that ends by its exit code with words still held for a reader that t
   assert.ok(spent >= 9000 && spent < 30000, `${spent} ms`);
 });
 
-test("params.js says at its top what a kit gives it, (a) to (g), so another kit takes the file as it is but for KIT and HOW", () => {
+test("a close of the file of parameters that fails, as on a disk gone, never takes the place of the run's own words: a run with --params and with --params-once goes on, and a refusal keeps its words and what became of the file", () => {
+  const hook = path.join(dir, "close-fails.js");
+  fs.writeFileSync(hook, `"use strict";
+const fs = require("node:fs");
+const { openSync, closeSync } = fs;
+const held = new Set();
+fs.openSync = function (name, ...rest) {
+  const fd = openSync.call(this, name, ...rest);
+  if (/close-fails-[a-z-]+\\.json$/.test(String(name))) held.add(fd);
+  return fd;
+};
+fs.closeSync = function (fd) {
+  closeSync.call(this, fd);
+  if (held.delete(fd)) throw Object.assign(new Error("EIO: i/o error, close"), { code: "EIO", errno: -5, syscall: "close" });
+};
+`);
+  const run = (argv) => spawnSync(process.execPath, ["--require", hook, CLI, ...argv], { cwd: dir, encoding: "utf8" });
+  for (const flag of ["--params", "--params-once"]) {
+    const job = write(`close-fails-${flag.slice(2)}.json`, { video: "no-film.mp4", "dry-run": true });
+    const r = run([flag, job]);
+    assert.equal(r.status, 0, `${flag}: ${r.stderr}`);
+    assert.equal(r.stderr, "", flag);
+    assert.equal(fs.existsSync(job), flag === "--params", flag);
+    const wat = write(`close-fails-wat-${flag.slice(2)}.json`, { video: "no-film.mp4", wat: 1 });
+    const refused = run([flag, wat]);
+    assert.equal(refused.status, 2, refused.stderr);
+    assert.equal(refused.stderr, `reframekit: Unknown option: --wat${flag === "--params-once" ? `, and ${asNamed(wat)} was left as it was` : ""}\n`);
+    assert.ok(fs.existsSync(wat));
+  }
+});
+
+test("a value cut() cut that ends a sentence keeps its dots, and the sentence its one period after the words of what became of a --params-once file: removed, and left as it was", async () => {
+  const { removedWords, takeParams, paramsForm } = require("../skills/reframekit/scripts/lib/params");
+  const form = { flag: "--params-once", value: "job.json" };
+  assert.equal(removedWords("Not taken: 999....", form), "Not taken: 999..., and job.json was removed.");
+  assert.equal(removedWords("Not taken: 999...", form), "Not taken: 999..., and job.json was removed");
+  assert.equal(removedWords("Not taken.", form), "Not taken, and job.json was removed.");
+  assert.equal(removedWords("Not taken", form), "Not taken, and job.json was removed");
+  const job = write("cut-period.json", { video: "a.mp4" });
+  await assert.rejects(takeParams(paramsForm(["--params-once", job], new Set()), () => {
+    throw new Error(`Not taken: ${"9".repeat(100)}....`);
+  }), { message: `Not taken: ${"9".repeat(100)}..., and ${asNamed(job)} was left as it was.` });
+  assert.ok(fs.existsSync(job));
+});
+
+test("params.js says at its top what a kit gives it, (a) to (h), so another kit takes the file as it is but for KIT and HOW: notFile() is given a stat of bigints, spellingAt() keeps the usage from a refusal of the parameters, the kit's own signal listeners come once the parameters are taken, every write error is quiet, writeAll() cannot give up on a blocking descriptor, and main ends by its exit code, never by process.exit() after writing", () => {
   const source = fs.readFileSync(path.join(__dirname, "..", "skills", "reframekit", "scripts", "lib", "params.js"), "utf8");
   const head = source.slice(0, source.indexOf('const fs = require("node:fs");'));
-  for (const item of ["(a) ./errors, exporting ArgumentError(message)", "(b) paramsForm(argv, valued)", "(c) to takeParams(), a take() that is synchronous", "(d) once takeParams() resolves", "(e) every message printed with its control characters escaped", "(f) first thing in main, before any write: listeners for EPIPE", "(g) none of the old API"]) assert.ok(head.includes(item), item);
+  // The comment's lines as one text.
+  const flat = head.replace(/\s*\n\/\/\s*/g, " ");
+  for (const item of [
+    "(a) ./errors, exporting ArgumentError(message)",
+    "notFile(stat), what a file is that is no regular file or folder in words, for a stat of bigints (its methods, as isFIFO(), work on one; arithmetic on stat.mode throws)",
+    "(b) paramsForm(argv, valued)",
+    "spellingAt(argv, valued), which tells a run of the parameters even where paramsForm() threw, so its refusal comes without the usage of the flags.",
+    "(c) to takeParams(), a take() that is synchronous",
+    "(d) once takeParams() resolves",
+    "and the kit's own listeners for SIGINT, SIGTERM and SIGHUP, as takeParams() holds those signals across the removal and sends the first that came again once it is over",
+    "(e) every message printed with its control characters escaped",
+    "(f) first thing in main, before any write: listeners for 'error' on process.stdout and process.stderr that throw nothing, so a reader gone (EPIPE), a terminal gone (EIO) or a full disk (ENOSPC) ends the run with its own exit code and no trace of Node's;",
+    "writeAll() cannot give up on a descriptor that stays blocking: a terminal (one stopped by Ctrl-S holds it), a file and a pipe on Windows.",
+    "(g) none of the old API",
+    "(h) main ends by process.exitCode and return, never by process.exit() after writing, which cuts what a pipe has not taken yet (64 KiB);",
+  ]) assert.ok(flat.includes(item), item);
+  assert.ok(flat.indexOf("(g) ") < flat.indexOf("(h) "), "(g) before (h)");
   // Nothing of reframekit's but its name and its example.
   const rest = source.replace(/^const KIT = .*$/m, "").replace(/^const HOW = .*$/m, "");
   assert.doesNotMatch(rest, /reframe|crop|formats\.json|tiktok/i);
@@ -1100,13 +1222,17 @@ test("a refusal of the file of parameters or of its text, made before the object
     "and leaves as it was when it refuses them, as the refusal then says wherever a file was there to leave,",
     "as are, before the text is parsed, a text that is not UTF-8, anything but an object at its top, an object nested more than 8 levels deep, one of more than 64 members and one of more than 65,536 values in all, which no parameters reach;",
     "but a refusal of the file of parameters or of its text, made before the object is read, goes to stderr only, as its `json` is not read then.",
-    "and a `--params-once` file that has a second name (a hard link), that is replaced or written anew while it is read, or that cannot be removed refuses the run, and is left as it was, or, where its name was taken again meanwhile, beside it under the private name the refusal gives.",
+    "and a `--params-once` file that has a second name (a hard link), that is replaced or written anew while it is read, or that cannot be removed refuses the run, and is left as it was, or, where its name was taken again meanwhile, or on a disk without hard links (FAT, exFAT), where it cannot be linked back, beside it under the private name the refusal gives.",
+    "A file named `.<name>.params-` and 32 hex digits beside a file of parameters, `<name>` its name or the start of a long one, holds the parameters of a run killed in the instant of their removal, and is safe to remove;",
+    "\"has another name too\" means the file has a second name, a hard link elsewhere or, on NTFS, the short DOS name Windows gives a long name: write the parameters to a new file, or keep this one with `--params`.",
   ]) assert.ok(readme.includes(words), words);
   const skill = fs.readFileSync(path.join(__dirname, "..", "skills", "reframekit", "SKILL.md"), "utf8").replace(/\s+/g, " ");
   for (const words of [
     '"is not JSON", "is not UTF-8 text", "holds a list", "is nested more than 8 levels deep", "holds more than 64 members" or "holds more than 65,536 values" means its text, to write again;',
     '"is a link", "belongs to another user", "has another name too", "changed while it was read" or "could not be removed" means the file itself',
     'Where a refusal of a `--params-once` run says the file "was left as it was" or "was removed", at its end or within it, that is what became of it; one that says neither, as "no such file" or "was taken away while it was read", found no file there to leave, and one that says what was at its name "was left under the name" of a hidden file beside it gives where that is: tell the user.',
+    "A file named `.<name>.params-` and 32 hex digits beside a parameters file (`<name>` its name, or the start of a long one) holds the parameters of a run killed in the instant of their removal: it is safe to remove.",
+    '"has another name too" means the parameters file has a second name, a hard link elsewhere or, on NTFS, its short DOS name: write the parameters to a new file.',
   ]) assert.ok(skill.includes(words), words);
   assert.doesNotMatch(skill, /ends by saying the file/);
 });

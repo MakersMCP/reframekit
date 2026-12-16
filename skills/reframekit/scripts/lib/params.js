@@ -22,28 +22,44 @@
 //
 // (a) ./errors, exporting ArgumentError(message), the error of a wrong
 //     argument, and notFile(stat), what a file is that is no regular file
-//     or folder in words; this file never reads an error's exit code, so a
-//     kit keeps its own.
+//     or folder in words, for a stat of bigints (its methods, as
+//     isFIFO(), work on one; arithmetic on stat.mode throws); this file
+//     never reads an error's exit code, so a kit keeps its own.
 // (b) paramsForm(argv, valued) with the kit's options that take the next
-//     word as their value, a Set, an empty one where it has none.
+//     word as their value, a Set, an empty one where it has none; and
+//     spellingAt(argv, valued), which tells a run of the parameters even
+//     where paramsForm() threw, so its refusal comes without the usage of
+//     the flags.
 // (c) to takeParams(), a take() that is synchronous, checks the values'
 //     forms only (a check that opens nothing, an address's form among
 //     them), throws Error objects that carry no `told` or `missing`, and
 //     sets the kit's own json switch from the object it is given.
 // (d) once takeParams() resolves, and a --params-once file is gone: the
 //     checks of the world (a file's presence or kind, a folder, a lock, a
-//     program, the network), and every message from then on through
-//     removedWords().
+//     program, the network), every message from then on through
+//     removedWords(), and the kit's own listeners for SIGINT, SIGTERM and
+//     SIGHUP, as takeParams() holds those signals across the removal and
+//     sends the first that came again once it is over, which a listener
+//     there before would hear twice.
 // (e) every message printed with its control characters escaped: this file
 //     cuts a file's name and the other words of a command line but leaves
 //     their characters as they are, and JSON.stringify leaves C1, DEL and
 //     the bidi controls raw.
-// (f) first thing in main, before any write: listeners for EPIPE on
-//     process.stdout and process.stderr, which touches both streams and so
-//     makes their descriptors non-blocking, as writeAll() needs to give up;
-//     and endInTime() once main is over.
+// (f) first thing in main, before any write: listeners for 'error' on
+//     process.stdout and process.stderr that throw nothing, so a reader
+//     gone (EPIPE), a terminal gone (EIO) or a full disk (ENOSPC) ends
+//     the run with its own exit code and no trace of Node's; touching
+//     both streams makes a pipe's descriptor non-blocking, as writeAll()
+//     needs to give up. writeAll() cannot give up on a descriptor that
+//     stays blocking: a terminal (one stopped by Ctrl-S holds it), a file
+//     and a pipe on Windows.
 // (g) none of the old API: readParams, fileFate, refusalWords, err.form
 //     and err.once are gone.
+// (h) main ends by process.exitCode and return, never by process.exit()
+//     after writing, which cuts what a pipe has not taken yet (64 KiB);
+//     endInTime() once main is over ends the process 10 s after a reader
+//     that takes none of it last took any; and a signal handler that must
+//     end at once writes through writeAll().
 
 const fs = require("node:fs");
 const path = require("node:path");
@@ -163,8 +179,10 @@ function paramsForm(argv, valued) {
 
 // A refusal with what became of a --params-once file said at its end, in
 // the words that follow ", and": where it ends a sentence, before its
-// period, and after a value cut() ends with "...", after the dots, whole.
-const andSaid = (message, words) => (message.endsWith(".") && !message.endsWith("...") ? `${message.slice(0, -1)}, and ${words}.` : `${message}, and ${words}`);
+// period; after a value cut() ends with "...", after the dots, whole; and
+// where such a value ends a sentence, its own period after them, as
+// "999....", between the dots and the period, which ends the words.
+const andSaid = (message, words) => (message.endsWith(".") && (!message.endsWith("...") || message.endsWith("....")) ? `${message.slice(0, -1)}, and ${words}.` : `${message}, and ${words}`);
 const leftWords = (message, file) => andSaid(message, `${cut(file)} was left as it was`);
 
 // Whether a name gives a file, of any kind, that the kit could leave or
@@ -323,7 +341,18 @@ function readFile(flag, file, limits = LIMITS, keep = false) {
     kept = keep;
     return { text, fd: keep ? fd : null, stat };
   } finally {
-    if (!kept) fs.closeSync(fd);
+    if (!kept) closeQuietly(fd);
+  }
+}
+
+// A descriptor closed, where a close that fails, as on a disk that has
+// gone, says nothing: the run's own words, a refusal or the parameters
+// taken, are what it says.
+function closeQuietly(fd) {
+  try {
+    fs.closeSync(fd);
+  } catch {
+    // Nothing to say of it.
   }
 }
 
@@ -341,7 +370,9 @@ function readFile(flag, file, limits = LIMITS, keep = false) {
 // 2. The name is moved aside, by rename(), to a private name in the same
 //    folder that nobody can guess or make first: `.<name>.params-` and 32
 //    hex digits of crypto.randomBytes, drawn again while a file has it, as
-//    rename() replaces a name that is there.
+//    rename() replaces a name that is there; <name> is the file's name cut
+//    to 32 bytes of UTF-8 at a character, so the private name, 73 bytes at
+//    most, stays within every disk's bound (255 bytes, eCryptfs's 143).
 // 3. What the private name holds is looked at, and removed only where it is
 //    the file held: a regular file of its dev and ino, one name, and the
 //    size and the time of its contents read (its change time moves with
@@ -350,9 +381,15 @@ function readFile(flag, file, limits = LIMITS, keep = false) {
 // 4. Anything else is put back with link(), never rename(): link() fails
 //    where the name is taken again, so a file someone put there meanwhile
 //    is never replaced; then the private name is removed. Where link()
-//    fails (the name taken again, or a folder, which takes no link), what
-//    was moved aside stays at the private name, and the refusal says so.
+//    fails (the name taken again, a folder, which takes no link, or a disk
+//    without hard links, as FAT and exFAT), what was moved aside stays at
+//    the private name, and the refusal says so; where the private name
+//    holds nothing any more, the refusal says the file was taken away.
 //
+// SIGINT, SIGTERM and SIGHUP are held from just before the move to just
+// after the removal or the link back (`signals`), and acted on then as the
+// kit's own stop, as a kill in that instant would leave the parameters
+// under the private name (README and SKILL.md say what such a file is).
 // What changes at the private name between that look and the removal is
 // out of reach of any look; its name is unguessable, so only a program
 // that watches the folder can find it. Nothing is read after the removal:
@@ -366,7 +403,7 @@ function readFile(flag, file, limits = LIMITS, keep = false) {
 // falls back to a removal that was not looked at.
 // Each refusal is `told`, as takeParams adds nothing, and claims only what
 // is so: "left as it was" where the name gives what was there.
-function removeFile(flag, file, fd, read) {
+function removeFile(flag, file, fd, read, signals = { hold() {} }) {
   const named = `${flag} ${cut(file)}`;
   const refuse = (words) => Object.assign(new ArgumentError(`${named} ${words}`), { told: true });
   const left = `${cut(file)} was left as it was`;
@@ -374,7 +411,8 @@ function removeFile(flag, file, fd, read) {
   const cannot = (err) => `could not be removed (${why(err)}), so the run is refused`;
   const gone = "was taken away while it was read, so the run is refused";
   const changed = `changed while it was read, so the run is refused`;
-  const linked = "has another name too, a hard link that would keep the parameters once this name went, so the run is refused";
+  const linked = "has another name too, a hard link or the short DOS name Windows gives a long name on NTFS, which would keep the parameters once this name went, so the run is refused";
+  const anew = ": write the parameters to a new file, or keep this one with --params";
   const rewritten = "was changed while it was read, so the run is refused";
   const mine = (st) => st.dev === read.dev && st.ino === read.ino;
   const asRead = (st) => st.size === read.size && st.mtimeNs === read.mtimeNs;
@@ -388,17 +426,22 @@ function removeFile(flag, file, fd, read) {
     throw refuse(err.code === "ENOENT" || err.code === "ENOTDIR" ? gone : `could not be looked at again (${why(err, true)}), so the run is refused`);
   }
   if (!mine(now)) throw refuse(`${changed}, and ${left}`);
-  if (held.nlink !== 1n) throw refuse(`${linked}, and ${left}`);
+  if (held.nlink !== 1n) throw refuse(`${linked}, and ${left}${anew}`);
   if (!asRead(held) || held.ctimeNs !== read.ctimeNs) throw refuse(`${rewritten}, and ${left}`);
   // 2.
   const dir = path.dirname(file);
-  const base = Array.from(path.basename(file)).slice(0, 64).join("");
+  let base = "";
+  for (const c of path.basename(file)) {
+    if (Buffer.byteLength(base + c) > 32) break;
+    base += c;
+  }
   let aside = null;
   for (let tries = 0; tries < 8 && aside === null; tries++) {
     const name = path.join(dir, `.${base}.params-${crypto.randomBytes(16).toString("hex")}`);
     if (!there(name)) aside = name;
   }
   if (aside === null) throw refuse(`could not be moved aside to be removed, so the run is refused, and ${left}`);
+  signals.hold();
   try {
     fs.renameSync(file, aside);
   } catch (err) {
@@ -418,17 +461,25 @@ function removeFile(flag, file, fd, read) {
       fs.unlinkSync(aside);
       return;
     } catch (err) {
-      // Not removed: put back, as anything else is.
+      // Not removed: put back, as anything else is, where a file gone from
+      // the private name meanwhile is said as taken away.
       return putBack(cannot(err), advice);
     }
   }
-  return putBack(words);
+  return putBack(words, words === linked ? anew : "");
   // 4.
   function putBack(said, after = "") {
     try {
       fs.linkSync(aside, file);
     } catch (err) {
-      throw refuse(`${said}, and what was at its name was left under ${away}${err.code === "EEXIST" ? ", as the name was taken again meanwhile" : `, as it could not be linked back (${why(err)})`}${after}`);
+      // Nothing at the private name: nothing is said of a file.
+      if (err.code === "ENOENT") throw refuse(gone);
+      // A disk without hard links, FAT or exFAT, refuses a link with EPERM
+      // on Linux, ENOTSUP on macOS and, on Windows, ERROR_INVALID_FUNCTION,
+      // which Node gives as EISDIR: said so where what is aside is a file,
+      // never "it is a folder".
+      const noLinks = !got.isDirectory() && ["EPERM", "EISDIR", "ENOTSUP", "EOPNOTSUPP"].includes(err.code);
+      throw refuse(`${said}, and what was at its name was left under ${away}${err.code === "EEXIST" ? ", as the name was taken again meanwhile" : `, as it could not be linked back (${noLinks ? "the disk takes no hard links, as FAT and exFAT disks do not" : why(err)})`}${after}`);
     }
     try {
       fs.unlinkSync(aside);
@@ -554,7 +605,14 @@ async function takeParams(form, take, limits = LIMITS) {
       source = `${form.flag} ${cut(form.value)}`;
     }
     const taken = take(parsed(text, source));
-    if (once) removeFile(form.flag, form.value, held, stat);
+    if (once) {
+      const signals = holdSignals();
+      try {
+        removeFile(form.flag, form.value, held, stat, signals);
+      } finally {
+        await signals.release();
+      }
+    }
     return taken;
   } catch (err) {
     if (once && !err.told && !err.missing) err.message = leftWords(err.message, form.value);
@@ -562,8 +620,42 @@ async function takeParams(form, take, limits = LIMITS) {
   } finally {
     // Closed at once: a disk that keeps a removed open file under a hidden
     // name, as FUSE and NFS do, takes it away now.
-    if (held !== null) fs.closeSync(held);
+    if (held !== null) closeQuietly(held);
   }
+}
+
+// SIGINT, SIGTERM and SIGHUP held, from hold() on, by listeners that note
+// the first that comes, so none ends the process in the instant of a
+// removal; release(), a turn of the loop later, when Node has given any
+// such signal to them, lets them go and sends the first noted to the
+// process again, which the kit's own handler of it, or the default that
+// ends the process, then acts on.
+function holdSignals() {
+  const held = [];
+  let noted = null;
+  return {
+    hold() {
+      for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
+        const note = () => {
+          noted = noted || signal;
+        };
+        process.on(signal, note);
+        held.push([signal, note]);
+      }
+    },
+    async release() {
+      if (!held.length) return;
+      await new Promise((resolve) => setImmediate(() => setImmediate(resolve)));
+      for (const [signal, note] of held) process.removeListener(signal, note);
+      if (!noted) return;
+      try {
+        process.kill(process.pid, noted);
+      } catch {
+        // A system that sends no such signal: the run ends, stopped.
+        process.exit(1);
+      }
+    },
+  };
 }
 
 // A refusal or a failure after the parameters were taken, with what it
