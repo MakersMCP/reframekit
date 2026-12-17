@@ -240,6 +240,38 @@ console.log(JSON.stringify({ started: folder.startOf(Number(process.argv[3])), h
   assert.deepEqual(ran(log), [`PATH ${abs}`, "abs helper", `PATH ${abs}`, "abs helper", `PATH ${abs}`, "abs helper"]);
 });
 
+test("every program reframekit starts is started by its whole path, never by a bare name, which the system would look up itself, on Windows in the folder the program starts in first: ffmpeg and ffprobe in a render and a check, ffmpeg.js's functions before checkTools() has found the tools, and ps and lsof on macOS", { skip: posix }, () => {
+  const { top, start, abs } = plantedTools("whole-starts");
+  const uid = typeof process.getuid === "function" ? process.getuid() : 0;
+  const stage = path.join(top, "stage");
+  fs.mkdirSync(stage);
+  fs.writeFileSync(path.join(abs, "ps"), `#!/bin/sh\ncase "$2" in lstart=) echo "Thu Dec 17 08:00:00 2026";; uid=) echo ${uid};; esac\n`, { mode: 0o755 });
+  fs.writeFileSync(path.join(abs, "lsof"), `#!/bin/sh\necho p1; echo "n${fs.realpathSync(stage)}"\n`, { mode: 0o755 });
+  const library = path.join(top, "library.js");
+  fs.writeFileSync(library, `"use strict";
+const { probe, run } = require(process.argv[2]);
+probe("film.mp4");
+run(["-hide_banner", "-version"]).then((r) => process.exit(r.code));
+`);
+  const macos = path.join(top, "as-macos.js");
+  fs.writeFileSync(macos, `"use strict";
+Object.defineProperty(process, "platform", { value: "darwin" });
+const folder = require(process.argv[2]);
+process.exit(folder.startOf(process.pid) && folder.holds(process.pid, process.argv[3]) === true ? 0 : 3);
+`);
+  const starts = path.join(top, "starts.log");
+  const preload = path.join(__dirname, "fixtures", "starts.js");
+  const env = { ...rest, PATH: `.:${abs}:${tools}`, STARTS_LOG: starts };
+  const lib = path.join(path.dirname(CLI), "lib");
+  for (const args of [[CLI, "film.mp4", "--for", "180x320", "--out", "rendered"], [CLI, "check", "film.mp4", "--out", "checked"], [library, path.join(lib, "ffmpeg.js")], [macos, path.join(lib, "folder.js"), stage]]) {
+    const r = spawnSync(process.execPath, ["--require", preload, ...args], { cwd: start, encoding: "utf8", env });
+    assert.ok(r.status === 0 || (args[1] === "check" && r.status === 1), `${path.basename(args[0])}: ${r.stderr}`);
+  }
+  const programs = fs.readFileSync(starts, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line.slice(line.indexOf(" ") + 1)));
+  assert.deepEqual([...new Set(programs)].sort(), ["ffmpeg", "ffprobe", "lsof", "ps"].map((name) => path.join(abs, name)));
+  assert.ok(programs.length > 10, `${programs.length} starts`);
+});
+
 test("README and SKILL.md say where reframekit looks for ffmpeg and ffprobe, and that a relative path in a variable that names one is refused", () => {
   const readme = fs.readFileSync(path.join(__dirname, "..", "README.md"), "utf8").replace(/\s+/g, " ");
   const skill = fs.readFileSync(path.join(__dirname, "..", "skills", "reframekit", "SKILL.md"), "utf8").replace(/\s+/g, " ");
