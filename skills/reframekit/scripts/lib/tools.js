@@ -1,19 +1,30 @@
 "use strict";
 
 // The ffmpeg and the ffprobe a run starts, found before any work
-// (ffmpeg.js checkTools()) as the system finds a program: at the path a
-// variable gives, or on PATH. Each is looked at for what can be told for
-// certain before it runs, then asked its version once, and taken only when
-// it answers as ffmpeg (or ffprobe) does. One that is not there, may not
-// be run, cannot be started or answers otherwise stops the run with the
-// variable or PATH that gave it, its path, what the system said or the
-// first line it printed, and how to get one; one that gives no answer in
-// time stops it with its path and that alone. Which file of a chain of
-// scripts is at fault is never guessed: the line it printed says that.
+// (ffmpeg.js checkTools()) as the system finds a program, but in PATH's
+// absolute folders only: at the whole path a variable gives, or by a bare
+// name in PATH's absolute folders (program.js). Each is looked at for what
+// can be told for certain before it runs, then asked its version once, and
+// taken only when it answers as ffmpeg (or ffprobe) does, and every run of
+// it starts the whole path found. One that is not there, may not be run,
+// cannot be started or answers otherwise stops the run with the variable
+// or PATH that gave it, its path, what the system said or the first line
+// it printed, and how to get one; one that gives no answer in time stops
+// it with its path and that alone. Which file of a chain of scripts is at
+// fault is never guessed: the line it printed says that.
+//
+// The folder a program starts in is never looked in for it: an empty entry
+// of PATH, "." and every other relative entry stand for that folder, which
+// can hold files downloaded from anywhere, and Windows looks there before
+// PATH. reframekit 0.2.0 read such an entry from the folder the run was
+// started in, and on Windows looked in that folder first, so a program
+// named ffmpeg or ffprobe put there ran in the tool's place.
 
 const fs = require("node:fs");
 const { spawnSync } = require("node:child_process");
 const { getSystemErrorMap } = require("node:util");
+const { placesOf, programPath, isBare } = require("./program");
+const { cut } = require("./params");
 
 const INSTALL = "brew install ffmpeg, sudo apt install ffmpeg or winget install ffmpeg";
 const MISSING = `reframekit needs ffmpeg and ffprobe. Install ffmpeg (${INSTALL}), or set FFMPEG_PATH and FFPROBE_PATH to them.`;
@@ -23,9 +34,10 @@ const windows = process.platform === "win32";
 // so a test can read Windows paths on another.
 const path = require("node:path")[windows ? "win32" : "posix"];
 
-// A path is a name with a slash in it, or on Windows a backslash too, as
-// the system reads it there; any other name is looked for on PATH.
-const isPath = (name) => (windows ? /[\\/]/ : /\//).test(name);
+// A path is a name with a folder in it, as the system reads it: a slash,
+// on Windows a backslash or a drive too (program.js isBare); any other
+// name is looked for in PATH's absolute folders.
+const isPath = (name) => !isBare(name);
 
 // Whether Windows runs a file by the name it is given: one whose name has
 // a dot with something after it. A name with none it runs only as that
@@ -36,18 +48,28 @@ const hasExtension = (file) => {
   return dot >= 0 && dot < name.length - 1;
 };
 
-// A tool a variable names: a path, as ../bin/ffmpeg, from the folder the
-// run was started in, since most of the kit's ffmpeg runs start in its
-// work folder, where a path relative to another folder leads nowhere; a
-// bare name, as ffmpeg-8, as it is, for PATH to find.
-const located = (name) => (name && isPath(name) ? path.resolve(name) : name);
+// A tool a variable names: a whole path, as /opt/ffmpeg/bin/ffmpeg, as it
+// is (on Windows one from the root of a drive left unnamed, as \ffmpeg\bin,
+// made whole on the drive of the folder the run was started in, program.js
+// programPath); a bare name, as ffmpeg-8, as it is, for PATH's absolute
+// folders to find; and null for a path that is not whole, as bin/ffmpeg or
+// ./ffmpeg, which the run refuses before any work (relativeSetting()): the
+// folder a program starts in would read it, and most of the kit's ffmpeg
+// runs start in its work folder.
+function located(name) {
+  if (!name || !isPath(name)) return name;
+  const set = programPath(name);
+  return set.relative ? null : set.file;
+}
 
 // The ffmpeg a run starts: the one FFMPEG_PATH names, else the one
 // LAUNCH_FILM_FFMPEG names (the name launch-film and makersmcp pass an
-// ffmpeg by), else the one on PATH. { tool, program, variable }
+// ffmpeg by), else the one on PATH. { tool, program, variable, given },
+// `given` the variable's value as it is set, and `program` null where it
+// is a relative path.
 function ffmpegSource() {
   const variable = ["FFMPEG_PATH", "LAUNCH_FILM_FFMPEG"].find((name) => process.env[name]) || null;
-  return { tool: "ffmpeg", program: variable ? located(process.env[variable]) : "ffmpeg", variable };
+  return { tool: "ffmpeg", program: variable ? located(process.env[variable]) : "ffmpeg", variable, given: variable ? process.env[variable] : null };
 }
 
 // The ffprobe a run starts: the one FFPROBE_PATH names, else the one
@@ -62,9 +84,9 @@ function ffmpegSource() {
 // nothing next to it: PATH finds each.
 function ffprobeSource() {
   const variable = ["FFPROBE_PATH", "LAUNCH_FILM_FFPROBE"].find((name) => process.env[name]) || null;
-  if (variable) return { tool: "ffprobe", program: located(process.env[variable]), variable };
+  if (variable) return { tool: "ffprobe", program: located(process.env[variable]), variable, given: process.env[variable] };
   const ff = ffmpegSource();
-  if (ff.variable && isPath(ff.program)) {
+  if (ff.variable && ff.program && isPath(ff.program)) {
     const next = path.join(path.dirname(ff.program), path.basename(ff.program).replace(/ffmpeg/i, "ffprobe"));
     if (next !== ff.program) {
       if (places(next).some(({ file }) => lstatOf(file))) return { tool: "ffprobe", program: next, variable: null, beside: ff };
@@ -90,29 +112,37 @@ const isFile = (file) => {
   }
 };
 
-// The variable that holds PATH, by its name in any letters on Windows.
-const pathKey = () => (windows ? Object.keys(process.env).find((k) => k.toUpperCase() === "PATH") : "PATH");
-
 // The files the system tries for a program, in its order, each with the
-// entry of PATH it is in: the path itself, or for a bare name that name in
-// each entry of PATH, an empty one as the current folder, or in /bin and
-// /usr/bin when there is no PATH at all, as glibc looks. Windows looks in
-// the current folder first, then in each entry of PATH (one in quotes as
-// the folder inside them), with .com and .exe after the name, which it
-// tries as it is only when it has an extension (hasExtension()). A path
-// is tried as it is first all the same, so one with no extension is named
-// for what it is, a folder or a file Windows does not run (barred()).
+// folder of PATH it is in: the whole path itself, or for a bare name that
+// name in each of PATH's absolute folders, as program.js placesOf() gives
+// them, or in /bin and /usr/bin when there is no PATH at all, as glibc
+// looks. An empty entry of PATH, "." and every other relative entry are
+// passed over, and on Windows the folder the run was started in is not
+// looked in: each stands for the folder a program starts in. On Windows
+// each folder is looked in for the name as it is, where it has an
+// extension, and then with each extension of PATHEXT. A whole path is
+// tried as it is first, and on Windows with .com and .exe after it, so
+// one with no extension is named for what it is, a folder or a file
+// Windows does not run (barred()).
 function places(name) {
   if (isPath(name)) return (windows ? [name, `${name}.com`, `${name}.exe`] : [name]).map((file) => ({ file }));
-  const names = windows ? [...(hasExtension(name) ? [name] : []), `${name}.com`, `${name}.exe`] : [name];
-  const key = pathKey();
-  const value = key ? process.env[key] : undefined;
-  if (windows) {
-    const entries = value === undefined ? [] : value.split(";").map((e) => e.replace(/^"|"$/g, "")).filter(Boolean);
-    return ["", ...entries].flatMap((entry) => names.map((n) => ({ file: path.resolve(entry || ".", n), entry })));
-  }
-  const entries = value === undefined ? ["/bin", "/usr/bin"] : value.split(":");
-  return entries.map((entry) => ({ file: path.resolve(entry || ".", name), entry }));
+  const env = !windows && process.env.PATH === undefined ? { ...process.env, PATH: "/bin:/usr/bin" } : process.env;
+  return placesOf(name, { env }).map((file) => ({ file, entry: path.dirname(file) }));
+}
+
+// The error for a relative path in the variable that names a tool, before
+// any work: the folder a program starts in would read it, as for ffmpeg the
+// run's work folder.
+function relativeSetting({ tool, variable, given }) {
+  return unusable(`reframekit needs ffmpeg and ffprobe, and ${variable} is ${cut(given)}, a path from no folder in particular, as the folder a program starts in would read it: give the whole path of an ${tool}, or a name on your PATH.`);
+}
+
+// Before any work, as the parameters are taken: the refusal of a relative
+// path in the variable that names ffmpeg or ffprobe, else null. It reads
+// the variables alone, nothing on the disk.
+function settingsRefused() {
+  for (const source of [ffmpegSource(), ffprobeSource()]) if (source.variable && source.program === null) return relativeSetting(source);
+  return null;
 }
 
 // The folders on the way to `file`, from the top.
@@ -439,20 +469,22 @@ const late = (tool, file, limit) => unusable(`reframekit could not check ${tool}
 
 const ARGS = ["-hide_banner", "-version"];
 
-// The file the system runs for `source`, found before any work: the path
-// a variable gives, or the first file on PATH the system would start,
-// past what it passes over (barred() and PASSED), asked its version once
-// with `limit` ms to answer (`show` gets each file and its arguments as
-// it starts). It is taken only when it exits with 0 and prints a line
-// that starts with "ffmpeg version" (or "ffprobe version"), and returned
-// as { file, source, said }, `said` being what it printed. Else the run
-// stops with that file, what the system said or the first line it
-// printed, and how it ended; when the system finds no file to run after
-// one it passed over, that first one is named. One that gives no answer
-// in time stops the run as late() says. The error for a file that a
-// signal ended carries the signal (`signal`).
+// The file the system runs for `source`, found before any work: the whole
+// path a variable gives, or the first file in PATH's absolute folders the
+// system would start, past what it passes over (barred() and PASSED),
+// asked its version once with `limit` ms to answer (`show` gets each file
+// and its arguments as it starts); a relative path in a variable is
+// refused (relativeSetting()). It is taken only when it exits with 0 and
+// prints a line that starts with "ffmpeg version" (or "ffprobe version"),
+// and returned as { file, source, said }, `said` being what it printed.
+// Else the run stops with that file, what the system said or the first
+// line it printed, and how it ended; when the system finds no file to run
+// after one it passed over, that first one is named. One that gives no
+// answer in time stops the run as late() says. The error for a file that
+// a signal ended carries the signal (`signal`).
 function find(source, show = () => {}, limit = ASK) {
   const { tool } = source;
+  if (source.program === null) throw relativeSetting(source);
   let passed = null;
   let quiet = null;
   let locked = null;
@@ -479,7 +511,7 @@ function find(source, show = () => {}, limit = ASK) {
     if (seen.on === "passes") passed = passed || { file: place.file, words: seen.words };
     else {
       quiet = quiet || seen;
-      if (seen.locked && place.entry !== undefined) locked = locked || path.resolve(place.entry || ".");
+      if (seen.locked && place.entry !== undefined) locked = locked || place.entry;
     }
   }
   if (passed) throw told(source, passed.file, passed.words);
@@ -495,4 +527,16 @@ function again(tool, file, err, before = true) {
   return unusable(`reframekit could not start ${tool}, ${file}${before ? ", again" : ""}: ${worded(err)}.`);
 }
 
-module.exports = { INSTALL, MISSING, ASK, isPath, located, ffmpegSource, ffprobeSource, places, barred, quoted, printedBy, find, again, short, SHORT };
+// The whole path of the file the system would start for `source`, found
+// as find() finds it but not asked its version, for a run of ffmpeg or
+// ffprobe before checkTools() has found them, as when the library's
+// functions are used on their own: the first of its places nothing bars.
+// Where none is, find()'s refusal, which then starts nothing. Never a bare
+// name, which the system would look up again where the program starts.
+function locate(source) {
+  if (source.program === null) throw relativeSetting(source);
+  const place = places(source.program).find(({ file }) => !barred(file));
+  return place ? place.file : find(source).file;
+}
+
+module.exports = { INSTALL, MISSING, ASK, isPath, located, ffmpegSource, ffprobeSource, places, barred, quoted, printedBy, find, locate, again, short, settingsRefused, relativeSetting, SHORT };

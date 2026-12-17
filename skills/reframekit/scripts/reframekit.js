@@ -378,6 +378,18 @@ function build(r) {
 // The options a command line gives.
 const parse = (argv) => build(readArgv(argv));
 
+// What is refused as the parameters are taken, past build(), which reads
+// the values alone: a relative path in a variable that names ffmpeg or
+// ffprobe, which the folder a program starts in would read (lib/tools.js).
+// It reads the variables and nothing on the disk, so a --params-once file
+// stays where it refuses them, and a dry run is refused as the run is.
+function takeChecks(options) {
+  if (options.help || options.version) return options;
+  const refused = require("./lib/tools").settingsRefused();
+  if (refused) throw refused;
+  return options;
+}
+
 const { size: bytes, limitSize, madeBefore, quote, paramsLine, runWith } = require("./lib/report");
 const sec = (t) => `${Number(t).toFixed(2)} s`;
 // A path the summary says to read, as it names it: after ./ when it is
@@ -640,10 +652,10 @@ async function main() {
     if (form) {
       options = await takeParams(form, (object) => {
         json = object.json === true;
-        return build(readObject(object));
+        return takeChecks(build(readObject(object)));
       });
       taken = true;
-    } else options = parse(argv);
+    } else options = takeChecks(parse(argv));
     // The checks of the world come once the parameters are taken: no name
     // on the disk but the file of parameters is looked at before a
     // --params-once file is gone.
@@ -656,10 +668,13 @@ async function main() {
     // The process ends once both are written, as a reader that reads
     // slowly gets all of a refusal (an exit here cut stdout at 64 KiB).
     // Refused once a --params-once file was removed: the words say so.
+    // A variable that names ffmpeg or ffprobe by a relative path is no
+    // argument's fault: it ends as a run that finds no such tool ends, with
+    // 1 and no usage after it (lib/tools.js).
     const message = taken ? removedWords(err.message, form) : err.message;
     if (json) process.stdout.write(toJson({ ok: false, error: escaped(message) }) + "\n");
-    process.stderr.write(params ? `${terminal(`reframekit: ${message}`)}\n` : `${terminal(`reframekit: ${message}`)}\n\n${USAGE}\n`);
-    process.exitCode = 2;
+    process.stderr.write(params || err.unstarted ? `${terminal(`reframekit: ${message}`)}\n` : `${terminal(`reframekit: ${message}`)}\n\n${USAGE}\n`);
+    process.exitCode = err.unstarted ? 1 : 2;
     return;
   }
   if (options.help) return void process.stdout.write(`${USAGE}\n`);

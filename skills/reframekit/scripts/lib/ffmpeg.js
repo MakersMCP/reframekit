@@ -15,11 +15,11 @@ const { layoutOf, cutText } = require("./mp4");
 // work, and what a run says of one it cannot start. ASK is the longest a
 // run of either may take that only says what it is or what it has
 // (-version, -filters, -encoders).
-const { MISSING, ASK, SHORT, ffmpegSource, ffprobeSource, find, again } = require("./tools");
+const { MISSING, ASK, SHORT, ffmpegSource, ffprobeSource, find, locate, again } = require("./tools");
 
 // What checkTools() found, for the variables, the PATH and the folder the
 // run was started in that it found it with: every later run of ffmpeg and
-// ffprobe starts the very files that answered, by their paths.
+// ffprobe starts the very files that answered, by their whole paths.
 let checked = null;
 
 const VARIABLES = ["FFMPEG_PATH", "LAUNCH_FILM_FFMPEG", "FFPROBE_PATH", "LAUNCH_FILM_FFPROBE"];
@@ -28,21 +28,31 @@ function toolsKey() {
   try {
     here = process.cwd();
   } catch {
-    // A folder taken away since: only a relative path reads from it.
+    // A folder taken away since: on Windows a path from the root of a
+    // drive left unnamed is made whole on its drive.
   }
   const pathKey = Object.keys(process.env).find((k) => (process.platform === "win32" ? k.toUpperCase() === "PATH" : k === "PATH"));
   return JSON.stringify([...VARIABLES.map((name) => process.env[name]), pathKey ? process.env[pathKey] : null, here]);
 }
 const found = () => (checked && checked.key === toolsKey() ? checked : null);
 
-// The ffmpeg and the ffprobe every run starts: the files checkTools()
-// found, or, before it has, the program as the variables or PATH give it.
-const ffmpegPath = () => (found() ? checked.ffmpeg : ffmpegSource().program);
-const ffprobePath = () => (found() ? checked.ffprobe : ffprobeSource().program);
+// The ffmpeg and the ffprobe every run starts, each by its whole path: the
+// files checkTools() found, or, before it has, the file the variables or
+// PATH's absolute folders give (tools.js locate()), never a bare name,
+// which the system would look up again in the folder the program starts
+// in, as the run's work folder.
+const ffmpegPath = () => (found() ? checked.ffmpeg : locate(ffmpegSource()));
+const ffprobePath = () => (found() ? checked.ffprobe : locate(ffprobeSource()));
 
 // Which of the two a program the run starts is: every run of ffprobe
-// starts ffprobePath().
-const toolOf = (program) => (program === ffprobePath() ? "ffprobe" : "ffmpeg");
+// starts ffprobePath(). One that cannot be found now was not ffprobe's.
+const toolOf = (program) => {
+  try {
+    return program === ffprobePath() ? "ffprobe" : "ffmpeg";
+  } catch {
+    return "ffmpeg";
+  }
+};
 
 // The error for a program the system could not start (`err`): one that
 // answered before any work, as every run's has, in the words of tools.js
@@ -433,14 +443,15 @@ const INDEX_UNREAD = /^\[[^\]\r\n]+\] error reading header$/m;
 // that stops a run, which says nothing of the file.
 function probe(file, name = file) {
   const args = ["-v", "error", "-show_format", "-show_streams", "-of", "json", file];
-  debug(ffprobePath(), args);
-  const r = spawnSync(ffprobePath(), args, { encoding: "utf8", timeout: 120_000, maxBuffer: 64 * 1024 * 1024 });
+  const program = ffprobePath();
+  debug(program, args);
+  const r = spawnSync(program, args, { encoding: "utf8", timeout: 120_000, maxBuffer: 64 * 1024 * 1024 });
   const cannot = (why) => Object.assign(new Error(`Cannot read ${name}: ${why}`), { why });
   // A description longer than the 64 MB taken in, which Node stops
   // ffprobe at: the file's own reason, as a title or a comment of many MB
   // gives it, not a run of ffprobe that failed.
   if (r.error && r.error.code === "ENOBUFS") throw cannot("ffprobe's description of it runs over 64 MB, as for a file whose tags are that large");
-  if (r.error || stops(r.signal)) throw unanswered(ffprobePath(), r, 120_000, `while it read ${name}`);
+  if (r.error || stops(r.signal)) throw unanswered(program, r, 120_000, `while it read ${name}`);
   // An MP4 cut inside its index (the moov box), as a copy or a recording
   // that stopped there leaves it, is said to be cut short there whatever
   // ffprobe makes of it. Where ffprobe still reads the part of the index

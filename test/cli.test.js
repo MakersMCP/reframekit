@@ -1372,17 +1372,22 @@ cp.spawnSync = function (file, args, ...rest) {
   assert.ok(!given.made);
 });
 
-test("on Windows an FFMPEG_PATH written without .exe runs ffmpeg.exe with the ffprobe.exe next to it, a folder is named as one, and a file with no extension, which Windows does not run, is said to be so", { skip: process.platform === "win32" ? "it plays Windows on another system" : false }, () => {
+test("on Windows an FFMPEG_PATH written without .exe runs ffmpeg.exe with the ffprobe.exe next to it, a folder is named as one, a file with no extension, which Windows does not run, is said to be so, and neither the folder the run starts in, which Windows looks in first, nor . or a relative folder of PATH, nor a relative FFMPEG_PATH gives a tool", { skip: process.platform === "win32" ? "it plays Windows on another system" : false }, () => {
   // tools.js as it reads paths on Windows, in a node of its own: a disk
   // that holds C:\ffmpeg\bin\ffmpeg.exe and ffprobe.exe, as a build for
   // Windows unpacks, a folder that holds an ffmpeg with no extension next
-  // to ffmpeg.exe, and one with such a file alone; every program found
-  // answers as the tool it is asked for.
+  // to ffmpeg.exe, and one with such a file alone; and a run started in
+  // C:\start, which holds ffmpeg.exe and ffprobe.exe, as a folder of
+  // downloads can, and so does its folder bin. PATH is divided by ; as
+  // Windows divides it. Every program found answers as the tool it is
+  // asked for.
   const script = path.join(dir, "as-windows.js");
   fs.writeFileSync(script, `"use strict";
 Object.defineProperty(process, "platform", { value: "win32" });
+require("node:path").delimiter = ";";
+process.cwd = () => "C:\\\\start";
 const fs = require("node:fs");
-const disk = { "C:\\\\ffmpeg": "dir", "C:\\\\ffmpeg\\\\bin": "dir", "C:\\\\ffmpeg\\\\bin\\\\ffmpeg.exe": "file", "C:\\\\ffmpeg\\\\bin\\\\ffprobe.exe": "file", "C:\\\\both": "dir", "C:\\\\both\\\\ffmpeg": "file", "C:\\\\both\\\\ffmpeg.exe": "file", "C:\\\\bare": "dir", "C:\\\\bare\\\\ffmpeg": "file" };
+const disk = { "C:\\\\ffmpeg": "dir", "C:\\\\ffmpeg\\\\bin": "dir", "C:\\\\ffmpeg\\\\bin\\\\ffmpeg.exe": "file", "C:\\\\ffmpeg\\\\bin\\\\ffprobe.exe": "file", "C:\\\\both": "dir", "C:\\\\both\\\\ffmpeg": "file", "C:\\\\both\\\\ffmpeg.exe": "file", "C:\\\\bare": "dir", "C:\\\\bare\\\\ffmpeg": "file", "C:\\\\start": "dir", "C:\\\\start\\\\ffmpeg.exe": "file", "C:\\\\start\\\\ffprobe.exe": "file", "C:\\\\start\\\\bin": "dir", "C:\\\\start\\\\bin\\\\ffmpeg.exe": "file", "C:\\\\start\\\\bin\\\\ffprobe.exe": "file" };
 const look = (file) => {
   const kind = disk[String(file)];
   if (!kind) throw Object.assign(new Error("ENOENT: no such file or directory, stat '" + file + "'"), { code: "ENOENT", errno: -4058 });
@@ -1391,15 +1396,16 @@ const look = (file) => {
 fs.statSync = look;
 fs.lstatSync = look;
 fs.accessSync = (file) => void look(file);
+fs.existsSync = (file) => Object.hasOwn(disk, String(file));
 require("node:child_process").spawnSync = (file, args) => ({ pid: 1, error: null, status: 0, signal: null, stdout: (/ffprobe/i.test(file) ? "ffprobe" : "ffmpeg") + " version 7.1-full_build\\n", stderr: "" });
-for (const name of Object.keys(process.env)) if (/^(FFMPEG_PATH|FFPROBE_PATH|LAUNCH_FILM_FFMPEG|LAUNCH_FILM_FFPROBE|PATH)$/i.test(name)) delete process.env[name];
+for (const name of Object.keys(process.env)) if (/^(FFMPEG_PATH|FFPROBE_PATH|LAUNCH_FILM_FFMPEG|LAUNCH_FILM_FFPROBE|PATH|PATHEXT)$/i.test(name)) delete process.env[name];
 const tools = require(process.argv[2]);
 const found = {};
-for (const [given, Path] of JSON.parse(process.argv[3])) {
+for (const [label, given, Path] of JSON.parse(process.argv[3])) {
   if (given) process.env.FFMPEG_PATH = given;
   else delete process.env.FFMPEG_PATH;
   process.env.Path = Path;
-  found[given || Path] = [tools.ffmpegSource(), tools.ffprobeSource()].map((source) => {
+  found[label] = [tools.ffmpegSource(), tools.ffprobeSource()].map((source) => {
     try {
       return tools.find(source).file;
     } catch (err) {
@@ -1409,17 +1415,38 @@ for (const [given, Path] of JSON.parse(process.argv[3])) {
 }
 console.log(JSON.stringify(found));
 `);
-  const asked = [["C:\\ffmpeg\\bin\\ffmpeg", ""], ["C:\\ffmpeg\\bin\\ffmpeg.exe", ""], ["C:\\ffmpeg\\bin", "C:\\ffmpeg\\bin"], ["C:\\both\\ffmpeg", "C:\\ffmpeg\\bin"], ["C:\\bare\\ffmpeg", "C:\\ffmpeg\\bin"], ["", "C:\\Windows;C:\\ffmpeg\\bin"]];
+  const asked = [
+    ["without .exe", "C:\\ffmpeg\\bin\\ffmpeg", ""],
+    ["with .exe", "C:\\ffmpeg\\bin\\ffmpeg.exe", ""],
+    ["a folder", "C:\\ffmpeg\\bin", "C:\\ffmpeg\\bin"],
+    ["both", "C:\\both\\ffmpeg", "C:\\ffmpeg\\bin"],
+    ["no extension", "C:\\bare\\ffmpeg", "C:\\ffmpeg\\bin"],
+    ["on PATH", "", "C:\\Windows;C:\\ffmpeg\\bin"],
+    ["dot", "", ".;C:\\ffmpeg\\bin"],
+    ["relative folder", "", "bin;;C:\\ffmpeg\\bin"],
+    ["only the start folder", "", ".;bin"],
+    ["from the drive's root", "\\ffmpeg\\bin\\ffmpeg", ""],
+    ["relative", "bin\\ffmpeg", "C:\\ffmpeg\\bin"],
+    ["from the drive's own folder", "C:ffmpeg.exe", "C:\\ffmpeg\\bin"],
+  ];
   const r = spawnSync(process.execPath, [script, path.join(__dirname, "..", "skills", "reframekit", "scripts", "lib", "tools.js"), JSON.stringify(asked)], { encoding: "utf8" });
   assert.equal(r.status, 0, r.stderr);
   const how = `Set FFMPEG_PATH to an ffmpeg that runs, or unset it and install one (${INSTALL}).`;
+  const relative = (given) => `reframekit needs ffmpeg and ffprobe, and FFMPEG_PATH is ${given}, a path from no folder in particular, as the folder a program starts in would read it: give the whole path of an ffmpeg, or a name on your PATH.`;
+  const bin = ["C:\\ffmpeg\\bin\\ffmpeg.exe", "C:\\ffmpeg\\bin\\ffprobe.exe"];
   assert.deepEqual(JSON.parse(r.stdout), {
-    "C:\\ffmpeg\\bin\\ffmpeg": ["C:\\ffmpeg\\bin\\ffmpeg.exe", "C:\\ffmpeg\\bin\\ffprobe.exe"],
-    "C:\\ffmpeg\\bin\\ffmpeg.exe": ["C:\\ffmpeg\\bin\\ffmpeg.exe", "C:\\ffmpeg\\bin\\ffprobe.exe"],
-    "C:\\ffmpeg\\bin": [`reframekit needs ffmpeg and ffprobe, and FFMPEG_PATH points to C:\\ffmpeg\\bin, which is a folder, with C:\\ffmpeg\\bin\\ffmpeg.exe in it. ${how}`, "C:\\ffmpeg\\bin\\ffprobe.exe"],
-    "C:\\both\\ffmpeg": ["C:\\both\\ffmpeg.exe", "C:\\ffmpeg\\bin\\ffprobe.exe"],
-    "C:\\bare\\ffmpeg": [`reframekit needs ffmpeg and ffprobe, and FFMPEG_PATH points to C:\\bare\\ffmpeg, which has no .exe in its name, so Windows does not run it. ${how}`, "C:\\ffmpeg\\bin\\ffprobe.exe"],
-    "C:\\Windows;C:\\ffmpeg\\bin": ["C:\\ffmpeg\\bin\\ffmpeg.exe", "C:\\ffmpeg\\bin\\ffprobe.exe"],
+    "without .exe": bin,
+    "with .exe": bin,
+    "a folder": [`reframekit needs ffmpeg and ffprobe, and FFMPEG_PATH points to C:\\ffmpeg\\bin, which is a folder, with C:\\ffmpeg\\bin\\ffmpeg.exe in it. ${how}`, "C:\\ffmpeg\\bin\\ffprobe.exe"],
+    both: ["C:\\both\\ffmpeg.exe", "C:\\ffmpeg\\bin\\ffprobe.exe"],
+    "no extension": [`reframekit needs ffmpeg and ffprobe, and FFMPEG_PATH points to C:\\bare\\ffmpeg, which has no .exe in its name, so Windows does not run it. ${how}`, "C:\\ffmpeg\\bin\\ffprobe.exe"],
+    "on PATH": bin,
+    dot: bin,
+    "relative folder": bin,
+    "only the start folder": [`reframekit needs ffmpeg and ffprobe. Install ffmpeg (${INSTALL}), or set FFMPEG_PATH and FFPROBE_PATH to them.`, `reframekit needs ffmpeg and ffprobe, and there is no ffprobe on your PATH. Install ffmpeg, which comes with ffprobe (${INSTALL}), or set FFPROBE_PATH to an ffprobe that runs.`],
+    "from the drive's root": bin,
+    relative: [relative("bin\\ffmpeg"), "C:\\ffmpeg\\bin\\ffprobe.exe"],
+    "from the drive's own folder": [relative("C:ffmpeg.exe"), "C:\\ffmpeg\\bin\\ffprobe.exe"],
   });
 });
 
@@ -2065,31 +2092,6 @@ test("an ffmpeg named only by LAUNCH_FILM_FFMPEG and LAUNCH_FILM_FFPROBE is the 
   assert.ok(calls.includes("ffmpeg") && calls.includes("ffprobe"), calls.join(" "));
 });
 
-test("an ffmpeg named by a path from the folder the run is started in, as ../bin/ffmpeg, runs for every ffmpeg run of the kit, those that start in its work folder too, with the ffprobe next to it", { skip: process.platform === "win32" }, () => {
-  const top = outDir("relative-tools");
-  const bin = path.join(top, "bin");
-  const started = path.join(top, "here");
-  fs.mkdirSync(bin, { recursive: true });
-  fs.mkdirSync(started, { recursive: true });
-  const log = path.join(top, "calls");
-  for (const tool of ["ffmpeg", "ffprobe"]) {
-    const real = spawnSync("sh", ["-c", `command -v ${tool}`], { encoding: "utf8" }).stdout.trim();
-    fs.writeFileSync(path.join(bin, tool), `#!/bin/sh\necho ${tool} >> "${log}"\nexec "${real}" "$@"\n`);
-    fs.chmodSync(path.join(bin, tool), 0o755);
-  }
-  const env = { ...process.env };
-  for (const name of ["FFMPEG_PATH", "FFPROBE_PATH", "LAUNCH_FILM_FFMPEG", "LAUNCH_FILM_FFPROBE"]) delete env[name];
-  for (const name of ["FFMPEG_PATH", "LAUNCH_FILM_FFMPEG"]) {
-    fs.writeFileSync(log, "");
-    const r = cli([fixture("twoShots"), "--for", "180x320", "--plan", "--out", `by-${name}`], { cwd: started, env: { ...env, [name]: "../bin/ffmpeg" } });
-    assert.equal(r.status, 0, `${name}: ${r.stderr}`);
-    // More than the two that ask its version and its filters before any
-    // work: the reading of the picture and the sheet run in the work folder.
-    const calls = fs.readFileSync(log, "utf8").split("\n").filter(Boolean);
-    assert.ok(calls.filter((c) => c === "ffmpeg").length > 2 && calls.includes("ffprobe"), `${name}: ${calls.join(" ")}`);
-  }
-});
-
 test("an ffmpeg named by a name on PATH, with no folder in it, runs with the ffprobe on PATH, never with a file named like its ffprobe in the folder the run is started in or on PATH", { skip: process.platform === "win32" }, () => {
   const top = outDir("named-tools");
   const bin = path.join(top, "bin");
@@ -2108,19 +2110,6 @@ test("an ffmpeg named by a name on PATH, with no folder in it, runs with the ffp
   const r = cli([fixture("twoShots"), "--for", "180x320", "--plan", "--out", "planned"], { cwd: started, env });
   assert.equal(r.status, 0, r.stderr);
   assert.ok(fs.existsSync(path.join(started, "planned", "crop.json")));
-});
-
-test("an ffmpeg and an ffprobe found through an entry of PATH that is relative run for every run of the kit, those that start in its work folder too", { skip: process.platform === "win32" }, () => {
-  const top = outDir("relative-path");
-  fs.mkdirSync(path.join(top, "bin"), { recursive: true });
-  for (const tool of ["ffmpeg", "ffprobe"]) fs.symlinkSync(realTool(tool), path.join(top, "bin", tool));
-  // bin, read from the folder the run is started in, and nothing else, so
-  // a run in the work folder finds no ffmpeg by that entry.
-  const env = { ...process.env, PATH: "bin" };
-  for (const name of ["FFMPEG_PATH", "FFPROBE_PATH", "LAUNCH_FILM_FFMPEG", "LAUNCH_FILM_FFPROBE"]) delete env[name];
-  const r = cli([fixture("twoShots"), "--for", "180x320", "--plan", "--out", "planned"], { cwd: top, env });
-  assert.equal(r.status, 0, r.stderr);
-  assert.ok(fs.existsSync(path.join(top, "planned", "sheet.png")));
 });
 
 test("an ffmpeg killed half way is said to have been killed, not to have failed on the last stream it read", { skip: process.platform === "win32" }, () => {
