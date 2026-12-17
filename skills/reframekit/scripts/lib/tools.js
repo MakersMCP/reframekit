@@ -23,7 +23,7 @@
 const fs = require("node:fs");
 const { spawnSync } = require("node:child_process");
 const { getSystemErrorMap } = require("node:util");
-const { placesOf, programPath, isBare } = require("./program");
+const { placesOf, programPath, isBare, wholePath } = require("./program");
 const { cut } = require("./params");
 
 const INSTALL = "brew install ffmpeg, sudo apt install ffmpeg or winget install ffmpeg";
@@ -33,6 +33,13 @@ const windows = process.platform === "win32";
 // Paths as this system writes them: node:path itself on each system, named
 // so a test can read Windows paths on another.
 const path = require("node:path")[windows ? "win32" : "posix"];
+
+// The environment every program reframekit starts is given, ffmpeg and
+// ffprobe and ps and lsof: its own, with PATH holding PATH's absolute
+// folders alone (program.js wholePath), so a program that starts another by
+// its bare name, as a wrapper script does, finds none in the folder it
+// starts in either, the folder the run was started in or its work folder.
+const startEnv = () => wholePath(process.env);
 
 // A path is a name with a folder in it, as the system reads it: a slash,
 // on Windows a backslash or a drive too (program.js isBare); any other
@@ -492,7 +499,7 @@ function find(source, show = () => {}, limit = ASK) {
     let seen = barred(place.file);
     if (!seen) {
       show(place.file, ARGS);
-      const r = spawnSync(place.file, ARGS, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: limit, killSignal: "SIGKILL", maxBuffer: MAX, windowsHide: true });
+      const r = spawnSync(place.file, ARGS, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: limit, killSignal: "SIGKILL", maxBuffer: MAX, windowsHide: true, env: startEnv() });
       // An error with no process is the system's, at the start, as one
       // that fails at once with ETIMEDOUT on a network mount; one with a
       // process came after it started: the time limit, or the most of
@@ -539,4 +546,4 @@ function locate(source) {
   return place ? place.file : find(source).file;
 }
 
-module.exports = { INSTALL, MISSING, ASK, isPath, located, ffmpegSource, ffprobeSource, places, barred, quoted, printedBy, find, locate, again, short, settingsRefused, relativeSetting, SHORT };
+module.exports = { INSTALL, MISSING, ASK, isPath, located, ffmpegSource, ffprobeSource, places, barred, quoted, printedBy, find, locate, again, short, settingsRefused, relativeSetting, startEnv, SHORT };

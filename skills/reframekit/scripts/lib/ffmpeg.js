@@ -15,7 +15,7 @@ const { layoutOf, cutText } = require("./mp4");
 // work, and what a run says of one it cannot start. ASK is the longest a
 // run of either may take that only says what it is or what it has
 // (-version, -filters, -encoders).
-const { MISSING, ASK, SHORT, ffmpegSource, ffprobeSource, find, locate, again } = require("./tools");
+const { MISSING, ASK, SHORT, ffmpegSource, ffprobeSource, find, locate, again, startEnv } = require("./tools");
 
 // What checkTools() found, for the variables, the PATH and the folder the
 // run was started in that it found it with: every later run of ffmpeg and
@@ -161,7 +161,7 @@ function unanswered(tool, r, limit, doing = "") {
 // output, or the error unanswered() gives.
 function ask(tool, args, doing) {
   debug(tool, args);
-  const r = spawnSync(tool, args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: ASK, maxBuffer: 8 * 1024 * 1024 });
+  const r = spawnSync(tool, args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: ASK, maxBuffer: 8 * 1024 * 1024, env: startEnv() });
   if (r.error || r.status !== 0) throw unanswered(tool, r, ASK, doing);
   return String(r.stdout || "");
 }
@@ -316,7 +316,7 @@ function run(args, { cwd, timeout = 0, onLine, onStdout, collect = false, keep =
       reject(startFailed(tool, err));
     };
     try {
-      child = spawn(tool, args, { cwd, stdio: ["ignore", "pipe", "pipe"] });
+      child = spawn(tool, args, { cwd, stdio: ["ignore", "pipe", "pipe"], env: startEnv() });
     } catch (err) {
       failed(err);
       return;
@@ -445,7 +445,7 @@ function probe(file, name = file) {
   const args = ["-v", "error", "-show_format", "-show_streams", "-of", "json", file];
   const program = ffprobePath();
   debug(program, args);
-  const r = spawnSync(program, args, { encoding: "utf8", timeout: 120_000, maxBuffer: 64 * 1024 * 1024 });
+  const r = spawnSync(program, args, { encoding: "utf8", timeout: 120_000, maxBuffer: 64 * 1024 * 1024, env: startEnv() });
   const cannot = (why) => Object.assign(new Error(`Cannot read ${name}: ${why}`), { why });
   // A description longer than the 64 MB taken in, which Node stops
   // ffprobe at: the file's own reason, as a title or a comment of many MB

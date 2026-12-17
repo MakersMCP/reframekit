@@ -31,15 +31,18 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const crypto = require("node:crypto");
-// What a run says when the system has no file descriptor to give it.
-const { SHORT } = require("./tools");
+// What a run says when the system has no file descriptor to give it, and
+// the environment every program it starts is given, its PATH of whole
+// folders alone.
+const { SHORT, startEnv } = require("./tools");
 const { cut } = require("./params");
 // ps and lsof, which tell a process's start and its open files elsewhere
 // than on Linux and Windows, are started by their whole paths, found in
 // PATH's absolute folders only, once a run (program.js), never by their
 // bare names, which the system would look up in the folder the run was
 // started in where PATH holds an empty entry, "." or another relative one;
-// where none is found, what they would tell cannot be told.
+// where none is found, what they would tell cannot be told. Each is given
+// PATH's absolute folders alone (tools.js startEnv()), as ffmpeg is.
 const { findProgram } = require("./program");
 
 const STAGE = ".reframekit-";
@@ -514,7 +517,7 @@ function startOf(pid) {
     if (process.platform === "win32") return null;
     const ps = findProgram("ps");
     if (!ps) return null;
-    const r = require("node:child_process").spawnSync(ps, ["-o", "lstart=", "-p", String(pid)], { encoding: "utf8", timeout: 10_000 });
+    const r = require("node:child_process").spawnSync(ps, ["-o", "lstart=", "-p", String(pid)], { encoding: "utf8", timeout: 10_000, env: startEnv() });
     return r.status === 0 && r.stdout.trim() ? r.stdout.trim() : null;
   } catch {
     return null;
@@ -554,12 +557,12 @@ function holds(pid, stage) {
   const { spawnSync } = require("node:child_process");
   const psFile = findProgram("ps");
   if (!psFile) return null;
-  const ps = spawnSync(psFile, ["-o", "uid=", "-p", String(pid)], { encoding: "utf8", timeout: 10_000 });
+  const ps = spawnSync(psFile, ["-o", "uid=", "-p", String(pid)], { encoding: "utf8", timeout: 10_000, env: startEnv() });
   if (ps.status !== 0 || !ps.stdout.trim()) return null;
   if (typeof process.getuid === "function" && Number(ps.stdout.trim()) !== process.getuid()) return false;
   const lsofFile = findProgram("lsof");
   if (!lsofFile) return null;
-  const lsof = spawnSync(lsofFile, ["-a", "-p", String(pid), "-d", "^txt", "-Fn"], { encoding: "utf8", timeout: 10_000 });
+  const lsof = spawnSync(lsofFile, ["-a", "-p", String(pid), "-d", "^txt", "-Fn"], { encoding: "utf8", timeout: 10_000, env: startEnv() });
   if (lsof.error || lsof.status === null) return null;
   return lsof.stdout.split("\n").includes(`n${real}`);
 }

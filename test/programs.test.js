@@ -181,11 +181,71 @@ console.log(JSON.stringify({ started: folder.startOf(Number(process.argv[3])), h
   assert.deepEqual(ran(log), []);
 });
 
+test("ffmpeg.js's functions used before checkTools() has found the tools, as a program that takes the library's may use them, start ffprobe and ffmpeg by the whole path found in PATH's absolute folders, never by a bare name the system would look up in the folder they start in", { skip: posix }, () => {
+  const { top, start, abs, log } = plantedTools("library-tools");
+  const script = path.join(top, "library.js");
+  fs.writeFileSync(script, `"use strict";
+const { probe, run } = require(process.argv[2]);
+const info = probe("film.mp4");
+run(["-hide_banner", "-version"]).then((r) => console.log(JSON.stringify({ width: info.video.width, code: r.code })));
+`);
+  for (const first of [".", "", "sub"]) {
+    fs.rmSync(log, { force: true });
+    const r = spawnSync(process.execPath, [script, path.join(path.dirname(CLI), "lib", "ffmpeg.js")], { cwd: start, encoding: "utf8", env: { ...rest, PATH: `${first}:${abs}:${tools}` } });
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual(JSON.parse(r.stdout), { width: 640, code: 0 });
+    assert.deepEqual(ran(log), ["abs ffprobe", "abs ffmpeg"], first);
+  }
+});
+
+test("every program reframekit starts, ffmpeg and ffprobe and, elsewhere than on Linux and Windows, ps and lsof, is given a PATH of PATH's absolute folders alone, in their order, so one that starts another by its bare name, as a wrapper script does, never runs one put in the folder it starts in", { skip: posix }, () => {
+  const top = outDir("whole-path");
+  const start = path.join(top, "start");
+  const abs = path.join(top, "abs");
+  const log = path.join(top, "ran.log");
+  // An ffmpeg and an ffprobe that note the PATH they are given and start
+  // helper by its bare name before they do the tool's work; a helper in
+  // their folder, and one planted in the folder the run starts in.
+  fs.mkdirSync(abs, { recursive: true });
+  for (const tool of ["ffmpeg", "ffprobe"]) fs.writeFileSync(path.join(abs, tool), `#!/bin/sh\necho "PATH $PATH" >> "${log}"\nhelper\nexec "${real[tool]}" "$@"\n`, { mode: 0o755 });
+  program(abs, "helper", log, "abs");
+  program(start, "helper", log, "planted");
+  fs.copyFileSync(fixture("twoShots"), path.join(start, "film.mp4"));
+  const PATH = `.::sub:${abs}:${tools}`;
+  for (const args of [["film.mp4", "--for", "180x320", "--plan", "--out", "planned"], ["check", "film.mp4", "--out", "checked"]]) {
+    fs.rmSync(log, { force: true });
+    const r = cli(args, { cwd: start, env: { ...rest, PATH } });
+    assert.ok(r.status === 0 || (args[0] === "check" && r.status === 1), r.stderr);
+    const calls = ran(log);
+    assert.deepEqual([...new Set(calls.filter((c) => c.startsWith("PATH ")))], [`PATH ${abs}:${tools}`], args[0]);
+    assert.ok(calls.includes("abs helper"), calls.join(", "));
+    assert.deepEqual(calls.filter((c) => c.startsWith("planted")), [], args[0]);
+  }
+  // ps and lsof, folder.js as it runs on macOS.
+  const stage = path.join(top, "stage");
+  fs.mkdirSync(stage);
+  const uid = typeof process.getuid === "function" ? process.getuid() : 0;
+  fs.writeFileSync(path.join(abs, "ps"), `#!/bin/sh\necho "PATH $PATH" >> "${log}"\nhelper\ncase "$2" in lstart=) echo "Thu Dec 17 08:00:00 2026";; uid=) echo ${uid};; esac\n`, { mode: 0o755 });
+  fs.writeFileSync(path.join(abs, "lsof"), `#!/bin/sh\necho "PATH $PATH" >> "${log}"\nhelper\necho p1; echo "n${fs.realpathSync(stage)}"\n`, { mode: 0o755 });
+  const script = path.join(top, "as-macos.js");
+  fs.writeFileSync(script, `"use strict";
+Object.defineProperty(process, "platform", { value: "darwin" });
+const folder = require(process.argv[2]);
+console.log(JSON.stringify({ started: folder.startOf(Number(process.argv[3])), holds: folder.holds(Number(process.argv[3]), process.argv[4]) }));
+`);
+  fs.rmSync(log, { force: true });
+  const r = spawnSync(process.execPath, [script, path.join(path.dirname(CLI), "lib", "folder.js"), String(process.pid), stage], { cwd: start, encoding: "utf8", env: { ...rest, PATH: `.::${abs}` } });
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(JSON.parse(r.stdout), { started: "Thu Dec 17 08:00:00 2026", holds: true });
+  assert.deepEqual(ran(log), [`PATH ${abs}`, "abs helper", `PATH ${abs}`, "abs helper", `PATH ${abs}`, "abs helper"]);
+});
+
 test("README and SKILL.md say where reframekit looks for ffmpeg and ffprobe, and that a relative path in a variable that names one is refused", () => {
   const readme = fs.readFileSync(path.join(__dirname, "..", "README.md"), "utf8").replace(/\s+/g, " ");
   const skill = fs.readFileSync(path.join(__dirname, "..", "skills", "reframekit", "SKILL.md"), "utf8").replace(/\s+/g, " ");
   assert.ok(readme.includes("Set `FFMPEG_PATH` to use another build, as a whole path or a name on your PATH; given as a whole path, it also picks the ffprobe next to that ffmpeg."));
   assert.ok(readme.includes("A relative path in any of them, as `bin/ffmpeg`, is refused before any work, as the folder a program starts in would read it."));
   assert.ok(readme.includes("is looked for only in the folders of PATH written as whole paths, and the program found is started by its whole path: an empty entry of PATH, `.` and any other relative entry are passed over"));
+  assert.ok(readme.includes("Each program reframekit starts is given a PATH of those whole folders alone, so a program it starts in turn by its name, as a wrapper script does, is never one in the folder it starts in either."));
   assert.ok(skill.includes('With "a path from no folder in particular", the variable holds a relative path, as `bin/ffmpeg`, which reframekit refuses'));
 });
