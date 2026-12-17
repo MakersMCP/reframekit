@@ -21,12 +21,16 @@ const { whereItBreaks } = require("./json");
 // launch-film joins its clips with a crossfade this long (src/film.js).
 const LAUNCH_FILM_FADE = 0.4;
 
+// A JSON file given, --cuts or --steps, read, or refused in words that
+// name it, as cropFile() and brandText() refuse theirs: Node's own words,
+// as "ENAMETOOLONG: name too long, open '...'", reached the user in 0.2.0.
 function readJson(file, what) {
   let text;
   try {
     text = fs.readFileSync(file, "utf8");
   } catch (err) {
-    throw new Error(`Cannot read ${file}: ${err.code === "ENOENT" ? "no such file" : err.code === "EISDIR" ? "it is a folder" : err.message}`);
+    const { WHY } = require("./folder");
+    throw new Error(`Cannot read ${file}: ${err.code === "ENOENT" ? "no such file" : err.code === "EISDIR" ? "it is a folder" : WHY[err.code] || err.message}`);
   }
   // Where it breaks, and none of what it holds: JSON.parse's own words
   // quote the text around the fault (kit lessons 3.25).
@@ -187,6 +191,13 @@ function brandColor(given) {
   if (fs.statSync(given).isFile()) {
     file = given;
     dir = path.dirname(given);
+  } else {
+    // A folder, whose brand.json or _brand.yml no system opens where its
+    // whole path passes PATH_MOST: said so, where 0.2.0 said the folder
+    // named no background color.
+    const { PATH_MOST, pathSize } = require("./paths");
+    const size = pathSize(path.resolve(dir, "brand.json"));
+    if (size > PATH_MOST) throw new Error(`Cannot read the brand kit in ${given}: its brand.json or _brand.yml would be ${size} bytes as a whole path, longer than the ${PATH_MOST} bytes a path may have. Move the brand kit to a folder of a shorter path.`);
   }
   const json = file && /\.json$/i.test(file) ? file : path.join(dir, "brand.json");
   const yml = file && /\.ya?ml$/i.test(file) ? file : path.join(dir, "_brand.yml");

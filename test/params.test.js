@@ -1503,14 +1503,14 @@ test("the parameters refuse with exit 2, in a flag's words and on one line, what
   assert.equal(first(long.stderr), `reframekit: --pad takes blur, black, white, brand or a color like '#0f172a' or 0f172a, not ${"9".repeat(100)}...`);
 });
 
-test("before any other check, a path past 4096 bytes, --for past 4096 bytes and --cuts as seconds past 1 MiB are refused with exit 2, through the parameters and the flags alike, and at the bounds they are taken", () => {
+test("before any other check, a path past 4095 bytes, --for past 4096 bytes and --cuts as seconds past 1 MiB are refused with exit 2, through the parameters and the flags alike, and at the bounds they are taken", () => {
   const cutsText = (bytes) => `1${",1".repeat((bytes - 1) / 2)}`;
   for (const [object, said] of [
     [{ video: "a".repeat(5000) }, `The video's path is 5000 bytes, longer than any file's path can be: ${"a".repeat(100)}...`],
-    [{ command: "check", target: "t".repeat(4097) }, `The path of the folder or file to check is 4097 bytes, longer than any file's path can be: ${"t".repeat(100)}...`],
-    ...["out", "brand", "crop", "steps"].map((key) => [{ video: "a.mp4", [key]: "o".repeat(4097) }, `--${key} takes a path, and was given 4097 bytes, longer than any file's path can be: ${"o".repeat(100)}...`]),
-    [{ command: "check", target: "x", captions: "c".repeat(4097) }, `--captions takes a path, and was given 4097 bytes, longer than any file's path can be: ${"c".repeat(100)}...`],
-    [{ video: "a.mp4", cuts: "c".repeat(4097) }, `--cuts takes seconds or a path, and was given 4097 bytes, longer than any file's path can be: ${"c".repeat(100)}...`],
+    [{ command: "check", target: "t".repeat(4096) }, `The path of the folder or file to check is 4096 bytes, longer than any file's path can be: ${"t".repeat(100)}...`],
+    ...["out", "brand", "crop", "steps"].map((key) => [{ video: "a.mp4", [key]: "o".repeat(4096) }, `--${key} takes a path, and was given 4096 bytes, longer than any file's path can be: ${"o".repeat(100)}...`]),
+    [{ command: "check", target: "x", captions: "c".repeat(4096) }, `--captions takes a path, and was given 4096 bytes, longer than any file's path can be: ${"c".repeat(100)}...`],
+    [{ video: "a.mp4", cuts: "c".repeat(4096) }, `--cuts takes seconds or a path, and was given 4096 bytes, longer than any file's path can be: ${"c".repeat(100)}...`],
     [{ video: "a.mp4", cuts: cutsText(1048577) }, "--cuts is 1025 KB of text, more than the 1024 KB cuts given as seconds may hold; give them in a JSON file"],
     [{ video: "a.mp4", for: `square${",".repeat(4091)}` }, "--for takes at most 12 places in one run, as a text of at most 4096 bytes, and was given a longer one"],
     [{ video: "a.mp4", for: Array(2048).fill("xy") }, "--for takes at most 12 places in one run, as a text of at most 4096 bytes, and was given a longer one"],
@@ -1527,12 +1527,19 @@ test("before any other check, a path past 4096 bytes, --for past 4096 bytes and 
     assert.equal(f.status, 2, f.stderr);
     assert.equal(first(f.stderr), `reframekit: ${said}`);
   }
-  // At the bounds they are taken: a dry run of each.
+  // At the bounds they are taken: a dry run of each, its paths whole ones
+  // of 4095 bytes, of names a disk takes, and --out of the 3553 bytes a
+  // folder reframekit writes in may take (lib/paths.js, test/paths.test.js).
+  const whole = (size) => {
+    let p = dir;
+    while (size - Buffer.byteLength(p) - 1 > 255) p = path.join(p, "p".repeat(200));
+    return path.join(p, "q".repeat(size - Buffer.byteLength(p) - 1));
+  };
   for (const object of [
-    { video: "v".repeat(4096), out: "o".repeat(4096), brand: "b".repeat(4096), "dry-run": true, json: true },
+    { video: whole(4095), out: whole(3553), brand: whole(4095), "dry-run": true, json: true },
     { video: "a.mp4", cuts: cutsText(1048575), for: `square${",".repeat(4090)}`, "dry-run": true, json: true },
     { video: "a.mp4", for: [...Array(4090).fill(""), "square"], "dry-run": true, json: true },
-    { command: "check", target: "t".repeat(4096), captions: "c".repeat(4096), "dry-run": true, json: true },
+    { command: "check", target: whole(4095), captions: whole(4095), "dry-run": true, json: true },
   ]) {
     // The dry run's JSON gives the cuts back whole, past a megabyte.
     const r = params(object, { maxBuffer: 64 * 1048576 });

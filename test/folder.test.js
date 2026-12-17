@@ -417,13 +417,15 @@ test("a new output folder is made as mkdir makes any folder, so the umask and a 
   assert.equal((fs.statSync(out).mode & 0o070).toString(8), "70");
 });
 
-test("an --out name too long for the disk is told before the video is read, and the folder made above it goes again", () => {
+test("an --out name too long for the disk is told before any work, a dry run too, and no folder above it is made", () => {
   const above = outDir("long-out");
-  const r = cli([fixture("twoShots"), "--for", "360x640", "--plan", "--out", path.join(above, "x".repeat(300))]);
-  assert.equal(r.status, 1);
-  assert.match(r.stderr, /the name is too long for this disk; pass a shorter folder with --out/);
-  assert.doesNotMatch(r.stderr, /Reading/);
-  assert.ok(!fs.existsSync(above), `${above} is still there`);
+  for (const extra of [[], ["--dry-run"]]) {
+    const r = cli([fixture("twoShots"), "--for", "360x640", "--plan", ...extra, "--out", path.join(above, "x".repeat(300))]);
+    assert.equal(r.status, 2, r.stderr);
+    assert.equal(r.stderr.split("\n")[0], `reframekit: --out holds a name of 300 bytes, longer than the 255 a disk takes in one name: ${"x".repeat(100)}.... Pick another folder with --out.`);
+    assert.doesNotMatch(r.stderr, /Reading/);
+    assert.ok(!fs.existsSync(above), `${above} is still there`);
+  }
 });
 
 test("a run that fails half way leaves none of the folders it made, and a hidden folder a killed run left is removed", () => {

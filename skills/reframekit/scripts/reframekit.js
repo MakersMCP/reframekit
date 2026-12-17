@@ -101,9 +101,10 @@ const SWITCHES = new Set(SWITCH_NAMES.map((n) => `--${n}`));
 const NUMBERS = new Set(["seconds", "cover", "lufs", "fps"]);
 const MODES = ["follow", "center", "pad", "fit"];
 const COMMANDS = ["reframe", "check"];
-// The longest path a value may give: no file's path is longer, so a value
-// past it names no file.
-const PATH_MOST = 4096;
+// The longest path a value may give: no file's path is longer, as Linux's
+// PATH_MAX of 4096 bytes counts the NUL that ends it, so a value past it
+// names no file (lib/paths.js).
+const { PATH_MOST, OUT_ROOM, OUT_MOST, REPORT_ROOM, longName, nameRefused, asWritten, pathRefused, pathSize } = require("./lib/paths");
 // The longest --for: a text of places, or a list of them with a comma
 // between each two, at most 12 places, which fit many times over.
 const FOR_MOST = 4096;
@@ -191,6 +192,94 @@ function printableFromStart(options) {
     const err = unprintable(what, given, fromStart(given), fix);
     if (err) throw err;
   }
+}
+
+// The paths a run or a check is given, each with what it is, the room
+// reframekit takes in it past its whole path (lib/paths.js): the out
+// folder's, a run's or a check's; none for a file it reads, as the
+// longest path it makes in a folder --brand or the folder to check names
+// is held once it is read whether it is a folder; and what to do with one
+// past its bound, or with a name past what a disk takes.
+function boundedPaths(options) {
+  const file = { fix: "Move it to a folder of a shorter path.", nameFix: "No file can have such a name: give the path of one that is there." };
+  const out = { room: options.command === "check" ? REPORT_ROOM : OUT_ROOM, fix: "Pick a folder of a shorter path with --out.", nameFix: "Pick another folder with --out." };
+  const cuts = options.cuts !== undefined && !SECONDS_LIST.test(options.cuts) ? options.cuts : undefined;
+  const each = options.command === "check"
+    ? [["The path of the folder or file to check", options.target, file], ["--out", options.out, out], ["The path --captions gives", options.captions, file]]
+    : [["The video's path", options.video, file], ["--out", options.out, out], ["The path --brand gives", options.brand, file], ["The path --crop gives", options.crop, file], ["The path --steps gives", options.steps, file], ["The path --cuts gives", cuts, file]];
+  return each.filter(([, given]) => typeof given === "string").map(([what, given, o]) => ({ what, given, room: o.room || 0, fix: o.fix, nameFix: o.nameFix }));
+}
+
+// Before any work, from the values alone, as build() reads them: a path
+// given with a name longer than a disk takes, and a whole path given that
+// leaves less room than reframekit takes in it, each as it is written. A
+// relative path is held once the folder reframekit runs in is put before
+// it (takeChecks()).
+function fitsAsGiven(options) {
+  for (const { what, given, room, fix, nameFix } of boundedPaths(options)) {
+    const named = nameRefused(what, given, nameFix);
+    if (named) throw named;
+    if (!path.isAbsolute(given)) continue;
+    const long = pathRefused(what, given, asWritten(given), { room, fix });
+    if (long) throw long;
+  }
+}
+
+// A file of parameters named by a path longer than any path may be, its
+// names each one a disk takes, which the system refuses as a name too long
+// all the same, is refused before it is read in words that say so; no file
+// can be there to leave. One with a name past what a disk takes is told
+// so by lib/params.js, "its name is too long".
+function paramsFileFits(form) {
+  if (form.value === "-" || longName(form.value)) return;
+  const size = pathSize(form.value);
+  if (size > PATH_MOST) throw new Error(`Cannot read ${cut(form.value)}: its path is ${size} bytes, longer than the ${PATH_MOST} bytes a path may have`);
+}
+
+// A --params-once file is moved aside before it is removed, to a name of
+// its own in its folder, `.<name>.params-` and 32 hex digits, <name> its
+// name cut to 32 bytes (lib/params.js removeFile()). Where that name's
+// path passes PATH_MOST, which a file of a short name can make, the system
+// would refuse the move, as for a name too long: the run is refused as
+// the parameters are taken, the file left as it was, in words that say
+// why.
+function asideFits(form) {
+  if (form.flag !== "--params-once") return;
+  let base = "";
+  for (const c of path.basename(form.value)) {
+    if (Buffer.byteLength(base + c) > 32) break;
+    base += c;
+  }
+  const size = pathSize(path.join(path.dirname(form.value), `.${base}.params-${"0".repeat(32)}`));
+  if (size > PATH_MOST) throw new Error(`--params-once ${cut(form.value)} is set aside under a name of its own in its folder before it is removed, a path of ${size} bytes, longer than the ${PATH_MOST} bytes a path may have: give the parameters in a file of a shorter path, or keep this one with --params`);
+}
+
+// What is refused as the parameters are taken, past build(), which reads
+// the values alone: each path given that, once the folder reframekit runs
+// in is put before it, leaves less room than reframekit takes in it, the
+// folder a run writes in by default too (lib/paths.js), and a relative
+// path in a variable that names ffmpeg or ffprobe, which the folder a
+// program starts in would read (lib/tools.js). It reads the folder the
+// process runs in and the variables, and nothing on the disk, so a
+// --params-once file stays where it refuses them, and a dry run is refused
+// as the run is.
+function takeChecks(options) {
+  if (options.help || options.version) return options;
+  for (const { what, given, room, fix } of boundedPaths(options)) {
+    const long = pathRefused(what, given, path.resolve(given), { room, fix, relative: !path.isAbsolute(given) });
+    if (long) throw long;
+  }
+  if (options.command !== "check" && options.out === undefined) {
+    // reframekit-<name> in the folder it runs in, or reframekit-<name>-2
+    // to -50 where that holds another video's run (lib/reframe.js
+    // pickFolder()).
+    const name = require("./lib/folder").defaultOut(options.video);
+    const size = pathSize(path.resolve(name)) + "-50".length;
+    if (size > OUT_MOST) throw new Error(`The folder by default, ${cut(name)}, would be up to ${size} bytes as a whole path in the folder reframekit runs in, past the ${OUT_MOST} bytes reframekit takes for the folder it writes in, so that what it makes in it, up to ${OUT_ROOM} bytes more, stays within the ${PATH_MOST} bytes a path may have. Give a folder with --out.`);
+  }
+  const refused = require("./lib/tools").settingsRefused();
+  if (refused) throw refused;
+  return options;
 }
 
 // The two readers of options, the command line's words (readArgv) and the
@@ -331,6 +420,7 @@ function build(r) {
     if (raw.captions !== undefined) options.captions = raw.captions;
     if (raw.out !== undefined) options.out = raw.out;
     printable(options);
+    fitsAsGiven(options);
     return options;
   }
   if (rest.length !== 1) throw new Error(`Give one video, for example: ${example("reframekit film.mp4 --for tiktok,square", '{"video": "film.mp4", "for": "tiktok,square"}')}`);
@@ -372,23 +462,12 @@ function build(r) {
     if (options.cover > 43200) throw new Error("--cover takes a moment of the video, in seconds");
   }
   printable(options);
+  fitsAsGiven(options);
   return options;
 }
 
 // The options a command line gives.
 const parse = (argv) => build(readArgv(argv));
-
-// What is refused as the parameters are taken, past build(), which reads
-// the values alone: a relative path in a variable that names ffmpeg or
-// ffprobe, which the folder a program starts in would read (lib/tools.js).
-// It reads the variables and nothing on the disk, so a --params-once file
-// stays where it refuses them, and a dry run is refused as the run is.
-function takeChecks(options) {
-  if (options.help || options.version) return options;
-  const refused = require("./lib/tools").settingsRefused();
-  if (refused) throw refused;
-  return options;
-}
 
 const { size: bytes, limitSize, madeBefore, quote, paramsLine, runWith } = require("./lib/report");
 const sec = (t) => `${Number(t).toFixed(2)} s`;
@@ -650,8 +729,10 @@ async function main() {
     // the kit refuses them (lib/params.js takeParams()).
     form = paramsForm(argv, VALUED);
     if (form) {
+      paramsFileFits(form);
       options = await takeParams(form, (object) => {
         json = object.json === true;
+        asideFits(form);
         return takeChecks(build(readObject(object)));
       });
       taken = true;

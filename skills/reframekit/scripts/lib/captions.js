@@ -50,7 +50,8 @@ function readCaptions(file) {
   try {
     text = fs.readFileSync(file, "utf8").replace(/^﻿/, "");
   } catch (err) {
-    throw new Error(`Cannot read ${file}: ${err.code === "ENOENT" ? "no such file" : err.message}`);
+    const { WHY } = require("./folder");
+    throw new Error(`Cannot read ${file}: ${err.code === "ENOENT" ? "no such file" : err.code === "EISDIR" ? "it is a folder" : WHY[err.code] || err.message}`);
   }
   if (/^\s*\[Script Info\]/i.test(text) || /\.(ass|ssa)$/i.test(file)) return readAss(text, file);
   if (/^\s*WEBVTT/.test(text) || /\.vtt$/i.test(file)) return { kind: "vtt", cues: readTimed(text), placed: false };

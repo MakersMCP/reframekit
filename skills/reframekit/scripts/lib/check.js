@@ -18,6 +18,7 @@ const { layoutOf, cutText, strayText, MOST } = require("./mp4");
 const { whereItBreaks, toJson } = require("./json");
 const { md } = require("./text");
 const { cut } = require("./params");
+const { PATH_MOST, REPORT_ROOM, pathSize } = require("./paths");
 
 // ─── the checks ────────────────────────────────────────────────────────────
 
@@ -237,6 +238,10 @@ function checkPlan(target, out = null) {
   if (!fs.existsSync(target)) return { dir: null, formats: null, refused: `Cannot read ${target}: no such file` };
   const folder = fs.statSync(target).isDirectory();
   const formats = folder ? path.join(target, "formats.json") : /formats\.json$/i.test(target) ? target : null;
+  // A folder whose formats.json no system opens, as its whole path passes
+  // PATH_MOST, is said to be so, where 0.2.0 said it held none.
+  const listing = folder ? pathSize(path.resolve(formats)) : 0;
+  if (listing > PATH_MOST) return { dir: null, formats, refused: `Cannot read the formats.json in ${target}: it would be ${listing} bytes as a whole path, longer than the ${PATH_MOST} bytes a path may have. Move the folder to a shorter path.` };
   if (formats && !fs.existsSync(formats)) return { dir: null, formats, refused: `${target} holds no formats.json: give a reframekit folder or an MP4` };
   let dir;
   try {
@@ -245,6 +250,11 @@ function checkPlan(target, out = null) {
     return { dir: null, formats, refused: err.message };
   }
   const shown = out || (folder ? target : formats ? path.dirname(target) : path.join(path.dirname(target), path.basename(dir)));
+  // The reports, written under passing names first (writeReports()), whose
+  // whole paths would pass PATH_MOST, where 0.2.0's dry run said the check
+  // would write them and the check failed as it did.
+  const reports = pathSize(dir) + REPORT_ROOM;
+  if (reports > PATH_MOST) return { dir, shown, formats, refused: `Cannot write the check to ${shown}: its reports would be up to ${reports} bytes as whole paths, longer than the ${PATH_MOST} bytes a path may have; give --out a folder of a shorter path` };
   // A camera card or a share that takes no files is told so.
   const why = unwritable(dir);
   if (why) return { dir, shown, formats, refused: `Cannot write the check to ${shown}: ${why}; give --out a folder that takes files` };
