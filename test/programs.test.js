@@ -341,7 +341,7 @@ test("README and SKILL.md say where reframekit looks for ffmpeg and ffprobe, and
   const readme = fs.readFileSync(path.join(__dirname, "..", "README.md"), "utf8").replace(/\s+/g, " ");
   const skill = fs.readFileSync(path.join(__dirname, "..", "skills", "reframekit", "SKILL.md"), "utf8").replace(/\s+/g, " ");
   assert.ok(readme.includes("Set `FFMPEG_PATH` to use another build, as a whole path or a name on your PATH; given as a whole path, it also picks the ffprobe next to that ffmpeg."));
-  assert.ok(readme.includes("A relative path in any of them, as `bin/ffmpeg`, is refused before any work, as the folder a program starts in would read it."));
+  assert.ok(readme.includes("A relative path in the one a run reads, as `bin/ffmpeg`, is refused before any work, as the folder a program starts in would read it."));
   assert.ok(readme.includes("is looked for only in the folders of PATH written as whole paths, and the program found is started by its whole path: an empty entry of PATH, `.` and any other relative entry are passed over"));
   assert.ok(readme.includes("Each program reframekit starts is given a PATH of those whole folders alone, so a program it starts in turn by its name, as a wrapper script does, is never one in the folder it starts in either."));
   assert.ok(skill.includes('With "a path from no folder in particular", the variable holds a relative path, as `bin/ffmpeg`, which reframekit refuses'));
