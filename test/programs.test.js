@@ -142,6 +142,71 @@ test("a relative path in FFMPEG_PATH, LAUNCH_FILM_FFMPEG, FFPROBE_PATH or LAUNCH
   assert.ok(ran(log).includes("planted-bin ffmpeg"));
 });
 
+test("a whole path in FFMPEG_PATH written with //, /./, /../ through a folder that is not there or a slash at its end is the ffmpeg it leads to, as 0.2.0 read it, with the ffprobe beside it or else PATH's, and never the ffmpeg itself taken for its ffprobe", { skip: posix }, () => {
+  const { top, start, abs, log } = plantedTools("written-otherwise");
+  // An ffmpeg of another name, which has no ffprobe beside it.
+  const eight = path.join(top, "eight", "bin");
+  program(eight, "ff8", log, "eight", { then: real.ffmpeg });
+  const cases = [
+    [`${top}//eight/bin/ff8`, "eight ff8"],
+    [`${top}/./eight/bin/ff8`, "eight ff8"],
+    [`${top}/eight/bin/../bin/ff8`, "eight ff8"],
+    [`${top}/eight//bin//ff8/`, "eight ff8"],
+    [`${top}/gone/../abs/ffmpeg`, "abs ffmpeg", "abs ffprobe"],
+    [`${abs}//ffmpeg/.`, "abs ffmpeg", "abs ffprobe"],
+  ];
+  for (const [i, [given, ffmpeg, ffprobe]] of cases.entries()) {
+    fs.rmSync(log, { force: true });
+    const r = cli(["film.mp4", "--for", "180x320", "--plan", "--out", `out-${i}`], { cwd: start, env: { ...rest, PATH: `.:${tools}`, FFMPEG_PATH: given } });
+    assert.equal(r.status, 0, `${given}: ${r.stderr}`);
+    assert.deepEqual([...new Set(ran(log))].sort(), ffprobe ? [ffmpeg, ffprobe] : [ffmpeg], given);
+  }
+});
+
+test("with no PATH set at all the programs are looked for in /usr/bin and /bin: a run finds ffmpeg and ffprobe there, and on macOS and the BSDs ps and lsof, so a run going on in a folder is told as one and its hidden folder is left", { skip: posix }, (t) => {
+  const there = (name) => ["/usr/bin", "/bin"].some((dir) => fs.existsSync(path.join(dir, name)));
+  const { start, log } = plantedTools("no-path-at-all");
+  const none = { ...rest };
+  assert.ok(!("PATH" in none));
+  if (there("ffmpeg") && there("ffprobe")) {
+    const r = cli(["film.mp4", "--for", "180x320", "--plan", "--out", "planned"], { cwd: start, env: none });
+    assert.equal(r.status, 0, r.stderr);
+  } else t.diagnostic("no ffmpeg and ffprobe in /usr/bin or /bin here");
+  // An empty PATH names no folder, so nothing is found by it.
+  const empty = cli(["film.mp4", "--for", "180x320", "--plan", "--out", "none"], { cwd: start, env: { ...rest, PATH: "" } });
+  assert.equal(empty.status, 1, empty.stderr);
+  assert.match(empty.stderr, /^reframekit: reframekit needs ffmpeg and ffprobe\. Install ffmpeg /);
+  assert.deepEqual(ran(log), []);
+  if (!there("ps")) return t.skip("no ps in /usr/bin or /bin here");
+  // folder.js as it runs on macOS, in a node of its own with no PATH, asked
+  // of this process, which holds the hidden folder open as a run does.
+  const stage = path.join(start, ".reframekit-0a1b2c3d");
+  fs.mkdirSync(stage);
+  const held = fs.openSync(stage, "r");
+  const script = path.join(start, "as-macos.js");
+  fs.writeFileSync(script, `"use strict";
+Object.defineProperty(process, "platform", { value: "darwin" });
+const folder = require(process.argv[2]);
+const pid = Number(process.argv[3]);
+const started = folder.startOf(pid);
+console.log(JSON.stringify({ started, going: folder.going({ host: require("node:os").hostname(), pid, started }, process.argv[4]) }));
+`);
+  const lib = path.join(path.dirname(CLI), "lib", "folder.js");
+  const asked = (env) => {
+    const r = spawnSync(process.execPath, [script, lib, String(process.pid), stage], { cwd: start, encoding: "utf8", env });
+    assert.equal(r.status, 0, r.stderr);
+    return JSON.parse(r.stdout);
+  };
+  try {
+    const told = asked({ ...rest, PATH: "/usr/bin:/bin" });
+    assert.match(told.started, /\d{4}$/);
+    assert.equal(told.going, true);
+    assert.deepEqual(asked(none), told);
+  } finally {
+    fs.closeSync(held);
+  }
+});
+
 test("ps and lsof, which tell elsewhere than on Linux and Windows when a process started and whether it holds a run's hidden folder, are started by their whole paths from PATH's absolute folders, never ones put in the folder the run starts in", { skip: posix }, () => {
   const top = outDir("planted-ps");
   const start = path.join(top, "start");

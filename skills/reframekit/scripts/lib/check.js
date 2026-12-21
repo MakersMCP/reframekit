@@ -402,7 +402,8 @@ async function checkFormats(target, { places = null, captions = null, out = null
   for (const { file, place } of files) {
     await turn();
     if (!fs.existsSync(file)) {
-      unread(file, place, "missing");
+      const size = pathSize(path.resolve(file));
+      unread(file, place, size > PATH_MOST ? `not to be read, as its whole path is ${size} bytes, longer than the ${PATH_MOST} a path may have` : "missing");
       continue;
     }
     if (!infos.has(file)) {

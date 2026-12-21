@@ -1237,10 +1237,10 @@ test("an ffmpeg or an ffprobe that cannot be started, or that does not answer as
     ["LAUNCH_FILM_FFPROBE", { ...rest, PATH, FFMPEG_PATH: real.ffmpeg, LAUNCH_FILM_FFPROBE: at("folder", "ffprobe") }, pointsTo("LAUNCH_FILM_FFPROBE", at("folder", "ffprobe"), "is a folder")],
     ["a folder next to the ffmpeg given", { ...rest, PATH, FFMPEG_PATH: at("beside", "ffmpeg") }, `reframekit needs ffmpeg and ffprobe, and the ffprobe next to the ffmpeg FFMPEG_PATH points to, ${at("beside", "ffprobe")}, is a folder. ${toGet.beside}`],
     ["a static build's folder", { ...rest, PATH, FFMPEG_PATH: at("static", "ffmpeg-7.0.2-amd64-static") }, pointsTo("FFMPEG_PATH", at("static", "ffmpeg-7.0.2-amd64-static"), `is a folder, with ${at("static", "ffmpeg-7.0.2-amd64-static", "ffmpeg")} in it`)],
-    ["a name not on PATH", { ...rest, PATH, FFMPEG_PATH: "ffmpeg-not-there" }, `reframekit needs ffmpeg and ffprobe, and FFMPEG_PATH names ffmpeg-not-there, which is not on your PATH. ${toGet.FFMPEG_PATH}`],
+    ["a name not on PATH", { ...rest, PATH, FFMPEG_PATH: "ffmpeg-not-there" }, `reframekit needs ffmpeg and ffprobe, and FFMPEG_PATH names ffmpeg-not-there, which is in no folder your PATH gives as a whole path. ${toGet.FFMPEG_PATH}`],
     ["a name found on PATH whose #! line ends in a carriage return", { ...rest, PATH: `${at("crlf")}:${at("probe-only")}`, FFMPEG_PATH: "ffmpeg" }, `reframekit needs ffmpeg and ffprobe, and the ffmpeg on your PATH that FFMPEG_PATH names, ${crlf}, ${lacking("ffmpeg", "#!/bin/sh\r")}. ${toGet.FFMPEG_PATH}`],
     ["no ffmpeg on PATH", { ...rest, PATH: at("probe-only") }, `reframekit needs ffmpeg and ffprobe. Install ffmpeg (${INSTALL}), or set FFMPEG_PATH and FFPROBE_PATH to them.`],
-    ["no ffprobe on PATH", { ...rest, PATH: at("ffmpeg-only") }, `reframekit needs ffmpeg and ffprobe, and there is no ffprobe on your PATH. ${toGet.ffprobe}`],
+    ["no ffprobe on PATH", { ...rest, PATH: at("ffmpeg-only") }, `reframekit needs ffmpeg and ffprobe, and there is no ffprobe in a folder your PATH gives as a whole path. ${toGet.ffprobe}`],
     ["a folder first on PATH", { ...rest, PATH: `${at("folder")}:${at("probe-only")}` }, onPathIs("ffmpeg", at("folder", "ffmpeg"), "is a folder")],
     ["a file that may not be run on PATH", { ...rest, PATH: `${at("ffmpeg-only")}:${at("plain")}` }, onPathIs("ffprobe", at("plain", "ffprobe"), "is not executable")],
     ["a link that leads nowhere on PATH", { ...rest, PATH: `${at("dangling")}:${at("probe-only")}` }, onPathIs("ffmpeg", at("dangling", "ffmpeg"), `is a link to ${at("nowhere", "ffmpeg")}, which is not there`)],
@@ -1251,7 +1251,7 @@ test("an ffmpeg or an ffprobe that cannot be started, or that does not answer as
     ["a text file first on PATH", { ...rest, PATH: `${at("text")}:${path.dirname(real.ffmpeg)}` }, onPathIs("ffmpeg", at("text", "ffmpeg"), printed(at("text", "ffmpeg")))],
   );
   if (fs.existsSync(at("libmiss", "ffmpeg"))) cases.push(["a broken ffmpeg first on PATH, a good one after it", { ...rest, PATH: `${at("libmiss")}:${path.dirname(real.ffmpeg)}` }, onPathIs("ffmpeg", at("libmiss", "ffmpeg"), printed(at("libmiss", "ffmpeg")))]);
-  if (!root0) cases.push(["a folder on PATH this user may not enter", { ...rest, PATH: `${at("locked")}:${at("probe-only")}` }, `reframekit needs ffmpeg and ffprobe, and there is no ffmpeg on your PATH, unless it is in ${at("locked")}, a folder on it that this user may not enter. ${toGet.ffmpeg}`]);
+  if (!root0) cases.push(["a folder on PATH this user may not enter", { ...rest, PATH: `${at("locked")}:${at("probe-only")}` }, `reframekit needs ffmpeg and ffprobe, and there is no ffmpeg in a folder your PATH gives as a whole path, unless it is in ${at("locked")}, a folder on it that this user may not enter. ${toGet.ffmpeg}`]);
   // Every case in one of a render, a plan, a check and a run with --json,
   // in turn, and the first few in all four. The folder this user may not
   // enter is opened again after, so the test's folder can be removed.
@@ -1443,7 +1443,7 @@ console.log(JSON.stringify(found));
     "on PATH": bin,
     dot: bin,
     "relative folder": bin,
-    "only the start folder": [`reframekit needs ffmpeg and ffprobe. Install ffmpeg (${INSTALL}), or set FFMPEG_PATH and FFPROBE_PATH to them.`, `reframekit needs ffmpeg and ffprobe, and there is no ffprobe on your PATH. Install ffmpeg, which comes with ffprobe (${INSTALL}), or set FFPROBE_PATH to an ffprobe that runs.`],
+    "only the start folder": [`reframekit needs ffmpeg and ffprobe. Install ffmpeg (${INSTALL}), or set FFMPEG_PATH and FFPROBE_PATH to them.`, `reframekit needs ffmpeg and ffprobe, and there is no ffprobe in a folder your PATH gives as a whole path. Install ffmpeg, which comes with ffprobe (${INSTALL}), or set FFPROBE_PATH to an ffprobe that runs.`],
     "from the drive's root": bin,
     relative: [relative("bin\\ffmpeg"), "C:\\ffmpeg\\bin\\ffprobe.exe"],
     "from the drive's own folder": [relative("C:ffmpeg.exe"), "C:\\ffmpeg\\bin\\ffprobe.exe"],

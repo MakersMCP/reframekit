@@ -104,7 +104,7 @@ const COMMANDS = ["reframe", "check"];
 // The longest path a value may give: no file's path is longer, as Linux's
 // PATH_MAX of 4096 bytes counts the NUL that ends it, so a value past it
 // names no file (lib/paths.js).
-const { PATH_MOST, OUT_ROOM, OUT_MOST, REPORT_ROOM, longName, nameRefused, diskRefused, asWritten, pathRefused, pathSize } = require("./lib/paths");
+const { PATH_MOST, RUN_ROOM, OUT_ROOM, OUT_MOST, REPORT_ROOM, longName, nameRefused, diskRefused, asWritten, pathRefused, pathSize } = require("./lib/paths");
 // The longest --for: a text of places, or a list of them with a comma
 // between each two, at most 12 places, which fit many times over.
 const FOR_MOST = 4096;
@@ -196,18 +196,21 @@ function printableFromStart(options) {
 
 // The paths a run or a check is given, each with what it is, the room
 // reframekit takes in it past its whole path (lib/paths.js): the out
-// folder's, a run's or a check's; none for a file it reads, as the
-// longest path it makes in a folder --brand or the folder to check names
-// is held once it is read whether it is a folder; and what to do with one
-// past its bound, or with a name past what any disk takes, or its own.
+// folder's, a run's or a check's, and of it the room of its own files (own);
+// none for a file it reads, as the longest path it makes in a folder --brand
+// or the folder to check names is held once it is read whether it is a
+// folder; whether it is one the run writes in (folder), whose names are a
+// disk's even where it reads as a web address; and what to do with one past
+// its bound, or with a name past what any disk takes, or its own.
 function boundedPaths(options) {
   const file = { fix: "Move it to a folder of a shorter path.", nameFix: "No file can have such a name: give the path of one that is there." };
-  const out = { room: options.command === "check" ? REPORT_ROOM : OUT_ROOM, fix: "Pick a folder of a shorter path with --out.", nameFix: "Pick another folder with --out." };
+  const [room, own] = options.command === "check" ? [REPORT_ROOM, REPORT_ROOM] : [OUT_ROOM, RUN_ROOM];
+  const out = { room, own, folder: true, fix: "Pick a folder of a shorter path with --out.", nameFix: "Pick another folder with --out." };
   const cuts = options.cuts !== undefined && !SECONDS_LIST.test(options.cuts) ? options.cuts : undefined;
   const each = options.command === "check"
     ? [["The path of the folder or file to check", options.target, file], ["--out", options.out, out], ["The path --captions gives", options.captions, file]]
     : [["The video's path", options.video, file], ["--out", options.out, out], ["The path --brand gives", options.brand, file], ["The path --crop gives", options.crop, file], ["The path --steps gives", options.steps, file], ["The path --cuts gives", cuts, file]];
-  return each.filter(([, given]) => typeof given === "string").map(([what, given, o]) => ({ what, given, room: o.room || 0, fix: o.fix, nameFix: o.nameFix }));
+  return each.filter(([, given]) => typeof given === "string").map(([what, given, o]) => ({ what, given, room: o.room || 0, own: o.own || 0, folder: o.folder || false, fix: o.fix, nameFix: o.nameFix }));
 }
 
 // Before any work, from the values alone, as build() reads them: a path
@@ -216,8 +219,8 @@ function boundedPaths(options) {
 // relative path is held once the folder reframekit runs in is put before
 // it (takeChecks()).
 function fitsAsGiven(options) {
-  for (const { what, given, room, fix, nameFix } of boundedPaths(options)) {
-    const named = nameRefused(what, given, nameFix);
+  for (const { what, given, room, folder, fix, nameFix } of boundedPaths(options)) {
+    const named = nameRefused(what, given, nameFix, { folder });
     if (named) throw named;
     if (!path.isAbsolute(given)) continue;
     const long = pathRefused(what, given, asWritten(given), { room, fix });
@@ -265,6 +268,15 @@ function asideFits(form) {
 // as the run is.
 function takeChecks(options) {
   if (options.help || options.version) return options;
+  // The folder the run was started in, which a relative path is read from
+  // and the words name paths from, can have been removed since, as by
+  // another shell: Node's own words for it, "uv_cwd", reached the user.
+  try {
+    process.cwd();
+  } catch (err) {
+    if (err.code !== "ENOENT") throw err;
+    throw Object.assign(new Error("The folder reframekit was started in is not there any more: run it from one that is there"), { unstarted: true });
+  }
   for (const { what, given, room, fix } of boundedPaths(options)) {
     const long = pathRefused(what, given, path.resolve(given), { room, fix, relative: !path.isAbsolute(given) });
     if (long) throw long;
@@ -287,8 +299,8 @@ function takeChecks(options) {
 // say so (lib/paths.js diskRefused()), where a file with one was said not
 // to be there and a folder with one failed as the run made it.
 function fitsItsDisk(options) {
-  for (const { what, given, nameFix } of boundedPaths(options)) {
-    const refused = diskRefused(what, given, nameFix);
+  for (const { what, given, own, folder, fix, nameFix } of boundedPaths(options)) {
+    const refused = diskRefused(what, given, { own, folder, fix, nameFix });
     if (refused) throw refused;
   }
 }

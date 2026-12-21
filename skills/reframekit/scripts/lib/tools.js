@@ -55,18 +55,19 @@ const hasExtension = (file) => {
   return dot >= 0 && dot < name.length - 1;
 };
 
-// A tool a variable names: a whole path, as /opt/ffmpeg/bin/ffmpeg, as it
-// is (on Windows one from the root of a drive left unnamed, as \ffmpeg\bin,
-// made whole on the drive of the folder the run was started in, program.js
-// programPath); a bare name, as ffmpeg-8, as it is, for PATH's absolute
-// folders to find; and null for a path that is not whole, as bin/ffmpeg or
-// ./ffmpeg, which the run refuses before any work (relativeSetting()): the
-// folder a program starts in would read it, and most of the kit's ffmpeg
-// runs start in its work folder.
+// A tool a variable names: a whole path, as /opt/ffmpeg/bin/ffmpeg, as
+// path.resolve leaves it, so that the tool beside it is found by its folder
+// and is never taken for that tool itself (on Windows one from the root of
+// a drive left unnamed, as \ffmpeg\bin, made whole on the drive of the
+// folder the run was started in, program.js programPath()); a bare name, as
+// ffmpeg-8, as it is, for PATH's absolute folders to find; and null for a
+// path that is not whole, as bin/ffmpeg or ./ffmpeg, which the run refuses
+// before any work (relativeSetting()): the folder a program starts in would
+// read it, and most of the kit's ffmpeg runs start in its work folder.
 function located(name) {
   if (!name || !isPath(name)) return name;
   const set = programPath(name);
-  return set.relative ? null : set.file;
+  return set.relative ? null : path.resolve(set.file);
 }
 
 // The ffmpeg a run starts: the one FFMPEG_PATH names, else the one
@@ -122,19 +123,17 @@ const isFile = (file) => {
 // The files the system tries for a program, in its order, each with the
 // folder of PATH it is in: the whole path itself, or for a bare name that
 // name in each of PATH's absolute folders, as program.js placesOf() gives
-// them, or in /bin and /usr/bin when there is no PATH at all, as glibc
-// looks. An empty entry of PATH, "." and every other relative entry are
-// passed over, and on Windows the folder the run was started in is not
-// looked in: each stands for the folder a program starts in. On Windows
-// each folder is looked in for the name as it is, where it has an
-// extension, and then with each extension of PATHEXT. A whole path is
-// tried as it is first, and on Windows with .com and .exe after it, so
-// one with no extension is named for what it is, a folder or a file
-// Windows does not run (barred()).
+// them, or in /usr/bin and /bin when there is no PATH at all. An empty entry
+// of PATH, "." and every other relative entry are passed over, and on
+// Windows the folder the run was started in is not looked in: each stands
+// for the folder a program starts in. On Windows each folder is looked in
+// for the name as it is, where it has an extension, and then with .com and
+// .exe after it. A whole path is tried as it is first, and on Windows with
+// .com and .exe after it, so one with no extension is named for what it is,
+// a folder or a file Windows does not run (barred()).
 function places(name) {
   if (isPath(name)) return (windows ? [name, `${name}.com`, `${name}.exe`] : [name]).map((file) => ({ file }));
-  const env = !windows && process.env.PATH === undefined ? { ...process.env, PATH: "/bin:/usr/bin" } : process.env;
-  return placesOf(name, { env }).map((file) => ({ file, entry: path.dirname(file) }));
+  return placesOf(name).map((file) => ({ file, entry: path.dirname(file) }));
 }
 
 // The error for a relative path in the variable that names a tool, before
@@ -146,7 +145,7 @@ function relativeSetting({ tool, variable, given }) {
 
 // Before any work, as the parameters are taken: the refusal of a relative
 // path in the variable that names ffmpeg or ffprobe, else null. It reads
-// the variables alone, nothing on the disk.
+// the variables, and looks for an ffprobe beside the ffmpeg one names.
 function settingsRefused() {
   for (const source of [ffmpegSource(), ffprobeSource()]) if (source.variable && source.program === null) return relativeSetting(source);
   return null;
@@ -458,9 +457,9 @@ function nowhere(source, quiet, locked) {
   const { tool, variable, program } = source;
   if (isPath(program)) return told(source, program, quiet ? quiet.words : "is not there");
   const unless = locked ? `, unless it is in ${locked}, a folder on it that this user may not enter` : "";
-  if (variable) return unusable(`reframekit needs ffmpeg and ffprobe, and ${variable} names ${program}, which is not on your PATH${unless}. ${how(source)}`);
-  if (tool === "ffmpeg") return unusable(locked ? `reframekit needs ffmpeg and ffprobe, and there is no ffmpeg on your PATH${unless}. ${how(source)}` : MISSING);
-  const where = source.after ? `next to the ffmpeg ${source.after.variable} points to, or on your PATH` : "on your PATH";
+  if (variable) return unusable(`reframekit needs ffmpeg and ffprobe, and ${variable} names ${program}, which is in no folder your PATH gives as a whole path${unless}. ${how(source)}`);
+  if (tool === "ffmpeg") return unusable(locked ? `reframekit needs ffmpeg and ffprobe, and there is no ffmpeg in a folder your PATH gives as a whole path${unless}. ${how(source)}` : MISSING);
+  const where = source.after ? `next to the ffmpeg ${source.after.variable} points to, or in a folder your PATH gives as a whole path` : "in a folder your PATH gives as a whole path";
   return unusable(`reframekit needs ffmpeg and ffprobe, and there is no ffprobe ${where}${unless}. ${how(source)}`);
 }
 
