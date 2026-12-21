@@ -2,25 +2,38 @@
 
 // The paths reframekit takes are held, before any work, to what the system
 // takes: no path of more than 4095 bytes, as Linux's PATH_MAX of 4096
-// counts the NUL that ends it, no name of more than 255 bytes, and room
-// left in a folder for the longest path reframekit makes in it
-// (lib/paths.js). A path or a name past them is refused in reframekit's
-// words, by build() as it is given and, once the folder reframekit runs in
-// is put before a relative one, as the parameters are taken, so a
-// --params-once file stays as it was and a dry run is refused as the run
-// is; never in Node's words, never as a file that is not there, and never
-// with a hidden folder left behind. Each bound is held at its edge, with é
-// (two bytes) and an emoji (four) in the names, by flags and by
-// --params-once.
+// counts the NUL that ends it, no name of more than the 255 characters any
+// disk takes, and room left in a folder for the longest path reframekit
+// makes in it (lib/paths.js). A path or a name past them is refused in
+// reframekit's words, by build() as it is given and, once the folder
+// reframekit runs in is put before a relative one, as the parameters are
+// taken, so a --params-once file stays as it was and a dry run is refused
+// as the run is; a name its own disk does not take, as ext4 and APFS take
+// 255 bytes and NTFS 255 characters, is refused once they are taken, before
+// any work, in a dry run too. Never in Node's words, never as a file that
+// is not there, and never with a hidden folder left behind. Each bound is
+// held at its edge, with é (two bytes) and an emoji (four) in the names, by
+// flags and by --params-once.
 
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
+const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
 const { spawnSync } = require("node:child_process");
 const { fixture, cli, outDir, CLI } = require("./helpers");
 const { cut } = require("../skills/reframekit/scripts/lib/params");
 const { PATH_MOST, NAME_MOST, OUT_ROOM, OUT_MOST, REPORT_ROOM, REPORT_MOST } = require("../skills/reframekit/scripts/lib/paths");
+
+// Whether the disk of `folder` takes `name`, asked as the kit asks it.
+function takes(folder, name) {
+  try {
+    fs.lstatSync(path.join(folder, name));
+  } catch (err) {
+    return err.code === "ENOENT";
+  }
+  return true;
+}
 
 const posix = process.platform === "win32" ? "paths of 4095 bytes are Linux's and macOS's" : false;
 const bytes = (s) => Buffer.byteLength(s);
@@ -132,7 +145,8 @@ test("--out at its bound, 3553 bytes as a whole path with é and emoji in its na
   assert.ok(!fs.existsSync(path.join(here, "oo")));
 });
 
-test("a name in a path a run or a check takes is held to 255 bytes, é two and an emoji four: one of 255 is taken and one of 256 refused before any work, for the video, --out, --brand, --crop, --steps, --cuts, the folder or file to check, the check's --out and --captions, by flags and by --params-once, whose file is left", { skip: posix }, () => {
+test("a name in a path a run or a check takes is held to what its own disk takes, here 255 bytes, é two and an emoji four, and to the 255 characters any disk takes: one of 255 bytes is taken, one of 256 told by the disk before any work, a dry run too, once the parameters are taken, and one of 256 characters refused as they are read, whose file is left, for the video, --out, --brand, --crop, --steps, --cuts, the folder or file to check, the check's --out and --captions, by flags and by --params-once", { skip: posix }, (t) => {
+  if (takes(os.tmpdir(), "é".repeat(128))) return t.skip("the disk of the temp folder takes a name of 256 bytes");
   const video = fixture("twoShots");
   const root = outDir("names");
   fs.mkdirSync(root, { recursive: true });
@@ -151,10 +165,17 @@ test("a name in a path a run or a check takes is held to 255 bytes, é two and a
   const ends = { video: ".mp4", crop: ".json", steps: ".json", cuts: ".json", brand: ".json", captions: ".srt", target: ".mp4" };
   const labels = { video: "The video's path", target: "The path of the folder or file to check", out: "--out" };
   const file = "No file can have such a name: give the path of one that is there.";
-  for (const size of [NAME_MOST, NAME_MOST + 1]) {
+  // Of 255 bytes, of 256, and of 256 characters, which are more bytes still.
+  for (const size of [NAME_MOST, NAME_MOST + 1, "characters"]) {
     const at = path.join(root, String(size));
     fs.mkdirSync(at, { recursive: true });
-    const named = (key) => path.join(at, `${key}-${nameOf(size - bytes(key) - 1, ends[key] || "")}`);
+    const named = (key) => {
+      const end = ends[key] || "";
+      if (size !== "characters") return path.join(at, `${key}-${nameOf(size - bytes(key) - 1, end)}`);
+      const name = `${key}-${"é".repeat(NAME_MOST + 1 - key.length - 1 - end.length)}${end}`;
+      assert.equal(name.length, NAME_MOST + 1);
+      return path.join(at, name);
+    };
     const cases = {
       video: { video: named("video") },
       out: { video, out: named("out") },
@@ -173,7 +194,8 @@ test("a name in a path a run or a check takes is held to 255 bytes, é two and a
     for (const [key, params] of Object.entries(cases)) {
       const option = key === "check out" ? "out" : key;
       const what = labels[option] || `The path --${option} gives`;
-      const words = `${what} holds a name of ${size} bytes, longer than the ${NAME_MOST} a disk takes in one name: ${cut(path.basename(params[option]))}. ${option === "out" ? "Pick another folder with --out." : file}`;
+      const held = size === "characters" ? `${NAME_MOST + 1} characters, longer than the ${NAME_MOST} a disk takes in one name` : `${size} bytes, longer than its disk takes`;
+      const words = `${what} holds a name of ${held}: ${cut(path.basename(params[option]))}. ${option === "out" ? "Pick another folder with --out." : file}`;
       const args = params.command === "check" ? ["check", ...(params.out ? ["--out", params.out] : []), ...(params.captions ? ["--captions", params.captions] : []), "--dry-run", "--json", "--", params.target] : ["--for", "180x320", ...["out", "brand", "crop", "steps", "cuts"].flatMap((k) => (params[k] ? [`--${k}`, params[k]] : [])), "--dry-run", "--json", "--", params.video];
       const r = cli(args, { cwd: root });
       const p = once({ ...params, "dry-run": true, json: true, ...(params.command ? {} : { for: "180x320" }) }, root);
@@ -189,10 +211,81 @@ test("a name in a path a run or a check takes is held to 255 bytes, é two and a
         assert.equal(r.status, 2, `${key}: ${r.stderr}`);
         assert.deepEqual(JSON.parse(r.stdout), { ok: false, error: words }, key);
         assert.equal(p.status, 2, `${key}: ${p.stderr}`);
-        assert.deepEqual(JSON.parse(p.stdout), { ok: false, error: `${words.slice(0, -1)}, and job.json was left as it was.` }, key);
-        assert.ok(p.left, key);
+        assert.deepEqual(JSON.parse(p.stdout), { ok: false, error: `${words.slice(0, -1)}, and job.json was ${size === "characters" ? "left as it was" : "removed"}.` }, key);
+        assert.equal(p.left !== null, size === "characters", key);
       }
     }
+  }
+});
+
+test("a name its own disk does not take is told right under the nearest folder that is there, for an --out still to be made as well, whose folders are not made, and a whole path the system takes none of is told as one", { skip: posix }, (t) => {
+  if (takes(os.tmpdir(), "日".repeat(99))) return t.skip("the disk of the temp folder takes a name of 297 bytes");
+  const video = fixture("twoShots");
+  const root = outDir("far-names");
+  fs.mkdirSync(root, { recursive: true });
+  const over = "日".repeat(99);
+  for (const out of [over, path.join("new", over, "out"), path.join(root, "new", "of it", over)]) {
+    for (const extra of [[], ["--dry-run"]]) {
+      const r = cli([video, "--for", "180x320", ...extra, "--out", out], { cwd: root });
+      assert.equal(r.status, 2, r.stderr);
+      assert.equal(first(r.stderr), `reframekit: --out holds a name of 297 bytes, longer than its disk takes: ${cut(over)}. Pick another folder with --out.`);
+    }
+  }
+  assert.deepEqual(fs.readdirSync(root), [], "no folder made");
+  // A disk that takes the names and a system that takes no path so long, as
+  // macOS takes none of 1024 bytes: asked in a node whose lstat says so.
+  const script = path.join(root, "whole.js");
+  fs.writeFileSync(script, `"use strict";
+const fs = require("node:fs");
+const real = fs.lstatSync;
+fs.lstatSync = (p, ...rest) => {
+  if (Buffer.byteLength(String(p)) > 1023) throw Object.assign(new Error("ENAMETOOLONG: name too long"), { code: "ENAMETOOLONG" });
+  return real(p, ...rest);
+};
+const { diskRefused } = require(process.argv[2]);
+const long = "/" + Array(8).fill("p".repeat(140)).join("/");
+console.log(JSON.stringify([diskRefused("--out", long, "Pick another folder with --out.").message, diskRefused("--out", long.slice(0, 900), "x")]));
+`);
+  const r = spawnSync(process.execPath, [script, path.join(path.dirname(CLI), "lib", "paths.js")], { encoding: "utf8" });
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(JSON.parse(r.stdout), [`--out is 1128 bytes as a whole path, longer than the system takes: ${cut(`/${"p".repeat(140)}`)}. Pick another folder with --out.`, null]);
+});
+
+test("on an NTFS disk, which takes 255 characters in a name on Linux too, a video in a folder named in 99 Japanese letters is planned into a folder of 255 letters of two bytes, as with 0.2.0", { skip: ["mkntfs", "ntfs-3g", "fusermount"].some((tool) => spawnSync("sh", ["-c", `command -v ${tool}`]).status !== 0) && "mkntfs, ntfs-3g or fusermount is not on this system" }, (t) => {
+  const root = outDir("ntfs-names");
+  const image = path.join(root, "names.img");
+  const mount = path.join(root, "disk");
+  fs.mkdirSync(mount, { recursive: true });
+  fs.closeSync(fs.openSync(image, "w"));
+  fs.truncateSync(image, 24 * 1048576);
+  const formatted = spawnSync("mkntfs", ["-F", "-f", "-Q", image], { encoding: "utf8" });
+  assert.equal(formatted.status, 0, formatted.stderr);
+  const mounted = spawnSync("ntfs-3g", ["-o", `uid=${process.getuid()},gid=${process.getgid()}`, image, mount], { encoding: "utf8" });
+  if (mounted.status !== 0) return t.skip(`ntfs-3g could not mount the image here: ${mounted.stderr.trim()}`);
+  try {
+    const start = path.join(mount, "日".repeat(99));
+    fs.mkdirSync(start);
+    fs.copyFileSync(fixture("twoShots"), path.join(start, "a.mp4"));
+    for (const out of ["é".repeat(255), path.join(mount, "\u{1f600}".repeat(127), "日".repeat(255))]) {
+      const r = cli(["a.mp4", "--for", "180x320", "--plan", "--out", out], { cwd: start });
+      assert.equal(r.status, 0, r.stderr);
+      assert.ok(fs.existsSync(path.join(path.resolve(start, out), "crop.json")), out);
+    }
+    const over = cli(["a.mp4", "--for", "180x320", "--plan", "--out", "é".repeat(256)], { cwd: start });
+    assert.equal(over.status, 2, over.stderr);
+    assert.equal(first(over.stderr), `reframekit: --out holds a name of 256 characters, longer than the 255 a disk takes in one name: ${cut("é".repeat(256))}. Pick another folder with --out.`);
+  } finally {
+    spawnSync("fusermount", ["-u", "-z", mount]);
+  }
+});
+
+test("a web address given for a file is said to be no file, however long a part of it, as a signed one's query is, and is never told as a name a disk does not take", () => {
+  const root = outDir("addresses");
+  fs.mkdirSync(root, { recursive: true });
+  for (const address of [`https://cdn.example/v/clip.mp4?sig=${"a".repeat(300)}`, `https://cdn.example/${"é".repeat(300)}.mp4`]) {
+    const r = cli([address, "--for", "180x320"], { cwd: root });
+    assert.equal(r.status, 1, r.stderr);
+    assert.match(first(r.stderr), /^reframekit: Cannot read https:\/\/cdn\.example\/.*: no such file/);
   }
 });
 
@@ -425,7 +518,7 @@ test("a --steps, --cuts or --captions file the system will not read is refused i
   assert.ok(!fs.existsSync(path.join(root, "out")));
 });
 
-test("build() alone, as makersmcp and MakersMCP-Api judge a call with it before any job, refuses a name past 255 bytes and a whole path past its bound as it is written, in the run's words, and leaves a relative path to the run, which puts the folder it runs in before it", () => {
+test("build() alone, as makersmcp and MakersMCP-Api judge a call with it before any job, refuses a name past 255 characters and a whole path past its bound as it is written, in the run's words, and leaves a relative path to the run, which puts the folder it runs in before it, and a name of more bytes to its disk", () => {
   const { readObject, build } = require("../skills/reframekit/scripts/reframekit");
   const judge = (object) => {
     try {
@@ -456,24 +549,25 @@ test("build() alone, as makersmcp and MakersMCP-Api judge a call with it before 
   // A relative path is left to the run, which counts it from the folder it
   // runs in (the tests above).
   assert.equal(judge({ video: "a.mp4", out: written(OUT_MOST + 1).slice(1) }), null);
-  // Names of 255 bytes, é two and an emoji four, are taken; of 256 refused.
+  // Names of 255 characters of UTF-16, an emoji two of them, are taken, as
+  // NTFS takes them; of 256 refused.
   const file = "No file can have such a name: give the path of one that is there.";
   for (const [key, label] of [["video", "The video's path"], ["brand", "The path --brand gives"], ["crop", "The path --crop gives"], ["steps", "The path --steps gives"], ["cuts", "The path --cuts gives"], ["out", "--out"]]) {
-    for (const [name, size] of [[`${"é".repeat(125)}.json`, 255], [`${"é".repeat(125)}a.json`, 256], [`${"😀".repeat(62)}ab.json`, 255], [`${"😀".repeat(62)}abc.json`, 256]]) {
-      assert.equal(bytes(name), size, name);
+    for (const [name, size] of [[`${"é".repeat(250)}.json`, 255], [`${"é".repeat(251)}.json`, 256], [`${"😀".repeat(125)}.json`, 255], [`${"😀".repeat(125)}a.json`, 256], [`${"a".repeat(251)}.json`, 256]]) {
+      assert.equal(name.length, size, name);
       const object = key === "video" ? { video: `/v/${name}` } : { video: "a.mp4", [key]: `/v/${name}` };
       const said = judge(object);
-      if (bytes(name) <= NAME_MOST) assert.equal(said, null, `${key} ${bytes(name)}`);
-      else assert.equal(said, `${label} holds a name of ${bytes(name)} bytes, longer than the ${NAME_MOST} a disk takes in one name: ${cut(name)}. ${key === "out" ? "Pick another folder with --out." : file}`, `${key} ${bytes(name)}`);
+      if (size <= NAME_MOST) assert.equal(said, null, `${key} ${size}`);
+      else assert.equal(said, `${label} holds a name of ${size} characters, longer than the ${NAME_MOST} a disk takes in one name: ${cut(name)}. ${key === "out" ? "Pick another folder with --out." : file}`, `${key} ${size}`);
     }
   }
-  for (const [object, label] of [[{ command: "check", target: `/v/${"é".repeat(128)}.mp4` }, "The path of the folder or file to check"], [{ command: "check", target: "a.mp4", captions: `/v/${"é".repeat(128)}.srt` }, "The path --captions gives"]]) {
+  for (const [object, label] of [[{ command: "check", target: `/v/${"é".repeat(252)}.mp4` }, "The path of the folder or file to check"], [{ command: "check", target: "a.mp4", captions: `/v/${"é".repeat(252)}.srt` }, "The path --captions gives"]]) {
     const name = path.basename(object.captions || object.target);
-    assert.equal(judge(object), `${label} holds a name of ${bytes(name)} bytes, longer than the ${NAME_MOST} a disk takes in one name: ${cut(name)}. ${file}`);
+    assert.equal(judge(object), `${label} holds a name of ${name.length} characters, longer than the ${NAME_MOST} a disk takes in one name: ${cut(name)}. ${file}`);
   }
 });
 
-test("on Windows a name is held to the 255 characters of UTF-16 NTFS takes, not to 255 bytes, and a backslash divides the names of a path", () => {
+test("on Windows a backslash divides the names of a path, each held to 255 characters of UTF-16", () => {
   // lib/paths.js as it counts on Windows, in a node of its own.
   const script = path.join(outDir("as-windows-names"), "names.js");
   fs.mkdirSync(path.dirname(script), { recursive: true });

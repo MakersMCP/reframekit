@@ -422,7 +422,7 @@ test("an --out name too long for the disk is told before any work, a dry run too
   for (const extra of [[], ["--dry-run"]]) {
     const r = cli([fixture("twoShots"), "--for", "360x640", "--plan", ...extra, "--out", path.join(above, "x".repeat(300))]);
     assert.equal(r.status, 2, r.stderr);
-    assert.equal(r.stderr.split("\n")[0], `reframekit: --out holds a name of 300 bytes, longer than the 255 a disk takes in one name: ${"x".repeat(100)}.... Pick another folder with --out.`);
+    assert.equal(r.stderr.split("\n")[0], `reframekit: --out holds a name of 300 characters, longer than the 255 a disk takes in one name: ${"x".repeat(100)}.... Pick another folder with --out.`);
     assert.doesNotMatch(r.stderr, /Reading/);
     assert.ok(!fs.existsSync(above), `${above} is still there`);
   }

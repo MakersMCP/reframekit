@@ -104,7 +104,7 @@ const COMMANDS = ["reframe", "check"];
 // The longest path a value may give: no file's path is longer, as Linux's
 // PATH_MAX of 4096 bytes counts the NUL that ends it, so a value past it
 // names no file (lib/paths.js).
-const { PATH_MOST, OUT_ROOM, OUT_MOST, REPORT_ROOM, longName, nameRefused, asWritten, pathRefused, pathSize } = require("./lib/paths");
+const { PATH_MOST, OUT_ROOM, OUT_MOST, REPORT_ROOM, longName, nameRefused, diskRefused, asWritten, pathRefused, pathSize } = require("./lib/paths");
 // The longest --for: a text of places, or a list of them with a comma
 // between each two, at most 12 places, which fit many times over.
 const FOR_MOST = 4096;
@@ -199,7 +199,7 @@ function printableFromStart(options) {
 // folder's, a run's or a check's; none for a file it reads, as the
 // longest path it makes in a folder --brand or the folder to check names
 // is held once it is read whether it is a folder; and what to do with one
-// past its bound, or with a name past what a disk takes.
+// past its bound, or with a name past what any disk takes, or its own.
 function boundedPaths(options) {
   const file = { fix: "Move it to a folder of a shorter path.", nameFix: "No file can have such a name: give the path of one that is there." };
   const out = { room: options.command === "check" ? REPORT_ROOM : OUT_ROOM, fix: "Pick a folder of a shorter path with --out.", nameFix: "Pick another folder with --out." };
@@ -211,7 +211,7 @@ function boundedPaths(options) {
 }
 
 // Before any work, from the values alone, as build() reads them: a path
-// given with a name longer than a disk takes, and a whole path given that
+// given with a name longer than any disk takes, and a whole path given that
 // leaves less room than reframekit takes in it, each as it is written. A
 // relative path is held once the folder reframekit runs in is put before
 // it (takeChecks()).
@@ -280,6 +280,17 @@ function takeChecks(options) {
   const refused = require("./lib/tools").settingsRefused();
   if (refused) throw refused;
   return options;
+}
+
+// Before any work, once the parameters are taken, in a dry run too: a path
+// given with a name its own disk does not take is refused in words that
+// say so (lib/paths.js diskRefused()), where a file with one was said not
+// to be there and a folder with one failed as the run made it.
+function fitsItsDisk(options) {
+  for (const { what, given, nameFix } of boundedPaths(options)) {
+    const refused = diskRefused(what, given, nameFix);
+    if (refused) throw refused;
+  }
 }
 
 // The two readers of options, the command line's words (readArgv) and the
@@ -740,7 +751,10 @@ async function main() {
     // The checks of the world come once the parameters are taken: no name
     // on the disk but the file of parameters is looked at before a
     // --params-once file is gone.
-    if (!options.help && !options.version) printableFromStart(options);
+    if (!options.help && !options.version) {
+      fitsItsDisk(options);
+      printableFromStart(options);
+    }
   } catch (err) {
     // Asked for JSON, a caller reading stdout gets a wrong argument as JSON
     // too, as it gets any other failure. The usage of the flags follows on
