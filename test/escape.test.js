@@ -245,3 +245,19 @@ test("a joiner stays beside a letter of a script that needs it, also after a dig
   // Nor behind a letter no screen shows itself.
   assert.equal(md("ta\u3164\u200dke"), "ta??ke");
 });
+
+test("the characters no screen shows are told by the rule all the kits have, on the terminal and in the reports: a selector stays after a digit only as a keycap's and after an ideograph only as one of a registered sequence, and the flags that tags spell and the points of Hebrew stay whole", () => {
+  const { escaped, md } = require("../skills/reframekit/scripts/lib/text");
+  const flag = (letters) => `\u{1f3f4}${[...letters].map((c) => String.fromCodePoint(0xe0000 + c.charCodeAt(0))).join("")}\u{e007f}`;
+  // Scotland's flag, a vowel of Hebrew kept before another, a joined letter of
+  // Rohingya and an ideograph with the last selector that is registered.
+  for (const text of [flag("gbsct"), "\u05dc\u05b7\u034f\u05b4\u05dd", "\u{10d00}\u200c\u{10d01}", "\u90a3\u{e011f}", "1\ufe0f\u20e3"]) {
+    assert.equal(escaped(text), text, JSON.stringify(text));
+    assert.equal(md(text), text, JSON.stringify(text));
+  }
+  // A selector behind each digit, and any of 256 behind each ideograph, carried
+  // letters no screen shows; so did the tags of a flag there is none of.
+  assert.equal(escaped("take 5\ufe0f 5\ufe0e"), "take 5\\ufe0f 5\\ufe0e");
+  assert.equal(escaped("\u6d77\ufe03\u6d77\u{e0120}"), "\u6d77\\ufe03\u6d77\\u{e0120}");
+  assert.equal(md(`5\ufe0f \u6d77\u{e01ef} ${flag("usca")}`), "5? \u6d77? \u{1f3f4}?????");
+});

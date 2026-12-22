@@ -5,6 +5,8 @@
 // words of a file a refusal names. Each stays on one line and acts on no
 // terminal.
 
+const { UNSHOWN, unneeded } = require("./unseen");
+
 // The characters makersmcp's own lines write as escapes and makersmcp
 // refuses in a path on the user's own machine (its quoted.ts PATH_ESCAPED
 // and args.ts unprintablePath): every C0 and C1 control and DEL, the line
@@ -16,48 +18,20 @@
 // escape or an OSC sequence in a name reached the terminal as it was.
 const UNPRINTABLE = /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069\u{e0000}-\u{e007f}\p{Cs}]/u;
 
-// Every character that acts on a terminal or hides in text: UNPRINTABLE's,
-// and every other one that no screen shows (Unicode's default ignorable
-// code points, the zero width characters, the soft hyphen, the Hangul
-// fillers, the byte order mark and the variation selectors among them, the
-// interlinear annotation characters and the format controls of Egyptian
-// hieroglyphs), which can hide words from a person who reads a report while
-// an agent reads them (kit lessons 3.18). A path that holds one of these is
-// taken, as names in some languages do; only UNPRINTABLE's are refused
-// there.
-const HIDES = String.raw`[\p{Cc}\p{Cs}\u2028\u2029\ufff9-\ufffb\u{13430}-\u{1343f}\p{Default_Ignorable_Code_Point}]`;
-// Where a zero width joiner or non joiner (U+200D, U+200C) is needed, as the
-// lookarounds of a pattern. Anywhere else one shows nothing, and a row of
-// them can spell words no screen shows. The scripts written from right to
-// left, those of India and South East Asia and Mongolian need one beside a
-// letter, a mark or a digit of theirs, on either side, as Persian parts a
-// word after a digit or a Latin name too, and an emoji needs the joiner
-// between two of its parts. A mark or a sign that such a script shares with
-// Latin, Greek, Cyrillic or Chinese, as the diaeresis of an ä written as two
-// characters, needs none, and neither does a letter no screen shows.
-const scripts = (names) => names.map((name) => `\\p{Script_Extensions=${name}}`).join("");
-const JOINING = scripts(["Arabic", "Hebrew", "Syriac", "Thaana", "Nko", "Adlam", "Mandaic", "Mongolian", "Phags_Pa", "Devanagari", "Bengali", "Gurmukhi", "Gujarati", "Oriya", "Tamil", "Telugu", "Kannada", "Malayalam", "Sinhala", "Tibetan", "Myanmar", "Khmer", "Balinese", "Javanese", "Chakma", "Meetei_Mayek", "Newa", "Tirhuta"]);
-const NEEDS_JOINER = String.raw`(?![\ufff9-\ufffb\u{13430}-\u{1343f}\p{Default_Ignorable_Code_Point}${scripts(["Latin", "Greek", "Cyrillic", "Han"])}])[${JOINING}]`;
-const JOINS = [
-  String.raw`(?<=${NEEDS_JOINER})[\u200c\u200d]`,
-  String.raw`(?<![\u200c\u200d])[\u200c\u200d](?=${NEEDS_JOINER})`,
-  String.raw`(?<=[\p{Extended_Pictographic}\p{Emoji_Modifier}]\ufe0f?)\u200d(?=\p{Extended_Pictographic})`,
-].join("|");
-// But for one of them where it belongs: the text and emoji selectors after an
-// emoji or a keycap's digit, the other variation selectors after an
-// ideograph, Mongolian's selectors after a Mongolian letter and its vowel
-// separator between two, the joiners where a script or an emoji needs them
-// (JOINS), and the zero width space between two characters of Thai, Lao,
-// Khmer or Burmese, which write no space between words.
+// Every character that acts on a terminal or hides in text, as the inside of
+// a pattern's class: UNPRINTABLE's, and every other one that no screen shows
+// (unseen.js UNSHOWN), which can hide words from a person who reads a report
+// while an agent reads them (kit lessons 3.18). A path that holds one of these
+// is taken, as names in some languages do; only UNPRINTABLE's are refused
+// there. HIDES is all of them, for JSON, whose escapes read back the same.
+const ACTS = String.raw`\p{Cc}\p{Cs}\u2028\u2029${UNSHOWN}`;
+const HIDES = `[${ACTS}]`;
+// Those that stand where no language and no emoji needs one, by the rule all
+// the kits have. The zero width space is this kit's own besides: it stays
+// between two characters of Thai, Lao, Khmer or Burmese, which write no space
+// between words and break a line there.
 const SPACELESS = String.raw`[\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]`;
-const BELONGS = [
-  String.raw`(?<=[\p{Extended_Pictographic}#*0-9])[\ufe0e\ufe0f]`,
-  String.raw`(?<=\p{Ideographic})[\ufe00-\ufe0f\u{e0100}-\u{e01ef}]`,
-  String.raw`(?<=(?=\p{L})\p{Script=Mongolian})(?:[\u180b-\u180d\u180f]|\u180e(?=(?=\p{L})\p{Script=Mongolian}))`,
-  JOINS,
-  String.raw`(?<=${SPACELESS})\u200b(?=${SPACELESS})`,
-].join("|");
-const UNSEEN = new RegExp(`(?!${BELONGS})${HIDES}`, "gu");
+const UNSEEN = unneeded(ACTS, String.raw`(?<=${SPACELESS})\u200b(?=${SPACELESS})`);
 
 // A text as reframekit prints it, on the terminal, in --json and in a dry
 // run: as it is, but for each character of UNSEEN, written as its escape,
