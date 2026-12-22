@@ -48,10 +48,10 @@ function tree(folder) {
 // A run's crop.json and formats.json, which list its other files.
 const listing = (name, files) => {
   const of = Object.entries(files);
-  const raw = { reframekit: "0.2.3", run: name, video: "killed.mp4", written: Object.fromEntries(of.map(([n, text]) => [n, print(text).bytes])), hashes: Object.fromEntries(of.map(([n, text]) => [n, print(text).hash])), files: [] };
+  const raw = { reframekit: "0.2.4", run: name, video: "killed.mp4", written: Object.fromEntries(of.map(([n, text]) => [n, print(text).bytes])), hashes: Object.fromEntries(of.map(([n, text]) => [n, print(text).hash])), files: [] };
   return JSON.stringify({ ...raw, digest: digestOf(raw) });
 };
-const report = (checked, md) => JSON.stringify({ reframekit: "0.2.3", checked, written: { "CHECK.md": print(md).bytes }, hashes: { "CHECK.md": print(md).hash } });
+const report = (checked, md) => JSON.stringify({ reframekit: "0.2.4", checked, written: { "CHECK.md": print(md).bytes }, hashes: { "CHECK.md": print(md).hash } });
 // An earlier run with a second sheet, a check of its own and one in a folder
 // beside it, and the run that comes after it: its sheet.png is the same, it
 // makes tiktok.mp4 anew and removes what no longer holds.
