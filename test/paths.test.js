@@ -23,7 +23,7 @@ const test = require("node:test");
 const { spawnSync } = require("node:child_process");
 const { fixture, cli, outDir, CLI } = require("./helpers");
 const { cut } = require("../skills/reframekit/scripts/lib/params");
-const { PATH_MOST, NAME_MOST, OUT_ROOM, OUT_MOST, REPORT_ROOM, REPORT_MOST } = require("../skills/reframekit/scripts/lib/paths");
+const { PATH_MOST, NAME_MOST, RUN_ROOM, STAGE_ROOM, OUT_ROOM, OUT_MOST, REPORT_ROOM, REPORT_MOST } = require("../skills/reframekit/scripts/lib/paths");
 
 // Whether the disk of `folder` takes `name`, asked as the kit asks it.
 function takes(folder, name) {
@@ -82,8 +82,15 @@ test("the bounds are counted from the code: a path takes 4095 bytes, a name 255,
   // of a check's reports, as check.js writes them.
   const { STAGE } = require("../skills/reframekit/scripts/lib/folder");
   assert.equal(STAGE, ".reframekit-");
-  assert.match(fs.readFileSync(path.join(path.dirname(CLI), "lib", "folder.js"), "utf8"), /STAGE \+ crypto\.randomBytes\(4\)\.toString\("hex"\)/);
-  assert.match(fs.readFileSync(path.join(path.dirname(CLI), "lib", "check.js"), "utf8"), /at\(`\.\$\{name\}-\$\{crypto\.randomBytes\(4\)\.toString\("hex"\)\}`\)/);
+  const folder = fs.readFileSync(path.join(path.dirname(CLI), "lib", "folder.js"), "utf8");
+  assert.match(folder, /STAGE \+ crypto\.randomBytes\(4\)\.toString\("hex"\)/);
+  // The two names a run gives for a moment, to learn from the disk whose a file
+  // is there and what a folder is open to, take less than its own longest one.
+  for (const [name, at] of [["/.earlier/.tmp", 'path.join(into(held, at, name), ".tmp")'], ["/.open", 'path.join(way, ".open")']]) {
+    assert.ok(folder.includes(at), at);
+    assert.ok(STAGE_ROOM + name.length < RUN_ROOM, name);
+  }
+  assert.match(fs.readFileSync(path.join(path.dirname(CLI), "lib", "check.js"), "utf8"), /const file = `\.\$\{name\}-\$\{crypto\.randomBytes\(4\)\.toString\("hex"\)\}`;/);
   assert.match(fs.readFileSync(path.join(path.dirname(CLI), "lib", "render.js"), "utf8"), /passlog: `pass-\$\{job\.id\}`/);
 });
 
