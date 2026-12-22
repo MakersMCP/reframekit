@@ -10,6 +10,13 @@
 // and a default ACL of the folder above decide who else may open it, and
 // it goes again when the run fails.
 //
+// A run killed outright (kill -9, or the system when memory runs out) while
+// its files moved in left some of its files there and some of the earlier
+// ones in its hidden folder. That folder keeps a record of the moves until
+// they are done (recordMoves()), so the next run there puts the earlier
+// files back before any work (sweep()). Until 0.2.2 it removed the hidden
+// folder with the earlier files in it.
+//
 // Every run lists the files it leaves in its folder, with their sizes and
 // a digest of each ("written" and "hashes"), in crop.json and
 // formats.json. A later run replaces only the files still there as it
@@ -44,14 +51,24 @@ const { cut } = require("./params");
 // where none is found, what they would tell cannot be told. Each is given
 // PATH's absolute folders alone (tools.js startEnv()), as ffmpeg is.
 const { findProgram } = require("./program");
+const { throughLink } = require("./links");
 
 const STAGE = ".reframekit-";
+// In it, the folder the files a run replaces or removes are set aside in
+// while its own move in, and the record of those moves (finishStage()).
+const ASIDE = ".earlier";
+const MOVES = ".moves";
+const MOVES_MOST = 1048576;
 const SHEET = /^sheet(-\d+)?\.png$/;
 // The folders of their own a check of one of this folder's files writes
 // in, reframekit-check-<name> beside the file checked: reframekit-check-
 // tiktok for tiktok.mp4, reframekit-check-formats for formats.json, as an
 // agent's tool gives that place.
 const CHECKS = /^reframekit-check-/;
+// The names of the files a run writes, and of the others it sets aside: a
+// check's reports and its folder.
+const OURS = /^(?:crop\.json|formats\.json|FORMATS\.md|sheet(?:-\d+)?\.png|[a-z0-9-]+(?:\.mp4|-cover\.jpg))$/;
+const isSetAside = (name) => OURS.test(name) || name === "CHECK.md" || name === "check.json" || CHECKS.test(name);
 // The files a folder's own system leaves in it, which a run passes over:
 // Finder's .DS_Store and the ._ files macOS writes on a disk of another
 // kind, Windows' Thumbs.db and desktop.ini. Each is a file: a folder or a
@@ -369,26 +386,30 @@ function printOfBytes(bytes) {
 // system's files left out), the earlier run there and the files of it
 // still as it wrote them, and a check's report; and `prints`, what each of
 // its files the run may replace or remove held, to tell at the end
-// whether it changed meanwhile. `shown` names the folder in an error, and
-// `given` is the crop.json given with --crop: the one in the folder is read
-// through a link only when it is that one, as when a crop.json is kept
-// elsewhere and linked here.
-function survey(full, shown = full, given = null) {
-  if (!fs.existsSync(full)) return { exists: false, names: [], run: null, own: new Set(), checks: {}, prints: {} };
+// whether it changed meanwhile. `shown` names the folder in an error. The
+// crop.json there is read through a link only when it is the one given with
+// --crop (`ownCrop`), as when a crop.json is kept elsewhere and linked here.
+// `places`, for a dry run, is where the files are that a run finds in the
+// folder once it has undone a killed run's moves (placesAfter()), and `at`
+// gives the place of each name; `aside`, for both, the lists of an earlier
+// run's files that could not go back into the folder then (listsAside()).
+function survey(full, shown = full, { ownCrop = false, places = new Map(), aside = [] } = {}) {
+  const at = (n) => places.get(n) || path.join(full, n);
+  if (!fs.existsSync(full)) return { exists: false, names: [], run: null, own: new Set(), checks: {}, prints: {}, at };
   let all;
   try {
     all = fs.readdirSync(full);
   } catch (err) {
     throw new Error(`Cannot read ${shown}: ${WHY[err.code] || err.message}; pick another folder with --out`);
   }
-  const names = all.filter((n) => !n.startsWith(STAGE) && !SYSTEM(n, full));
-  const formats = names.includes("formats.json") ? readJson(path.join(full, "formats.json")) : null;
-  const crop = names.includes("crop.json") ? readJson(path.join(full, "crop.json"), { follow: Boolean(given) && idOf(given) === idOf(path.join(full, "crop.json")) }) : null;
+  const names = [...new Set([...all, ...places.keys()])].filter((n) => !n.startsWith(STAGE) && !SYSTEM(n, full) && places.get(n) !== null);
+  const formats = names.includes("formats.json") ? readJson(at("formats.json")) : null;
+  const crop = names.includes("crop.json") ? readJson(at("crop.json"), { follow: ownCrop }) : null;
   const listed = (raw) => marked(raw) && raw.written && typeof raw.written === "object" && !Array.isArray(raw.written);
   const own = new Set();
   const prints = {};
-  const print = (n) => (Object.hasOwn(prints, n) ? prints[n] : (prints[n] = printOf(path.join(full, n))));
-  for (const raw of [formats, crop]) {
+  const print = (n) => (Object.hasOwn(prints, n) ? prints[n] : (prints[n] = printOf(at(n))));
+  for (const raw of [formats, crop, ...aside.map((file) => readJson(file))]) {
     if (!listed(raw)) continue;
     const hashed = raw.hashes && typeof raw.hashes === "object" && !Array.isArray(raw.hashes) ? raw.hashes : {};
     for (const [name, bytes] of Object.entries(raw.written)) {
@@ -396,7 +417,7 @@ function survey(full, shown = full, given = null) {
       if (n === "crop.json" || n === "formats.json" || !names.includes(n)) continue;
       // At the size the run wrote it, and with the content, where the run
       // recorded a hash (runs of 0.1.0 before that recorded none).
-      if (typeof bytes !== "number" || sizeOf(path.join(full, n)) !== bytes) continue;
+      if (typeof bytes !== "number" || sizeOf(at(n)) !== bytes) continue;
       const hash = Object.hasOwn(hashed, name) ? hashed[name] : undefined;
       if (hash !== undefined && !(print(n) && print(n).hash === hash)) continue;
       own.add(n);
@@ -422,18 +443,18 @@ function survey(full, shown = full, given = null) {
   }
   // A check's report: check.json says it is reframekit's, and the size of
   // the CHECK.md it wrote with it.
-  const check = names.includes("check.json") ? readJson(path.join(full, "check.json")) : null;
+  const check = names.includes("check.json") ? readJson(at("check.json")) : null;
   if (marked(check)) {
     own.add("check.json");
     print("check.json");
-    if (reportWritten(full, check)) {
+    if (reportWritten(path.dirname(at("CHECK.md")), check)) {
       own.add("CHECK.md");
       print("CHECK.md");
     }
   }
   // One that is a link is not read, so whether the CHECK.md beside it is the
   // check's cannot be told: a run leaves the two and says so.
-  const unread = names.includes("check.json") && isLink(path.join(full, "check.json"));
+  const unread = names.includes("check.json") && isLink(at("check.json"));
   // The check of one of the run's files, or of its formats.json, in a
   // folder of its own: when it holds that check's two reports and nothing
   // else, it is the folder's, and the file it checked is kept with it, so
@@ -441,14 +462,14 @@ function survey(full, shown = full, given = null) {
   const checks = {};
   for (const n of names) {
     if (!CHECKS.test(n)) continue;
-    const of = checkedIn(path.join(full, n));
+    const of = checkedIn(at(n));
     if (of && (of === "formats.json" || own.has(of))) {
       own.add(n);
       checks[n] = of;
-      prints[n] = { of, inside: { "check.json": printOf(path.join(full, n, "check.json")), "CHECK.md": printOf(path.join(full, n, "CHECK.md")) } };
+      prints[n] = { of, inside: { "check.json": printOf(path.join(at(n), "check.json")), "CHECK.md": printOf(path.join(at(n), "CHECK.md")) } };
     }
   }
-  return { exists: true, names, run, own, checks, prints, unread };
+  return { exists: true, names, run, own, checks, prints, unread, at };
 }
 
 // Whether the CHECK.md in `dir` is the one the check.json there says the
@@ -524,8 +545,14 @@ function unwritable(full) {
   }
 }
 
-function checkWritable(full, dir) {
-  const why = unwritable(full);
+// Why reframekit writes nothing in `dir`, the folder as it was given or as
+// the run names it: a link could lead the files elsewhere (links.js), as one
+// a project or an archive brought. `files` are those the run was given. Null
+// where none could.
+const linked = (dir, files = []) => throughLink(dir, { kit: "reframekit", files });
+
+function checkWritable(full, dir, files = []) {
+  const why = unwritable(full) || linked(dir, files);
   if (why) throw new Error(`Cannot write to ${dir}: ${why}`);
 }
 
@@ -638,13 +665,11 @@ function running(folder) {
   return names.map((name) => ({ name, owner: readOwner(path.join(folder, name, ".owner")) })).filter((x) => going(x.owner, path.join(folder, x.name))).map((x) => ({ ...x.owner, stage: x.name }));
 }
 
-// The hidden folders runs left in `folder`: those of runs still going on
-// here (with the hidden folder's name), after removing those whose run is
-// over, as after a kill that left no time to clean up. Each is held open
-// from the look at it to its end, so what goes is the very folder whose
-// owner file was read (removeStage()).
-function sweep(folder) {
-  const live = [];
+// Each hidden folder in `folder` whose run is over, as after a kill that
+// left no time to clean up, given to `look` as { at, held }: held open from
+// the look at it to its end, so what goes or is undone is the very folder
+// whose owner file was read (removeStage()).
+function eachLeft(folder, look) {
   for (const name of stagesIn(folder)) {
     const at = path.join(folder, name);
     let held;
@@ -662,19 +687,162 @@ function sweep(folder) {
       // failed move; it is left for the person to take. One of another
       // machine, as on a shared disk, is left too.
       if (!owner || owner.host !== os.hostname() || typeof owner.pid !== "number") continue;
-      if (going(owner, at)) live.push({ ...owner, stage: name });
-      else removeStage(at, held);
+      if (!going(owner, at)) look({ at, held });
     } finally {
       letGo(held);
     }
   }
-  return live;
 }
+
+// Clears what runs that are over left in `folder`: the moves of one killed
+// outright in the middle of them are undone (undo()), and the hidden folders
+// go. While another run is going on there, half done moves wait for the run
+// after it, as this one stops. `video` is the video this run is given, which
+// stays where it is, and `shown` names the folder in an error. Returns the
+// runs going on (`live`, as running() gives them) and what was undone in
+// each hidden folder (`undone`, as unfinished() gives it).
+function sweep(folder, video = null, shown = folder) {
+  const live = running(folder);
+  const undone = [];
+  const given = video && idOf(video);
+  eachLeft(folder, ({ at, held }) => {
+    const stage = reach(held, at);
+    let found;
+    try {
+      if (live.length && undoing(stage, folder, given)) return;
+      found = undo(stage, folder, given);
+    } catch (err) {
+      throw new Error(`Cannot put ${shown} back as it was before a reframekit run that was killed while its files moved in: ${err.code === "EBUSY" ? "a program holds one of its files open" : WHY[err.code] || err.message}`);
+    }
+    if (found && found.back.length + found.gone.length + found.stay.length) undone.push({ at, ...found });
+    // Files set aside that cannot go back stay where they are, with no owner
+    // file, so that no later run removes them.
+    if (found && found.stay.length) clear(held, at, ASIDE);
+    else removeStage(at, held);
+  });
+  return { live, undone };
+}
+
+// ─── the moves of a run killed in the middle of them ───────────────────────
+
+const namesIn = (folder) => {
+  try {
+    return fs.readdirSync(folder);
+  } catch {
+    return [];
+  }
+};
+
+// The record a run leaves in its hidden folder before the first of its
+// files moves: each new file by its name, with what it holds, when it was
+// written and whether the folder holds one of that name, which goes aside
+// (`over`). A disk with no room for the record takes the files all the same.
+function recordMoves(stage, names, listed) {
+  const at = path.join(stage, MOVES);
+  const files = names.map((name) => [name, { ...printOf(path.join(stage, name)), mtime: fs.lstatSync(path.join(stage, name)).mtimeMs, over: listed.includes(name) }]);
+  try {
+    fs.writeFileSync(at, JSON.stringify(Object.fromEntries(files)), { flag: "wx" });
+  } catch {
+    fs.rmSync(at, GO);
+  }
+}
+function movesOf(stage) {
+  const raw = readJson(path.join(stage, MOVES), { most: MOVES_MOST });
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  return new Map(Object.entries(raw).filter(([name, was]) => OURS.test(name) && was && typeof was === "object"));
+}
+
+// What a run killed while its files moved in left to undo in `folder`, read
+// only, or null where they did not stop half way. `stage` is its hidden
+// folder, as reached. They did where one of the files its record names is
+// still in there; where there is no record, as reframekit 0.2.2 kept none
+// and a full disk takes none, where a finished file is and one set aside
+// beside it. Returns the names set aside that go `back`, as their place is
+// free or holds the very file that run moved in, that run's own files that
+// are `gone` then, where the folder held none of the name before, and those
+// set aside that `stay`, as another file has their place now. The video this
+// run is given (`given`, idOf()) stays as it is; a crop.json given was read
+// before, and what was read is rendered.
+function undoing(stage, folder, given = null) {
+  const aside = isFolder(stage, ASIDE) ? namesIn(path.join(stage, ASIDE)).filter(isSetAside) : [];
+  const record = movesOf(stage);
+  const left = namesIn(stage).filter((name) => OURS.test(name));
+  if (!(record ? left.some((name) => record.has(name)) : left.length && aside.length)) return null;
+  const entry = (name) => fs.lstatSync(path.join(folder, name), { throwIfNoEntry: false });
+  const moved = (name) => {
+    const was = record && !left.includes(name) ? record.get(name) : null;
+    const now = was ? entry(name) : null;
+    return Boolean(now) && now.isFile() && Math.abs(now.mtimeMs - was.mtime) <= 2000 && samePrint(printOf(path.join(folder, name)), was) && !(given && given === idOf(path.join(folder, name)));
+  };
+  const back = aside.filter((name) => !entry(name) || moved(name));
+  const gone = record ? [...record.keys()].filter((name) => !record.get(name).over && !aside.includes(name) && moved(name)) : [];
+  return { back, gone, stay: aside.filter((name) => !back.includes(name)) };
+}
+
+// Undoes them. Each earlier file goes back by one rename, over what that run
+// put in its place, and never out of the folder again, so two runs that
+// start there at once lose nothing between them, and one killed as it does
+// this leaves the rest to the next. The record goes last, before the hidden
+// folder does.
+function undo(stage, folder, given) {
+  const found = undoing(stage, folder, given);
+  if (!found) return null;
+  const step = (make) => {
+    try {
+      make();
+    } catch (err) {
+      // Done meanwhile, by another run that started here.
+      if (err.code !== "ENOENT") throw err;
+    }
+  };
+  for (const name of found.gone) step(() => fs.unlinkSync(path.join(folder, name)));
+  for (const name of found.back) step(() => move(path.join(stage, ASIDE, name), path.join(folder, name)));
+  fs.rmSync(path.join(stage, MOVES), GO);
+  return found;
+}
+
+// The same, read only, for a dry run and a check, which undo nothing: what a
+// run would undo in `folder`, by hidden folder, each { at, back, gone, stay }.
+function unfinished(folder, video = null) {
+  const list = [];
+  const given = video && idOf(video);
+  eachLeft(folder, ({ at, held }) => {
+    const found = undoing(reach(held, at), folder, given);
+    if (found && found.back.length + found.gone.length + found.stay.length) list.push({ at, ...found });
+  });
+  return list;
+}
+
+// Where a run finds each file it puts back, by name, before it does, with
+// null for a file that is gone then.
+const placesAfter = (list) => new Map(list.flatMap(({ at, back, gone }) => [...back.map((name) => [name, path.join(at, ASIDE, name)]), ...gone.map((name) => [name, null])]));
+
+// The crop.json and the formats.json of an earlier run that could not go
+// back, as the person had edited the killed run's own by then: they list the
+// earlier files that did.
+const listsAside = (list) => list.flatMap(({ at, stay }) => stay.filter((name) => name === "crop.json" || name === "formats.json").map((name) => path.join(at, ASIDE, name)));
+
+// The place of a file given that a killed run had set aside, in the moment
+// before its own took the name, for a dry run: a run puts it back before it
+// reads it, but not through a link (linked()).
+const placeOf = (file, video = null) => (!file || fs.existsSync(file) || linked(path.dirname(file), [video]) ? file : placesAfter(unfinished(path.dirname(path.resolve(file)), video)).get(path.basename(file)) || file);
+
+// What was undone (sweep()), in words, each hidden folder in one or two
+// sentences: `where` names the folder.
+const named = (names) => {
+  const shown = names.length > 6 ? [...names.slice(0, 5), `${names.length - 5} more`] : names;
+  return shown.length > 1 ? `${shown.slice(0, -1).join(", ")} and ${shown[shown.length - 1]}` : shown[0];
+};
+const undoneNotes = (list, where) =>
+  list.flatMap(({ back, gone, stay }) => [
+    ...(back.length || gone.length ? [`A run that was killed while its files moved into ${where} left it half changed, so it was put back as it was before that run.`] : []),
+    ...(stay.length ? [`The earlier ${named(stay)} could not go back into ${where}, as ${stay.length === 1 ? "another file of that name is" : "other files of those names are"} there now: a hidden folder in it, whose name starts with ${STAGE}, keeps ${stay.length === 1 ? "it" : "them"} in ${ASIDE}.`] : []),
+  ]);
 
 // A run going on in `dir`, and how to tell the hidden folder it writes in,
 // in words: its name is read from the folder, where anyone may have made
 // a folder of such a name, and a path of it is no command to type.
-const busy = (owner, dir) => new Error(`Another reframekit run (process ${owner.pid}) is writing in ${dir}. Wait for it to end, or pick another folder with --out. If no reframekit run is going on, remove the hidden folder it left there: its name starts with .reframekit-, and the .owner file in it names process ${owner.pid}.`);
+const busy = (owner, dir) => new Error(`Another reframekit run (process ${owner.pid}) is writing in ${dir}. Wait for it to end, or pick another folder with --out. If no reframekit run is going on, remove the hidden folder it left there, once any earlier files in its ${ASIDE} folder are back in their place: its name starts with .reframekit-, and the .owner file in it names process ${owner.pid}.`);
 
 // A name as a disk that ignores letter case (macOS, Windows, exFAT)
 // compares it, as near as can be told: without the code points such disks
@@ -709,39 +877,62 @@ function otherVideo(run, full, video) {
   return { was: cut(was), now: cut(now) };
 }
 
+// Whether the crop.json given (`crop`) is the one in the folder `full`, or
+// will be once a killed run's moves are undone (`places`).
+const isOwnCrop = (crop, full, places = new Map()) => Boolean(crop) && idOf(crop) !== null && [path.join(full, "crop.json"), places.get("crop.json")].some((at) => at && idOf(at) === idOf(crop));
+
 // Before any work: whether a run may write in `dir`. `writes(name)` gives
 // the name of a file the run writes that a disk ignoring letter case takes
 // `name` for, or null; `crop` is the crop.json given and `cropPrint` what
 // it held when the run read it (printOfBytes), `inputs` every file given.
-// Returns { dir, exists, run, own, checks, prints, unread }, or throws, with code
-// OTHER_VIDEO when the folder holds a run for another video. A run going
+// Returns { dir, exists, run, own, checks, prints, unread, undone }, or
+// throws, with code OTHER_VIDEO when the folder holds a run for another
+// video, and what was undone there (`undone`). A run going
 // on there stops it: a run's hidden folder is always inside the folder it
 // writes in, so one going on there writes in this folder, whatever name it
 // was given, through a link or in other letters on a disk that ignores
-// them. Its one write is removing the hidden folders of runs that are over.
+// them. Its one write is clearing what runs that are over left (sweep()).
 function claim(dir, rules) {
   const full = path.resolve(dir);
-  checkWritable(full, dir);
-  const [owner] = sweep(full);
-  if (owner) throw busy(owner, dir);
-  return judge(dir, full, survey(full, dir, rules.crop), rules);
+  checkWritable(full, dir, rules.inputs);
+  // Told before the crop.json of a killed run, the one given, gives way to
+  // the one before it.
+  const ownCrop = isOwnCrop(rules.crop, full);
+  const { live, undone } = sweep(full, rules.video, dir);
+  if (live.length) throw busy(live[0], dir);
+  try {
+    return { ...judged(dir, full, undone, new Map(), { ...rules, ownCrop }), undone };
+  } catch (err) {
+    err.message = [err.message, ...undoneNotes(undone, dir)].join(" ");
+    throw Object.assign(err, { undone });
+  }
 }
 
 // The same for a dry run, writing nothing: throws what claim() throws.
 function wouldClaim(dir, rules) {
   const full = path.resolve(dir);
-  checkWritable(full, dir);
+  checkWritable(full, dir, rules.inputs);
   const [owner] = running(full);
   if (owner) throw busy(owner, dir);
-  return judge(dir, full, survey(full, dir, rules.crop), rules);
+  const list = unfinished(full, rules.video);
+  const places = placesAfter(list);
+  return judged(dir, full, list, places, { ...rules, ownCrop: isOwnCrop(rules.crop, full, places) });
+}
+
+// What both decide of the folder once a killed run's moves are undone in it
+// (`list`), or as if they were (`places`). The crop.json there is then not
+// the one the run read, where that one was the killed run's.
+function judged(dir, full, list, places, rules) {
+  const s = survey(full, dir, { ownCrop: rules.ownCrop, places, aside: listsAside(list) });
+  return judge(dir, full, s, list.some(({ back }) => back.includes("crop.json")) ? { ...rules, cropPrint: null } : rules);
 }
 
 // What claim() decides from the folder's survey `s`.
-function judge(dir, full, s, { video, writes, crop = null, cropPrint = null, inputs = [] }) {
+function judge(dir, full, s, { video, writes, crop = null, ownCrop = false, cropPrint = null, inputs = [] }) {
   if (!s.exists) return { dir: full, exists: false, run: null, own: s.own, checks: s.checks, prints: s.prints, unread: false };
   const givenCrop = crop ? idOf(crop) : null;
   const given = new Set(inputs.map(idOf).filter(Boolean));
-  const isGiven = (name) => given.has(idOf(path.join(full, name)));
+  const isGiven = (name) => given.has(idOf(s.at(name)));
   const foreign = s.names.filter((n) => !s.own.has(n) && !isGiven(n));
   if (!s.run && foreign.length) throw new Error(`${dir} is not empty and holds no earlier reframekit run. Pick another folder with --out.`);
   for (const name of s.names) {
@@ -750,22 +941,21 @@ function judge(dir, full, s, { video, writes, crop = null, cropPrint = null, inp
     // for it.
     const as = writes(name);
     if (!as) continue;
-    if (givenCrop && idOf(path.join(full, name)) === givenCrop && as === name) {
+    if (as === name && ((ownCrop && name === "crop.json") || (givenCrop && idOf(s.at(name)) === givenCrop))) {
       // The crop.json given, which the run writes again: what it held when
       // the run read it, so that one saved again since, even before this
       // look at the folder, stops the move at the end. A link to it, as to
       // a crop.json kept elsewhere, keeps the print of a link, none: the
       // run replaces the link, never the file it leads to.
-      const entry = printOf(path.join(full, name));
+      const entry = printOf(s.at(name));
       s.prints[name] = entry ? cropPrint || entry : null;
       continue;
     }
     const other = as === name ? "" : `: it writes ${as}, which a disk that ignores letter case takes for ${name}`;
     if (isGiven(name)) throw new Error(`${name} in ${dir} is a file you gave, and a run there would replace it${other}. Copy it elsewhere or pick another folder with --out.`);
-    if (!s.own.has(name) || as !== name) throw new Error(`${name} in ${dir} is ${isLink(path.join(full, name)) ? LINK : "not a file reframekit wrote"}, and a run there would replace it${other}. Move it, or pick another folder with --out.`);
+    if (!s.own.has(name) || as !== name) throw new Error(`${name} in ${dir} is ${isLink(s.at(name)) ? LINK : "not a file reframekit wrote"}, and a run there would replace it${other}. Move it, or pick another folder with --out.`);
   }
   if (s.run) {
-    const ownCrop = Boolean(givenCrop) && givenCrop === idOf(path.join(full, "crop.json"));
     const other = ownCrop ? null : otherVideo(s.run, full, video);
     if (other) throw Object.assign(new Error(`${dir} holds a run for ${other.was}, not for ${other.now}. Pick another folder with --out.`), { code: "OTHER_VIDEO" });
     if (s.run.cropEdited && !ownCrop) {
@@ -933,7 +1123,7 @@ function freeReserve() {
   }
 }
 
-function openStage(full, { stop = () => {}, shown = full } = {}) {
+function openStage(full, { stop = () => {}, shown = full, files = [] } = {}) {
   guard(stop);
   holdReserve(shown);
   const created = firstMissing(full);
@@ -946,7 +1136,7 @@ function openStage(full, { stop = () => {}, shown = full } = {}) {
     freeReserve();
     throw err;
   }
-  const rec = { dir: full, shown, stage, work: path.join(stage, ".work"), created, keep: false, hold: null };
+  const rec = { dir: full, shown, files, stage, work: path.join(stage, ".work"), created, keep: false, hold: null };
   open.add(rec);
   try {
     fs.writeFileSync(path.join(stage, ".owner"), JSON.stringify({ pid: process.pid, host: os.hostname(), dir: full, started: startOf(process.pid) }));
@@ -1129,8 +1319,8 @@ function removeStage(stage, held) {
         err = e;
       }
     }
-    // Left for the next run.
-    if (!AGAIN.has(err.code) || tries > 5) return false;
+    // Left for the next run. Node.js 24 gives no code of a folder in use.
+    if ((err.code && !AGAIN.has(err.code)) || tries > 5) return false;
     pause(100 * tries);
   }
 }
@@ -1203,10 +1393,13 @@ function sameFile(a, b) {
   }
 }
 
-// Moves a finished run into its folder. The earlier files it replaces,
-// and those in `remove`, are moved aside first and put back if any move
-// fails; the finished files then stay in the hidden folder, which the
-// error names. Before anything moves, the folder is looked at again
+// Moves a finished run into its folder. The earlier files in `remove` are
+// moved aside first, then each it replaces right before the new one takes
+// its place, so no name is missing for longer than that, and all are put
+// back if any move fails; the finished files then stay in the hidden folder,
+// which the error names. A record of the moves goes before them, for the
+// next run here where this one is killed in the middle of them (undo()).
+// Before anything moves, the folder is looked at again
 // against what claim() found in it (`folder`), so that nothing saved into
 // it while the run went on is replaced or removed: a file changed since,
 // one that turned up meanwhile, or one in other letters that a disk
@@ -1214,12 +1407,16 @@ function sameFile(a, b) {
 // same file as a name it removes) stops the move.
 function finishStage(rec, remove = [], folder = null) {
   const { dir, stage } = rec;
+  // One that took the folder's place while the run went on.
+  const link = linked(rec.shown, rec.files);
+  if (link) throw new Error(`Cannot write to ${rec.shown}: ${link}`);
   // The run's own work goes first; what of it cannot go now goes with the
   // hidden folder, by this run or the next one here, and is no finished file.
   const work = path.basename(rec.work);
   removeEntry(path.join(reach(heldFolder(rec.hold, stage), stage), work));
-  const names = fs.readdirSync(stage).filter((n) => ![".owner", ".earlier", work].includes(n));
-  const earlier = path.join(stage, ".earlier");
+  // In one order on every disk.
+  const names = fs.readdirSync(stage).filter((n) => ![".owner", ASIDE, MOVES, work].includes(n)).sort();
+  const earlier = path.join(stage, ASIDE);
   fs.mkdirSync(earlier, { recursive: true });
   const aside = [];
   const moved = [];
@@ -1234,16 +1431,20 @@ function finishStage(rec, remove = [], folder = null) {
       const other = listed.find((n) => n !== name && folded(n) === folded(name));
       if (other && (names.includes(name) || sameFile(path.join(dir, name), path.join(dir, other)))) throw new Error(`${other} is there, which a disk that ignores letter case takes for ${name}`);
     }
-    for (const name of going) {
-      if (!listed.includes(name)) continue;
+    const setAside = (name) => {
+      if (!listed.includes(name)) return;
       move(path.join(dir, name), path.join(earlier, name));
       aside.push(name);
-    }
+    };
+    recordMoves(stage, names, listed);
+    for (const name of going) if (!names.includes(name)) setAside(name);
     for (const name of names) {
+      setAside(name);
       move(path.join(stage, name), path.join(dir, name));
       moved.push(name);
     }
   } catch (err) {
+    const stuck = [];
     for (const name of moved.reverse()) {
       try {
         move(path.join(dir, name), path.join(stage, name));
@@ -1256,9 +1457,11 @@ function finishStage(rec, remove = [], folder = null) {
         move(path.join(earlier, name), path.join(dir, name));
       } catch {
         // Left in .earlier.
+        stuck.push(name);
       }
     }
     rec.keep = true;
+    fs.rmSync(path.join(stage, MOVES), { force: true });
     fs.rmSync(path.join(stage, ".owner"), { force: true });
     open.delete(rec);
     release(rec);
@@ -1267,7 +1470,8 @@ function finishStage(rec, remove = [], folder = null) {
     // Named as the folder was given, as every other error names it, and
     // the hidden folder by its own name, in words.
     const shown = rec.shown || dir;
-    throw new Error(`Moving the finished files into ${shown} failed (${err.message}). The folder is as it was; the finished files are in its hidden folder ${path.basename(stage)}, which stays until you remove it.`);
+    const kept = `its hidden folder ${path.basename(stage)}, which stays until you remove it`;
+    throw new Error(`Moving the finished files into ${shown} failed (${err.message}). ${stuck.length ? `The earlier ${named(stuck)} could not go back: ${stuck.length === 1 ? "it is" : "they are"} in ${ASIDE} in ${kept}, with the finished files.` : `The folder is as it was; the finished files are in ${kept}.`}`);
   }
   // The files are in their folder; what is left is the earlier files set
   // aside, which the next run here removes if they cannot go now.
@@ -1278,4 +1482,4 @@ function finishStage(rec, remove = [], folder = null) {
   unguard();
 }
 
-module.exports = { slug, defaultOut, digestOf, handMade, survey, claim, wouldClaim, checkWritable, unwritable, WHY, CHECKS, SYSTEM, SIGNALS, guard, turn, openStage, finishStage, drop, sweep, running, startOf, holds, going, readText, readJson, readOwner, LINK, LINKED, isLink, marked, printOf, printOfBytes, sizeOf, folded, pathFrom, fromStart, real, idOf, reportWritten, firstMissing, removeCreated, SHEET, STAGE };
+module.exports = { slug, defaultOut, digestOf, handMade, survey, claim, wouldClaim, checkWritable, unwritable, linked, WHY, CHECKS, SYSTEM, SIGNALS, guard, turn, openStage, finishStage, drop, sweep, unfinished, placeOf, undoneNotes, running, startOf, holds, going, readText, readJson, readOwner, LINK, LINKED, isLink, marked, printOf, printOfBytes, sizeOf, folded, pathFrom, fromStart, real, idOf, reportWritten, firstMissing, removeCreated, SHEET, STAGE };

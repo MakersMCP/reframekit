@@ -937,7 +937,7 @@ test("a hidden folder whose owner file names no run going on is removed: a kille
     fs.writeFileSync(path.join(left, ".owner"), JSON.stringify({ pid: run.pid, host: os.hostname(), dir: out, started: startOf(run.pid) }));
     const busy = cli([fixture("twoShots"), "--for", "360x640", "--plan", "--out", out]);
     assert.equal(busy.status, 1);
-    assert.match(busy.stderr, new RegExp(`Another reframekit run \\(process ${run.pid}\\) is writing in .*stale-owner\\. Wait for it to end, or pick another folder with --out\\. If no reframekit run is going on, remove the hidden folder it left there: its name starts with \\.reframekit-, and the \\.owner file in it names process ${run.pid}\\.\\n`));
+    assert.match(busy.stderr, new RegExp(`Another reframekit run \\(process ${run.pid}\\) is writing in .*stale-owner\\. Wait for it to end, or pick another folder with --out\\. If no reframekit run is going on, remove the hidden folder it left there, once any earlier files in its \\.earlier folder are back in their place: its name starts with \\.reframekit-, and the \\.owner file in it names process ${run.pid}\\.\\n`));
     assert.doesNotMatch(busy.stderr, /Zz9Yy8/);
     assert.ok(fs.existsSync(left));
     fs.writeFileSync(path.join(left, ".owner"), JSON.stringify({ pid: run.pid, host: os.hostname(), dir: out, started: "another boot:12345" }));
@@ -1047,10 +1047,10 @@ test("an owner file that is no regular file, a named pipe or a link to /dev/zero
 });
 
 test("a run going on in a folder stops a run there however the folder is named, through a link or as it was given", { skip: process.platform !== "linux" }, async () => {
-  const real = outDir("busy-real");
+  const real = path.join(outDir("busy-real"), "out");
   assert.equal(cli([fixture("twoShots"), "--for", "360x640", "--plan", "--out", real]).status, 0);
-  const alias = outDir("busy-alias");
-  fs.symlinkSync(real, alias);
+  const alias = path.join(outDir("busy-alias"), "out");
+  fs.symlinkSync(path.dirname(real), path.dirname(alias));
   const before = hashes(real);
   // The hidden folder of a run going on there, given as the folder itself:
   // a process that runs reframekit, started when its owner file says.
@@ -1065,7 +1065,7 @@ test("a run going on in a folder stops a run there however the folder is named, 
       assert.match(String(dry.refused), new RegExp(`^Another reframekit run \\(process ${run.pid}\\) is writing in ${out}\\.`), out);
       const r = cli([fixture("twoShots"), "--for", "360x640", "--plan", "--out", out]);
       assert.equal(r.status, 1, r.stderr);
-      assert.ok(r.stderr.includes(`is writing in ${out}. Wait for it to end, or pick another folder with --out. If no reframekit run is going on, remove the hidden folder it left there: its name starts with .reframekit-, and the .owner file in it names process ${run.pid}.`), r.stderr);
+      assert.ok(r.stderr.includes(`is writing in ${out}. Wait for it to end, or pick another folder with --out. If no reframekit run is going on, remove the hidden folder it left there, once any earlier files in its .earlier folder are back in their place: its name starts with .reframekit-, and the .owner file in it names process ${run.pid}.`), r.stderr);
       assert.doesNotMatch(r.stderr, /Reading/);
     }
   } finally {
@@ -1197,6 +1197,116 @@ test("a run whose own work cannot go at once from its hidden folder, as a file s
   assert.match(r.stderr, /^tried$/m);
   assert.deepEqual(fs.readdirSync(out).filter((name) => name.startsWith(".")), []);
   assert.ok(fs.existsSync(path.join(out, "180x320.mp4")));
+});
+
+test("a hidden folder whose removal the system refuses at first is removed again, also where the error has no code, as Node.js 24's for a folder in use, and one it refuses for another reason is left at once", () => {
+  const { openStage, drop } = require("../skills/reframekit/scripts/lib/folder");
+  const out = outDir("removed-again");
+  fs.mkdirSync(out, { recursive: true });
+  const { rmdirSync } = fs;
+  const tries = (code, fails) => {
+    const rec = openStage(out);
+    const { stage } = rec;
+    let n = 0;
+    fs.rmdirSync = (at, ...rest) => {
+      if (at === stage && ++n <= fails) throw Object.assign(new Error("the folder is in use"), { code });
+      return rmdirSync(at, ...rest);
+    };
+    try {
+      const { gone } = drop(rec);
+      return { n, gone, there: fs.existsSync(stage) };
+    } finally {
+      fs.rmdirSync = rmdirSync;
+    }
+  };
+  for (const code of ["", "EBUSY"]) assert.deepEqual(tries(code, 2), { n: 3, gone: true, there: false }, `code "${code}"`);
+  assert.deepEqual(tries("EROFS", 1), { n: 1, gone: false, there: true });
+  fs.rmSync(out, { recursive: true, force: true });
+});
+
+test("a run and a check write to no folder through a link that leads out of the folder they are started in, as a project from someone else can bring one: an --out that is a link or lies below one, the folder by default and the folder a check would write in are refused before any work, in a dry run too, and one put there while the check measured before its reports are written", { skip: process.platform === "win32" }, () => {
+  const top = outDir("led");
+  const [project, elsewhere] = ["project", "elsewhere"].map((name) => path.join(top, name));
+  fs.mkdirSync(path.join(project, "here"), { recursive: true });
+  fs.mkdirSync(path.join(elsewhere, "clips"), { recursive: true });
+  for (const at of [path.join(project, "film.mp4"), path.join(elsewhere, "clips", "clip.mp4")]) fs.copyFileSync(fixture("twoShots"), at);
+  for (const [name, to] of [["out", "../elsewhere"], ["reframekit-film", "../elsewhere"], ["inside", "here"]]) fs.symlinkSync(to, path.join(project, name));
+  const own = "it is a link, and reframekit writes to no folder that is one: give the folder it leads to as --out";
+  const leaves = "out, on its way, is a link that leads out of the folder reframekit runs in: give the folder by its real path as --out";
+  const plan = ["film.mp4", "--for", "360x640", "--plan"];
+  const there = fs.readdirSync(elsewhere, { recursive: true }).sort();
+  for (const [args, message] of [
+    [[...plan, "--out", "out"], `Cannot write to out: ${own}`],
+    [[...plan, "--out", "out/run"], `Cannot write to out/run: ${leaves}`],
+    [[...plan, "--out", "out/new/run"], `Cannot write to out/new/run: ${leaves}`],
+    [plan, `Cannot write to reframekit-film: ${own}`],
+    [["check", "out/clips/clip.mp4"], `Cannot write the check to out/clips/reframekit-check-clip: ${leaves}`],
+    [["check", "film.mp4", "--out", "inside"], `Cannot write the check to inside: ${own}`],
+  ]) {
+    const r = cli(args, { cwd: project });
+    assert.deepEqual([r.status, r.stderr], [1, `reframekit: ${message}\n`], args.join(" "));
+    assert.equal(JSON.parse(cli([...args, "--dry-run", "--json"], { cwd: project }).stdout).refused, message, args.join(" "));
+  }
+  // Started elsewhere, as an MCP server starts a run: the folder of a file it
+  // is given counts as the one it is started in does.
+  const beside = (file) => `on its way, is a link that leads out of the folder ${file} is in: give the folder by its real path as --out`;
+  for (const [cwd, args, message] of [
+    [top, ["project/film.mp4", "--for", "360x640", "--plan", "--out", "project/out/run"], `Cannot write to project/out/run: project/out, ${beside("project/film.mp4")}`],
+    [dir, [path.join(project, "film.mp4"), "--for", "360x640", "--plan", "--out", path.join(project, "out", "run")], `Cannot write to ${path.join(project, "out", "run")}: ${path.join(project, "out")}, ${beside(path.join(project, "film.mp4"))}`],
+    [top, ["check", "project/film.mp4", "--out", "project/out/checked"], `Cannot write the check to project/out/checked: project/out, ${beside("project/film.mp4")}`],
+  ]) {
+    const r = cli(args, { cwd });
+    assert.deepEqual([r.status, r.stderr], [1, `reframekit: ${message}\n`], args.join(" "));
+    assert.equal(JSON.parse(cli([...args, "--dry-run", "--json"], { cwd }).stdout).refused, message, args.join(" "));
+  }
+  // A link that stays in the project, on the way, is gone through, and a
+  // file reached through one is checked, its reports in the folder given.
+  assert.equal(cli([...plan, "--out", "inside/run"], { cwd: project }).status, 0);
+  assert.ok(fs.existsSync(path.join(project, "here", "run", "crop.json")));
+  assert.doesNotMatch(cli(["check", "out/clips/clip.mp4", "--out", "checked"], { cwd: project }).stderr, /Cannot/);
+  assert.ok(fs.existsSync(path.join(project, "checked", "CHECK.md")));
+  // The link put there as the check's first look at the file starts.
+  const late = path.join(dir, "late-link.js");
+  fs.writeFileSync(late, `const cp = require("node:child_process");
+const fs = require("node:fs");
+for (const name of ["spawn", "spawnSync"]) {
+  const real = cp[name];
+  cp[name] = (file, args, ...rest) => {
+    if (Array.isArray(args) && args.join(" ").includes("film.mp4") && !fs.existsSync("reframekit-check-film")) fs.symlinkSync("../elsewhere", "reframekit-check-film");
+    return real(file, args, ...rest);
+  };
+}
+`);
+  const r = spawnSync(process.execPath, ["--require", late, CLI, "check", "film.mp4"], { cwd: project, encoding: "utf8" });
+  assert.deepEqual([r.status, r.stderr], [1, `reframekit: Cannot write the check to reframekit-check-film: ${own}\n`]);
+  assert.deepEqual(fs.readdirSync(elsewhere, { recursive: true }).sort(), there);
+});
+
+test("where a path leads is asked of the system alone: Node.js's own fs.realpathSync goes back over a link at a .. in another link's text, and can go on without end", () => {
+  const scripts = path.join(__dirname, "..", "skills", "reframekit", "scripts");
+  const files = fs.readdirSync(scripts, { recursive: true }).filter((name) => name.endsWith(".js"));
+  assert.ok(files.length > 10, String(files.length));
+  for (const name of files) assert.doesNotMatch(fs.readFileSync(path.join(scripts, name), "utf8"), /\bfs\.realpath(?:Sync)?\(/, name);
+});
+
+test("a run's finished files go through no link that took the place of its folder while it went on, and its hidden folder goes", { skip: process.platform === "win32" && "needs symbolic links" }, () => {
+  const { openStage, finishStage, drop } = require("../skills/reframekit/scripts/lib/folder");
+  const top = outDir("taken-place");
+  const out = path.join(top, "out");
+  fs.mkdirSync(out, { recursive: true });
+  const rec = openStage(out, { shown: "out" });
+  fs.writeFileSync(path.join(rec.stage, "crop.json"), "{}");
+  fs.renameSync(out, path.join(top, "elsewhere"));
+  fs.symlinkSync("elsewhere", out);
+  const start = process.cwd();
+  process.chdir(top);
+  try {
+    assert.throws(() => finishStage(rec), { message: "Cannot write to out: it is a link, and reframekit writes to no folder that is one: give the folder it leads to as --out" });
+  } finally {
+    process.chdir(start);
+    drop(rec);
+  }
+  assert.deepEqual(fs.readdirSync(path.join(top, "elsewhere")), []);
 });
 
 test("the removal of a killed run's hidden folder deletes nothing outside it when a folder in it turns into a link while it goes, and leaves one that another user made", { skip: process.platform === "win32" }, () => {

@@ -38,8 +38,11 @@ const path = require("node:path")[windows ? "win32" : "posix"];
 // ffprobe and ps and lsof: its own, with PATH holding PATH's absolute
 // folders alone (program.js wholePath), so a program that starts another by
 // its bare name, as a wrapper script does, finds none in the folder it
-// starts in either, the folder the run was started in or its work folder.
-const startEnv = () => wholePath(process.env);
+// starts in either, the folder the run was started in or its work folder;
+// and with no color in what ffmpeg says, as the codes AV_LOG_FORCE_COLOR
+// puts about its words hid them from the lines that are read (ffmpeg.js
+// failure()) and stood in the errors that give one.
+const startEnv = () => ({ ...wholePath(process.env), NO_COLOR: "1", AV_LOG_FORCE_NOCOLOR: "1" });
 
 // A path is a name with a folder in it, as the system reads it: a slash,
 // on Windows a backslash or a drive too (program.js isBare); any other
@@ -185,7 +188,7 @@ function fileOnTheWay(file) {
 // folder's links followed, the name's own not.
 function inRealFolder(file) {
   try {
-    return path.join(fs.realpathSync(path.dirname(file)), path.basename(file));
+    return path.join(fs.realpathSync.native(path.dirname(file)), path.basename(file));
   } catch {
     return file;
   }
@@ -226,7 +229,7 @@ function noexecMount(file) {
   let real;
   let table;
   try {
-    real = fs.realpathSync(file);
+    real = fs.realpathSync.native(file);
     table = fs.readFileSync("/proc/self/mountinfo", "utf8");
   } catch {
     return null;

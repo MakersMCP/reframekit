@@ -232,7 +232,7 @@ function fitsAsGiven(options) {
 // names each one a disk takes, which the system refuses as a name too long
 // all the same, is refused before it is read in words that say so; no file
 // can be there to leave. One with a name past what a disk takes is told
-// so by lib/params.js, "its name is too long".
+// so by lib/params.js, "its path or a name in it is too long".
 function paramsFileFits(form) {
   if (form.value === "-" || longName(form.value)) return;
   const size = pathSize(form.value);
@@ -520,7 +520,7 @@ const readable = (p) => (path.isAbsolute(p) || /^\.\.?[\\/]/.test(p) ? p : `.${p
 // writes, a folder that takes no files, a run going on there, each
 // character of UNPRINTABLE in it written as its escape (escaped()).
 function dryRunPlan(options) {
-  const { slug, wouldClaim } = require("./lib/folder");
+  const { slug, wouldClaim, placeOf } = require("./lib/folder");
   if (options.command === "check") {
     const t = options.target;
     let out = options.out || (fs.existsSync(t) && fs.statSync(t).isDirectory() ? t : /formats\.json$/i.test(t) ? path.dirname(t) : path.join(path.dirname(t), `reframekit-check-${slug(t)}`));
@@ -540,17 +540,22 @@ function dryRunPlan(options) {
   let out;
   let refused = null;
   let args = null;
+  // A crop.json a killed run had set aside, which the run puts back before
+  // it reads it, is read where it is, and named as it was given.
+  const crop = placeOf(options.crop, options.video);
+  const from = crop === options.crop ? options : { ...options, crop };
   try {
-    args = readArguments(options.video, options);
+    args = readArguments(options.video, from);
   } catch (err) {
     refused = err.message;
   }
   try {
-    out = pickFolder(options.video, options, options.places, wouldClaim, args).dir;
+    out = pickFolder(options.video, from, options.places, wouldClaim, args).dir;
   } catch (err) {
     out = err.dir || options.out;
     refused = refused || err.message;
   }
+  if (refused && from !== options) refused = refused.split(crop).join(options.crop);
   return {
     ok: !refused,
     dryRun: true,

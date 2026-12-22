@@ -13,7 +13,7 @@ const crypto = require("node:crypto");
 const { probe, measureLength } = require("./ffmpeg");
 const { SOURCES, placeFor, parsePlaces, NAMES, PLACES, shapeOf, safeAreaFor } = require("./places");
 const { readCaptions, boxesFor } = require("./captions");
-const { slug, readJson, readText, marked, pathFrom, real, unwritable, reportWritten, firstMissing, removeCreated, turn, WHY, LINK, LINKED, isLink } = require("./folder");
+const { slug, readJson, readText, marked, pathFrom, real, unwritable, linked, reportWritten, firstMissing, removeCreated, unfinished, turn, WHY, LINK, LINKED, isLink } = require("./folder");
 const { layoutOf, cutText, strayText, MOST } = require("./mp4");
 const { hold } = require("./media");
 const { whereItBreaks, toJson } = require("./json");
@@ -236,15 +236,27 @@ function theirReport(dir, shown = dir) {
   return `${path.join(shown, link || name)} is ${link ? LINK : "not a report reframekit wrote"}, and the check would replace it. Move it, or give --out another folder.`;
 }
 
+// Why a check of `target` may not write in the folder `shown`, as a link
+// could lead its reports elsewhere, or null.
+function linkedCheck(shown, target) {
+  const why = linked(shown, [target]);
+  return why && `Cannot write the check to ${shown}: ${why}`;
+}
+
 // Before anything is measured, reading only: where a check of `target`
 // writes its reports (`dir`, and `shown`, the folder as given or as found
 // next to the file given, as the summary names it), and why it may not,
 // or null (`refused`), so that the check and its dry run stop on the same
 // things. `out` is the folder given with --out.
 function checkPlan(target, out = null) {
-  if (!fs.existsSync(target)) return { dir: null, formats: null, refused: `Cannot read ${target}: no such file` };
-  const folder = fs.statSync(target).isDirectory();
+  const there = fs.existsSync(target);
+  const folder = there && fs.statSync(target).isDirectory();
   const formats = folder ? path.join(target, "formats.json") : /formats\.json$/i.test(target) ? target : null;
+  // A folder a killed run left with some of its own files among those of the
+  // run before it: its formats.json speaks for neither set.
+  const holder = folder ? target : path.dirname(target);
+  if (formats && unfinished(path.resolve(holder)).length) return { dir: null, formats, refused: `A reframekit run was killed while its files moved into ${holder}, so it holds files of two runs. Run reframekit there again first: it puts the earlier files back before any work.` };
+  if (!there) return { dir: null, formats: null, refused: `Cannot read ${target}: no such file` };
   // A folder whose formats.json no system opens, as its whole path passes
   // PATH_MOST, is said to be so, where 0.2.0 said it held none.
   const listing = folder ? pathSize(path.resolve(formats)) : 0;
@@ -267,6 +279,8 @@ function checkPlan(target, out = null) {
   // A camera card or a share that takes no files is told so.
   const why = unwritable(dir);
   if (why) return { dir, shown, formats, refused: `Cannot write the check to ${shown}: ${why}; give --out a folder that takes files` };
+  const link = linkedCheck(shown, target);
+  if (link) return { dir, shown, formats, refused: link };
   // A folder that holds the check of another file is never written over,
   // as with --out a folder of another video's run is not: the check of
   // clip.mov stops instead of replacing that of clip.mp4.
@@ -290,6 +304,9 @@ function writeReports(dir, report, md, target, shown = dir) {
   // file or a label a checked folder's formats.json gives, and a caption's
   // text, keep no character that acts on a terminal (ESCAPE-RULE).
   const reports = { "CHECK.md": md, "check.json": toJson(json, 2) + "\n" };
+  // Looked at again, as the files were measured since.
+  const link = linkedCheck(shown, target);
+  if (link) throw new Error(link);
   const created = firstMissing(dir);
   const passing = [];
   try {
