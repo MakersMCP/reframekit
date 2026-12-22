@@ -464,8 +464,17 @@ test("an MP4 whose index ffprobe cannot read is told by ffprobe's words alone, n
   fs.writeFileSync(damaged, bytes);
   assert.equal(layoutOf(damaged).cut, null);
   const unread = "ffmpeg cannot read its index (the moov box)";
-  // This machine's ffprobe.
+  // This machine's ffprobe, also where the environment has it write what it
+  // says in color.
   assert.throws(() => probe(damaged, "damaged.mp4"), { message: `Cannot read damaged.mp4: ${unread}` });
+  const { AV_LOG_FORCE_COLOR: color } = process.env;
+  process.env.AV_LOG_FORCE_COLOR = "1";
+  try {
+    assert.throws(() => probe(damaged, "damaged.mp4"), { message: `Cannot read damaged.mp4: ${unread}` });
+  } finally {
+    if (color === undefined) delete process.env.AV_LOG_FORCE_COLOR;
+    else process.env.AV_LOG_FORCE_COLOR = color;
+  }
   // Each version's lines, given back by a stand-in for ffprobe, for that
   // file and for one that does not start as an MP4, where the same words
   // could be another demuxer's. Lines that end in CR LF read the same.

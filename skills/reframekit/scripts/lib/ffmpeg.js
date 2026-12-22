@@ -746,9 +746,10 @@ const shownPicture = (info, how = "") => `scale=${info.video.displayWidth}:${inf
 // gap between the starts of the picture and the sound is kept, a jump is
 // closed, and the MP4's index finds every frame. Sound an MP4 cannot hold
 // as it is, such as a Blu-ray's PCM, is turned into ALAC, which loses
-// nothing. JPEGs one after another in a file of their own are read so too:
-// ffmpeg cannot seek in them at all, so the sheet had no frame of them.
-const UNINDEXED = new Set(["mpegts", "mpeg", "jpeg_pipe"]);
+// nothing. JPEGs one after another in a file of their own, with or without
+// the head of a multipart answer before each, are read so too: ffmpeg cannot
+// seek in them at all, so the sheet had no frame of them.
+const UNINDEXED = new Set(["mpegts", "mpeg", "jpeg_pipe", "mpjpeg"]);
 const unindexed = (info) => String(info.formatName || "").split(",").some((name) => UNINDEXED.has(name));
 
 // Makes that copy in a folder of its own in `work`, apart from the files
