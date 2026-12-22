@@ -65,6 +65,9 @@ const MOVES_MOST = 1048576;
 // How long that record can speak of a run going on, in ms: the moves it is
 // written right before take a moment.
 const MOVES_TAKE = 60_000;
+// How a run writes a file into its hidden folder: as a new one, never over a
+// file that is there, nor through a link.
+const NEW = { flag: "wx" };
 const SHEET = /^sheet(-\d+)?\.png$/;
 // The folders of their own a check of one of this folder's files writes
 // in, reframekit-check-<name> beside the file checked: reframekit-check-
@@ -712,36 +715,50 @@ function movesAt(stage) {
 // Each hidden folder in `folder` that this user made, as one another user made
 // is theirs to remove, given to `look` as { at, held, owner }: held open from
 // the look at it to its end, so what goes or is undone is the very folder
-// whose owner file was read (removeStage()), `owner` what that file says.
+// whose owner file was read (removeStage()), `owner` what that file says. The
+// folder they are in is held as well (`home`), so that what goes back goes
+// into the very one they were found in (undo()).
 function eachStage(folder, look) {
-  for (const name of stagesIn(folder)) {
-    const at = path.join(folder, name);
-    let held;
-    try {
-      held = openFolder(at);
-    } catch {
-      // Gone meanwhile, or not this user's to open: left as it is.
-      continue;
+  let home;
+  try {
+    home = openFolder(real(folder));
+  } catch {
+    // Not there, or not this user's to read.
+    return;
+  }
+  try {
+    for (const name of stagesIn(reach(home, folder))) {
+      const at = path.join(folder, name);
+      let held;
+      try {
+        held = openFolder(path.join(reach(home, folder), name));
+      } catch {
+        // Gone meanwhile, or not this user's to open: left as it is.
+        continue;
+      }
+      try {
+        if (held.folder && mine(held.uid)) look({ at, held, home, owner: readOwner(path.join(reach(held, at), ".owner")) });
+      } finally {
+        letGo(held);
+      }
     }
-    try {
-      if (held.folder && mine(held.uid)) look({ at, held, owner: readOwner(path.join(reach(held, at), ".owner")) });
-    } finally {
-      letGo(held);
-    }
+  } finally {
+    letGo(home);
   }
 }
 
 // Each of them whose run is over, as after a kill that left no time to clean
-// up, and with `live` those of runs that go on too, given as { at, held, live }.
+// up, and with `live` those of runs that go on too, given as { at, held, home,
+// live }.
 // One without its owner file is left for the person to take: it keeps a run's
 // finished files after a failed move, or earlier files that could not go back.
 // One of another computer is left too, but where it holds a record of moves,
 // as nothing else tells whether its run is over.
 function eachLeft(folder, look, { live = false } = {}) {
-  eachStage(folder, ({ at, held, owner }) => {
+  eachStage(folder, ({ at, held, home, owner }) => {
     if (!owner || typeof owner.pid !== "number" || (owner.host !== os.hostname() && movesAt(reach(held, at)) === null)) return;
     const on = going(owner, at);
-    if (live || !on) look({ at, held, live: on });
+    if (live || !on) look({ at, held, home, live: on });
   });
 }
 
@@ -756,12 +773,12 @@ function sweep(folder, video = null, shown = folder) {
   const live = running(folder);
   const undone = [];
   const given = video && idOf(video);
-  eachLeft(folder, ({ at, held }) => {
+  eachLeft(folder, ({ at, held, home }) => {
     const stage = reach(held, at);
     let found;
     try {
       if (live.length && undoing(stage, folder, given)) return;
-      found = undo(stage, folder, given);
+      found = undo(held, at, home, folder, given);
     } catch (err) {
       throw new Error(`Cannot put ${shown} back as it was before a reframekit run that was killed while its files moved in: ${err.code === "EBUSY" ? "a program holds one of its files open" : WHY[err.code] || err.message}`);
     }
@@ -791,13 +808,13 @@ const someOf = (found) => Boolean(found) && found.back.length + found.gone.lengt
 // files moves: each new file by its name, in the order they move, with what it
 // holds and when it was written, as `files` gives them, and whether the folder
 // holds one of that name (`listed`), which goes aside (`over`). A disk with no
-// room for the record takes the files all the same.
-function recordMoves(stage, files, listed) {
-  const at = path.join(stage, MOVES);
+// room for the record takes the files all the same. `way` gives the way into
+// the hidden folder, for the write and for the removal of one cut short.
+function recordMoves(way, files, listed) {
   try {
-    fs.writeFileSync(at, JSON.stringify(Object.fromEntries(files.map(([name, was]) => [name, { ...was, over: listed.includes(name) }]))), { flag: "wx" });
+    fs.writeFileSync(path.join(way(), MOVES), JSON.stringify(Object.fromEntries(files.map(([name, was]) => [name, { ...was, over: listed.includes(name) }]))), NEW);
   } catch {
-    fs.rmSync(at, GO);
+    fs.rmSync(path.join(way(), MOVES), GO);
   }
 }
 function movesOf(stage) {
@@ -844,22 +861,31 @@ function undoing(stage, folder, given = null) {
 // put in its place, and never out of the folder again, so two runs that
 // start there at once lose nothing between them, and one killed as it does
 // this leaves the rest to the next. The record goes last, before the hidden
-// folder does.
-function undo(stage, folder, given) {
-  const found = undoing(stage, folder, given);
+// folder does. That one is given held, as `held` at `at`, and so is the folder
+// it is in, as `home`, and .earlier is held here, for each step to be one in
+// these very folders (through()).
+function undo(held, at, home, folder, given) {
+  const found = undoing(reach(held, at), reach(home, folder), given);
   if (!found) return null;
+  const aside = path.join(at, ASIDE);
+  let old = null;
   const step = (make) => {
     try {
-      make();
+      make({ home: through(home, folder, "that folder"), own: through(held, at, HIDDEN), old: old && through(old, aside, `${ASIDE} in ${HIDDEN}`) });
     } catch (err) {
       // Done meanwhile, by another run that started here.
       if (err.code !== "ENOENT") throw err;
     }
   };
-  for (const name of found.gone) step(() => fs.unlinkSync(path.join(folder, name)));
-  for (const name of found.back) step(() => move(path.join(stage, ASIDE, name), path.join(folder, name)));
-  // One that is a folder, which no run makes, goes too.
-  removeEntry(path.join(stage, MOVES));
+  try {
+    if (found.back.length) step(({ own }) => (old = hold(path.join(own, ASIDE), `${ASIDE} in ${HIDDEN}`)));
+    for (const name of found.gone) step(({ home }) => fs.unlinkSync(path.join(home, name)));
+    for (const name of old ? found.back : []) step(({ old, home }) => move(path.join(old, name), path.join(home, name)));
+    // One that is a folder, which no run makes, goes too.
+    step(({ own }) => removeEntry(path.join(own, MOVES)));
+  } finally {
+    if (old) letGo(old);
+  }
   return found;
 }
 
@@ -1246,30 +1272,37 @@ function openStage(full, { stop = () => {}, shown = full, files = [] } = {}) {
     freeReserve();
     throw err;
   }
-  const rec = { dir: full, shown, files, stage, work: path.join(stage, ".work"), created, keep: false, hold: null };
+  const rec = { dir: full, shown, files, stage, work: path.join(stage, ".work"), created, keep: false, hold: null, room: null };
   open.add(rec);
   try {
-    fs.writeFileSync(path.join(stage, ".owner"), JSON.stringify({ pid: process.pid, host: os.hostname(), dir: full, started: startOf(process.pid) }));
     // The hidden folder held open while the run goes on, which tells
-    // another run that this one is going on (going()).
-    if (process.platform !== "win32") rec.hold = openFolder(stage).fd;
-    fs.mkdirSync(rec.work);
+    // another run that this one is going on (going()), and .work in it, so
+    // that the run knows both from what else has their names (into()). In
+    // .work are only files under way, by names that can be told beforehand,
+    // so it is this user's alone: another who may write in it could put a link
+    // at one of them, which ffmpeg would write through.
+    rec.hold = holdNew(stage, hiddenOf(rec));
+    fs.writeFileSync(path.join(wayIn(stage), ".owner"), JSON.stringify({ pid: process.pid, host: os.hostname(), dir: full, started: startOf(process.pid) }), NEW);
+    fs.mkdirSync(path.join(wayIn(stage), ".work"), { mode: 0o700 });
+    rec.room = holdNew(path.join(wayIn(stage), ".work"), `.work in ${hiddenOf(rec)}`);
   } catch (err) {
     drop(rec);
-    throw err;
+    // One that holds a file of such a name by now is not as it was made.
+    throw err.code === "EEXIST" ? taken(hiddenOf(rec)) : err;
   }
   return rec;
 }
 
-// The run's hold of its hidden folder, let go once the run is over.
+// The run's hold of its hidden folder, let go once the run is over, and that
+// of .work in it, let go before .work is removed.
 function release(rec) {
-  if (rec.hold === null || rec.hold === undefined) return;
-  try {
-    fs.closeSync(rec.hold);
-  } catch {
-    // Closed already.
-  }
+  leaveWork(rec);
+  if (rec.hold) letGo(rec.hold);
   rec.hold = null;
+}
+function leaveWork(rec) {
+  if (rec.room) letGo(rec.room);
+  rec.room = null;
 }
 
 // The topmost folder of `full` that is not there yet, or null.
@@ -1339,6 +1372,73 @@ function still(held, at) {
   }
 }
 
+// What an error calls a hidden folder, and what it says of a folder that has
+// lost its name. Another user who may write in the folder one stands in can
+// move it away and put a link, or a folder of this user's, at that name, where
+// a step by the name would write over, move or remove files of this user's own.
+const HIDDEN = "its hidden folder";
+const hiddenOf = (rec) => `${HIDDEN} ${path.basename(rec.stage)}`;
+const taken = (name) => Object.assign(new Error(`something else took the place of ${name}`), { code: "TAKEN" });
+
+// A folder held as openFolder() holds it, where the name is one, and one the
+// run has just made, which holds nothing yet.
+function hold(at, name) {
+  let held;
+  try {
+    held = openFolder(at);
+  } catch (err) {
+    throw err.code === "ELOOP" || err.code === "ENOTDIR" ? taken(name) : err;
+  }
+  if (!held.folder) throw taken(name);
+  return held;
+}
+function holdNew(at, name) {
+  const held = hold(at, name);
+  try {
+    if (!fs.readdirSync(reach(held, at)).length) return held;
+  } catch (err) {
+    letGo(held);
+    throw err;
+  }
+  letGo(held);
+  throw taken(name);
+}
+
+// The way into a folder held, asked for right before each step in it: its name
+// is looked at first, and the step is not made where something else has it.
+// Where nothing has, the system's own words say so.
+function into(held, at, name) {
+  if (!still(held, at)) {
+    fs.lstatSync(at);
+    throw taken(name);
+  }
+  return reach(held, at);
+}
+// The same for a step that puts a file back, which goes on in the folder
+// itself, whatever has its name by then, where that can be reached so.
+function through(held, at, name) {
+  const way = reach(held, at);
+  return way === at ? into(held, at, name) : way;
+}
+
+// The way into the hidden folder of a run of this process, or into .work in
+// it, by its path: for ffmpeg, which runs there, and for what the run moves
+// and removes there itself. Any other folder is its own way in.
+function wayIn(at) {
+  for (const rec of open) {
+    if (at !== rec.stage && (at !== rec.work || !rec.room)) continue;
+    const own = into(rec.hold, rec.stage, hiddenOf(rec));
+    return at === rec.stage ? own : into(rec.room, at, `.work in ${hiddenOf(rec)}`);
+  }
+  return at;
+}
+// Where a run writes a finished file, a new one (NEW), by the folder's name, so
+// that an error of the system's names it.
+function sure(rec) {
+  into(rec.hold, rec.stage, hiddenOf(rec));
+  return rec.stage;
+}
+
 // Removes what a folder held holds, but for the entry `keep`: a folder in
 // it is opened without following a link, emptied through its own
 // descriptor and then removed by its name, which removes no folder that
@@ -1351,6 +1451,9 @@ function still(held, at) {
 const GO = { force: true, maxRetries: 5, retryDelay: 100 };
 function clear(held, at, keep = null) {
   const dir = reach(held, at);
+  const look = () => {
+    if (dir === at && !still(held, at)) throw Object.assign(new Error(`${at} is another folder now`), { code: "ESTALE" });
+  };
   let failed = null;
   let names;
   try {
@@ -1361,8 +1464,7 @@ function clear(held, at, keep = null) {
   for (const name of names) {
     if (name === keep) continue;
     try {
-      if (dir === at && !still(held, at)) throw Object.assign(new Error(`${at} is another folder now`), { code: "ESTALE" });
-      const err = removeEntry(path.join(dir, name));
+      const err = removeEntry(path.join(dir, name), look);
       if (err) throw err;
     } catch (err) {
       failed = failed || err;
@@ -1371,8 +1473,10 @@ function clear(held, at, keep = null) {
   return failed;
 }
 
-// The same for one entry, whatever it is: the first error, or null.
-function removeEntry(at) {
+// The same for one entry, whatever it is: the first error, or null. `look`
+// throws where the folder it is in has lost its name, once the entry is known
+// and right before it goes.
+function removeEntry(at, look = () => {}) {
   try {
     const stat = fs.lstatSync(at, { throwIfNoEntry: false });
     if (!stat) return null;
@@ -1386,10 +1490,12 @@ function removeEntry(at) {
       }
     }
     if (!held) {
+      look();
       fs.rmSync(at, GO);
       return null;
     }
     try {
+      look();
       const err = clear(held, at);
       if (err) return err;
     } finally {
@@ -1435,26 +1541,30 @@ function removeStage(stage, held) {
   }
 }
 
-// A run's own hidden folder, held since it was made: whether it is gone.
+// A run's own hidden folder, held since it was made: whether it is gone. One
+// the run never got to hold is empty.
 function removeOwn(rec) {
+  leaveWork(rec);
   try {
-    return removeStage(rec.stage, heldFolder(rec.hold, rec.stage));
+    if (rec.hold) return removeStage(rec.stage, rec.hold);
+    fs.rmdirSync(rec.stage);
+    return true;
   } catch {
     return !fs.existsSync(rec.stage);
   }
 }
 
 // Returns what it did, as a stopped run says it: { shown, the folder as
-// given; stage, the hidden folder; gone, whether that went }, or null for
-// a run no longer going on.
+// given; stage, the hidden folder; gone, whether that went; taken, whether
+// something else has its name }, or null for a run no longer going on.
 function drop(rec) {
   if (!open.has(rec)) return null;
   open.delete(rec);
   freeReserve();
   const gone = rec.keep ? false : removeOwn(rec);
+  const told = { shown: rec.shown, stage: rec.stage, gone, taken: !gone && !(rec.hold && still(rec.hold, rec.stage)) };
   release(rec);
   removeCreated(rec.dir, rec.created);
-  const told = { shown: rec.shown, stage: rec.stage, gone };
   dropped.push(told);
   unguard();
   return told;
@@ -1507,7 +1617,10 @@ function sameFile(a, b) {
 // moved aside first, then each it replaces right before the new one takes
 // its place, so no name is missing for longer than that, and all are put
 // back if any move fails; the finished files then stay in the hidden folder,
-// which the error names. A record of the moves goes before them, for the
+// which the error names. The folders they go between are held open, and each
+// move is one between these very folders: none is made once something else has
+// the name of one, and the way back goes by the folders themselves (into(),
+// through()). A record of the moves goes before them, for the
 // next run here where this one is killed in the middle of them (undo()).
 // Before anything moves, the folder is looked at again
 // against what claim() found in it (`folder`), so that nothing saved into
@@ -1523,14 +1636,25 @@ function finishStage(rec, remove = [], folder = null) {
   // The run's own work goes first; what of it cannot go now goes with the
   // hidden folder, by this run or the next one here, and is no finished file.
   const work = path.basename(rec.work);
-  removeEntry(path.join(reach(heldFolder(rec.hold, stage), stage), work));
+  leaveWork(rec);
+  removeEntry(path.join(wayIn(stage), work), () => wayIn(stage));
   // In one order on every disk.
-  const names = fs.readdirSync(stage).filter((n) => ![".owner", ASIDE, MOVES, work].includes(n)).sort();
+  const names = fs.readdirSync(wayIn(stage)).filter((n) => ![".owner", ASIDE, MOVES, work].includes(n)).sort();
   const earlier = path.join(stage, ASIDE);
-  fs.mkdirSync(earlier, { recursive: true });
+  try {
+    fs.mkdirSync(path.join(wayIn(stage), ASIDE));
+  } catch (err) {
+    throw err.code === "EEXIST" ? taken(`${ASIDE} in ${hiddenOf(rec)}`) : err;
+  }
+  const held = { own: rec.hold, old: null, home: null };
+  // In the order they are looked at before a move: .earlier last, whose own
+  // path goes by the hidden folder's name.
+  const ways = (by) => ({ home: by(held.home, dir, rec.shown || dir), own: by(held.own, stage, hiddenOf(rec)), old: by(held.old, earlier, `${ASIDE} in ${hiddenOf(rec)}`) });
   const aside = [];
   const moved = [];
   try {
+    held.old = holdNew(path.join(wayIn(stage), ASIDE), `${ASIDE} in ${hiddenOf(rec)}`);
+    held.home = hold(dir, rec.shown || dir);
     // What each new file holds, for the record, read before the last look at
     // the folder: the time from that look to the first move is one in which a
     // file saved into the folder is lost.
@@ -1547,45 +1671,64 @@ function finishStage(rec, remove = [], folder = null) {
     }
     const setAside = (name) => {
       if (!listed.includes(name)) return;
-      move(path.join(dir, name), path.join(earlier, name));
+      const { old, home } = ways(into);
+      move(path.join(home, name), path.join(old, name));
       aside.push(name);
     };
-    recordMoves(stage, files, listed);
+    recordMoves(() => ways(into).own, files, listed);
     for (const name of going) if (!names.includes(name)) setAside(name);
     for (const name of names) {
       setAside(name);
-      move(path.join(stage, name), path.join(dir, name));
+      const { own, home } = ways(into);
+      move(path.join(own, name), path.join(home, name));
       moved.push(name);
     }
   } catch (err) {
+    // What the system refused, by the folders' names.
+    const why = [[held.own, stage], [held.old, earlier], [held.home, dir]].reduce((text, [one, at]) => (one ? text.split(reach(one, at) + path.sep).join(at + path.sep) : text), err.message);
     const stuck = [];
+    const stay = [];
     for (const name of moved.reverse()) {
       try {
-        move(path.join(dir, name), path.join(stage, name));
+        const { own, home } = ways(through);
+        move(path.join(home, name), path.join(own, name));
       } catch {
         // Left where it is.
+        stay.push(name);
       }
     }
     for (const name of aside.reverse()) {
       try {
-        move(path.join(earlier, name), path.join(dir, name));
+        const { old, home } = ways(through);
+        move(path.join(old, name), path.join(home, name));
       } catch {
         // Left in .earlier.
         stuck.push(name);
       }
     }
     rec.keep = true;
-    fs.rmSync(path.join(stage, MOVES), { force: true });
-    fs.rmSync(path.join(stage, ".owner"), { force: true });
+    for (const name of [MOVES, ".owner"]) {
+      try {
+        fs.rmSync(path.join(through(rec.hold, stage, HIDDEN), name), { force: true });
+      } catch {
+        // Not in the folder that has its name now.
+      }
+    }
+    // Named by its own name, in words, where it still has it.
+    const kept = still(rec.hold, stage) ? `${hiddenOf(rec)}, which stays until you remove it` : `${HIDDEN}, which is no longer at ${path.basename(stage)}`;
+    // An earlier file that went back took the place of the new one.
+    const left = stay.filter((name) => !aside.includes(name) || stuck.includes(name));
     open.delete(rec);
     release(rec);
     freeReserve();
     unguard();
-    // Named as the folder was given, as every other error names it, and
-    // the hidden folder by its own name, in words.
+    // Named as the folder was given, as every other error names it.
     const shown = rec.shown || dir;
-    const kept = `its hidden folder ${path.basename(stage)}, which stays until you remove it`;
-    throw new Error(`Moving the finished files into ${shown} failed (${err.message}). ${stuck.length ? `The earlier ${named(stuck)} could not go back: ${stuck.length === 1 ? "it is" : "they are"} in ${ASIDE} in ${kept}, with the finished files.` : `The folder is as it was; the finished files are in ${kept}.`}`);
+    const failed = `Moving the finished files into ${shown} failed (${why}).`;
+    const back = left.length ? `the new ${named(left)} could not be taken out again` : "";
+    throw new Error(stuck.length ? `${failed} The earlier ${named(stuck)} could not go back: ${stuck.length === 1 ? "it is" : "they are"} in ${ASIDE} in ${kept}, with the finished files${back && `, and ${back}`}.` : `${failed} The folder is as it was${back && `, but ${back}`}; the finished files are in ${kept}.`);
+  } finally {
+    for (const one of [held.old, held.home]) if (one) letGo(one);
   }
   // The files are in their folder; what is left is the earlier files set
   // aside, which the next run here removes if they cannot go now.
@@ -1596,4 +1739,4 @@ function finishStage(rec, remove = [], folder = null) {
   unguard();
 }
 
-module.exports = { slug, defaultOut, digestOf, handMade, survey, claim, wouldClaim, checkWritable, unwritable, linked, WHY, CHECKS, SYSTEM, SIGNALS, guard, turn, openStage, finishStage, drop, sweep, halfChanged, placeOf, undoneNotes, withNotes, running, startOf, holds, going, readText, readGiven, readJson, readOwner, LINK, LINKED, isLink, marked, printOf, printOfBytes, sizeOf, folded, pathFrom, fromStart, real, idOf, reportWritten, firstMissing, removeCreated, SHEET, STAGE };
+module.exports = { slug, defaultOut, digestOf, handMade, survey, claim, wouldClaim, checkWritable, unwritable, linked, WHY, CHECKS, SYSTEM, SIGNALS, guard, turn, openStage, wayIn, sure, NEW, finishStage, drop, sweep, halfChanged, placeOf, undoneNotes, withNotes, running, startOf, holds, going, readText, readGiven, readJson, readOwner, LINK, LINKED, isLink, marked, printOf, printOfBytes, sizeOf, folded, pathFrom, fromStart, real, idOf, reportWritten, firstMissing, removeCreated, SHEET, STAGE };

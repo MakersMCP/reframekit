@@ -12,6 +12,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const { run, mustRun, unfinished, SHORT_FILE, opening, pickEncoder, probe, failure, refusal, endedBy, openVideo, fromOrigin, shownPicture } = require("./ffmpeg");
+const { wayIn, NEW } = require("./folder");
 const { windowPath, windowOf } = require("./plan");
 const { shapeOf, OWNERS } = require("./places");
 
@@ -463,8 +464,9 @@ async function encodeSound(job, ctx) {
   // Under the peak ceiling first, then nearest the target.
   const under = tries.filter((t) => peak(t) <= -1);
   const pick = under.length ? under.reduce((a, b) => (off(b) < off(a) - 0.05 ? b : a)) : tries.reduce((a, b) => (peak(b) < peak(a) ? b : a));
-  fs.renameSync(path.join(work, pick.name), path.join(work, file));
-  for (const t of tries) if (t !== pick) fs.rmSync(path.join(work, t.name), { force: true });
+  const own = wayIn(work);
+  fs.renameSync(path.join(own, pick.name), path.join(own, file));
+  for (const t of tries) if (t !== pick) fs.rmSync(path.join(own, t.name), { force: true });
   const held = tries.some((t) => peak(t) > -1 && off(t) < off(pick) - 0.05);
   return { file, normalization: pick.normalization, why: pick.why || null, loudness: pick.loudness, ceiling: pick.ceiling, aim: pick.aim, tries: tries.length, firstTry, held };
 }
@@ -474,7 +476,7 @@ async function encodeJob(job, ctx) {
   const { info, work, log, version } = ctx;
   const encoder = pickEncoder();
   const vg = videoGraph(job, ctx);
-  if (vg.commands) fs.writeFileSync(path.join(work, job.cmdFile), vg.commands);
+  if (vg.commands) fs.writeFileSync(path.join(wayIn(work), job.cmdFile), vg.commands, NEW);
   const end = job.trim ? job.trim.end : info.duration;
   const out = path.join(work, job.file);
   log(`Encoding ${job.file} (${job.width}x${job.height}${job.places.length > 1 ? `, also for ${job.places.slice(1).map((p) => p.name).join(", ")}` : ""})`);
@@ -546,7 +548,8 @@ async function encodeJob(job, ctx) {
         await encode([], `${job.file} pass 1`, { pass: 1, bitrate });
         await encode(["-y", job.file], `${job.file} pass 2`, { pass: 2, bitrate });
       } else await encode(["-y", job.file], job.file, { bitrate });
-      for (const name of fs.readdirSync(work)) if (name.startsWith(`pass-${job.id}`)) fs.rmSync(path.join(work, name), { force: true });
+      const own = wayIn(work);
+      for (const name of fs.readdirSync(own)) if (name.startsWith(`pass-${job.id}`)) fs.rmSync(path.join(own, name), { force: true });
       size = fs.statSync(out).size;
       twoPass = { bitrate, rounds: round, passes: encoder.name === "libx264" ? 2 : 1, firstBytes, limit: job.maxBytes, place: job.maxFor, by: job.maxBy };
       if (size <= job.maxBytes || round === 3 || bitrate <= 200_000) break;
@@ -568,7 +571,7 @@ async function encodeJob(job, ctx) {
       bitrate = Math.min(job.maxrate, Math.ceil((bitrate * job.minBytes * 1.2) / size));
     }
   }
-  if (sound) fs.rmSync(path.join(work, sound.file), { force: true });
+  if (sound) fs.rmSync(path.join(wayIn(work), sound.file), { force: true });
   // The file is the run's own: one ffprobe cannot read is named so, not
   // by the hidden folder it is in.
   let made;

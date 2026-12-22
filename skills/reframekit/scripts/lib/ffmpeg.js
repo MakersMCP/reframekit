@@ -8,7 +8,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const { spawn, spawnSync } = require("node:child_process");
-const { WHY, SIGNALS } = require("./folder");
+const { WHY, SIGNALS, wayIn } = require("./folder");
 const { layoutOf, cutText } = require("./mp4");
 const { tell } = require("./media");
 const { cut } = require("./params");
@@ -310,7 +310,9 @@ function stopAll() {
 // text. `onLine` gets every stderr line; `onStdout` gets stdout as it
 // comes, for a stream of raw frames. `held` is a file held open that it
 // reads (media.js hold()). A run that is not done after `timeout`
-// milliseconds is killed.
+// milliseconds is killed. In a run's hidden folder ffmpeg starts in the very
+// folder the run made, or not at all (folder.js wayIn()), as it writes over
+// what has the names it is given.
 function run(args, { cwd, timeout = 0, onLine, onStdout, collect = false, keep = 200_000, tool = ffmpegPath(), held = null } = {}) {
   return new Promise((resolve, reject) => {
     let child;
@@ -327,7 +329,7 @@ function run(args, { cwd, timeout = 0, onLine, onStdout, collect = false, keep =
       reject(startFailed(tool, err));
     };
     try {
-      child = spawn(tool, args, { cwd, stdio: ["ignore", "pipe", "pipe", ...(held ? held.fds : [])], env: startEnv() });
+      child = spawn(tool, args, { cwd: cwd && wayIn(cwd), stdio: ["ignore", "pipe", "pipe", ...(held ? held.fds : [])], env: startEnv() });
     } catch (err) {
       failed(err);
       return;
@@ -756,7 +758,7 @@ const unindexed = (info) => String(info.formatName || "").split(",").some((name)
 // a run makes there, and returns what probe() says of it. `name` is the
 // video as it was given, for the errors.
 async function readableCopy(info, work, name = info.file) {
-  fs.mkdirSync(path.join(work, "read"), { recursive: true });
+  fs.mkdirSync(path.join(wayIn(work), "read"), { recursive: true });
   const copy = path.join("read", "video.mp4");
   const maps = ["-map", `0:${info.video.index}`, ...(info.audio ? ["-map", `0:${info.audio.index}`] : [])];
   const args = (sound) => ["-v", "error", "-fflags", "+genpts", ...opening(info), ...maps, "-c:v", "copy", "-c:a", sound, "-max_muxing_queue_size", "65536", "-f", "mp4", "-y", copy];

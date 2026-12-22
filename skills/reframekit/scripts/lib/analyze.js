@@ -21,6 +21,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const { run, failure, refusal, endedBy, openVideo, fromOrigin, shownPicture } = require("./ffmpeg");
+const { wayIn } = require("./folder");
 
 const LONG_SIDE = 128;
 
@@ -700,7 +701,7 @@ async function analyze(file, info, { work, log = () => {}, name = path.basename(
   // cropdetect counts in the shown frame's pixels, which the graph made
   // square.
   const picture = barsOf(crop, { width: W, height: H, maxLuma, gw, gh });
-  for (const told of ["grid.txt", "scd.txt", "crop.txt"]) fs.rmSync(path.join(work, told), { force: true });
+  for (const told of ["grid.txt", "scd.txt", "crop.txt"]) fs.rmSync(path.join(wayIn(work), told), { force: true });
   const short = brief(scd);
   if (short) throw short;
   if (!frames.length) throw new Error(`${name} has no frame ffmpeg could decode`);

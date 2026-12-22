@@ -4,7 +4,8 @@
 // its files move in: the next run there puts the folder back as it was
 // before it, whatever step it was killed at, a dry run says what that run
 // will do and writes nothing, and a hidden folder made by anyone else has it
-// move nothing (lib/folder.js sweep()).
+// move nothing (lib/folder.js sweep()). And what takes the name of a hidden
+// folder, while its run goes on or a later one undoes it, keeps what it holds.
 
 const assert = require("node:assert/strict");
 const crypto = require("node:crypto");
@@ -14,7 +15,7 @@ const path = require("node:path");
 const test = require("node:test");
 const { spawn, spawnSync } = require("node:child_process");
 const { fixture, cli, outDir, dir, CLI } = require("./helpers");
-const { claim, wouldClaim, sweep, openStage, finishStage, startOf, digestOf, undoneNotes } = require("../skills/reframekit/scripts/lib/folder");
+const { claim, wouldClaim, sweep, openStage, finishStage, drop, startOf, digestOf, undoneNotes } = require("../skills/reframekit/scripts/lib/folder");
 const { checkPlan } = require("../skills/reframekit/scripts/lib/check");
 const { NAMES } = require("../skills/reframekit/scripts/lib/places");
 
@@ -27,6 +28,9 @@ const hidden = (folder) => fs.readdirSync(folder).filter((n) => n.startsWith(".r
 const undoneIn = ({ undone }) => undone.map(({ back, gone, stay }) => ({ back, gone, stay }));
 const video = path.join(dir, "killed.mp4");
 fs.writeFileSync(video, "the video");
+// A file reached through a folder held open, as a run reaches those it moves
+// on Linux, by its name.
+const byName = (at) => String(at).replace(/^\/proc\/self\/fd\/\d+/, (way) => fs.readlinkSync(way).replace(fs.realpathSync(dir), dir));
 
 // What a folder holds, by the path of each file in it, a link as where it
 // leads.
@@ -83,13 +87,15 @@ fs.writeFileSync(KILLED, `"use strict";
 const fs = require("node:fs");
 const path = require("node:path");
 const [lib, out, way, step, files, removed, video] = process.argv.slice(2);
+const dir = path.dirname(video);
+const byName = ${byName};
 const { claim, openStage, finishStage } = require(lib);
 let armed = false;
 let steps = 0;
 for (const name of ["linkSync", "mkdirSync", "renameSync", "rmdirSync", "rmSync", "unlinkSync", "writeFileSync"]) {
   const real = fs[name];
   fs[name] = (...args) => {
-    if (armed && (++steps === Number(step) || (Number.isNaN(Number(step)) && new RegExp(step).test(name + " " + args.slice(0, 2).join(" to "))))) {
+    if (armed && (++steps === Number(step) || (Number.isNaN(Number(step)) && new RegExp(step).test(name + " " + args.slice(0, 2).map(byName).join(" to "))))) {
       process.kill(process.pid, "SIGKILL");
       for (;;);
     }
@@ -308,7 +314,8 @@ test("a move that fails and cannot be undone whole names the earlier file that c
   const { renameSync } = fs;
   // sheet.png does not move in, and the earlier FORMATS.md does not go back.
   fs.renameSync = (from, to) => {
-    if ((from === path.join(rec.stage, "sheet.png") && to === path.join(out, "sheet.png")) || from === path.join(rec.stage, ".earlier", "FORMATS.md")) throw Object.assign(new Error("EBUSY: resource busy or locked"), { code: "EBUSY" });
+    const [at, place] = [from, to].map(byName);
+    if ((at === path.join(rec.stage, "sheet.png") && place === path.join(out, "sheet.png")) || at === path.join(rec.stage, ".earlier", "FORMATS.md")) throw Object.assign(new Error("EBUSY: resource busy or locked"), { code: "EBUSY" });
     return renameSync(from, to);
   };
   try {
@@ -504,6 +511,26 @@ test("runs that start in a half changed folder at once take each other's steps f
     Object.assign(fs, real);
   }
   assert.deepEqual(tree(late), sorted(EARLIER));
+  // Another run does all of it, and the hidden folder goes, right after this
+  // one saw what there is to do.
+  const done = half("at-once-done");
+  const { openSync } = fs;
+  let did = false;
+  fs.openSync = (at, ...rest) => {
+    if (!did && /\.earlier$/.test(at)) {
+      did = true;
+      sweep(done);
+      assert.deepEqual(hidden(done), []);
+    }
+    return openSync(at, ...rest);
+  };
+  try {
+    assert.deepEqual(undoneIn(sweep(done)), [{ back: ["FORMATS.md", "square.mp4"], gone: ["tiktok-cover.jpg"], stay: [] }]);
+  } finally {
+    fs.openSync = openSync;
+  }
+  assert.ok(did || process.platform === "win32");
+  assert.deepEqual(tree(done), sorted(EARLIER));
 });
 
 test("a folder that cannot be put back, as a program holds one of its files or another user's rule forbids it, is refused in words, and is put back once that is over", posix, () => {
@@ -585,6 +612,197 @@ test("the finished files are read for the record of the moves before the last lo
   assert.deepEqual(tree(full.out), sorted(LATER));
 });
 
+// A folder of the person's beside an out folder: some of its files have the
+// names a run writes, and some are in folders named as those of a hidden one.
+const PHOTOS = Object.fromEntries([...Object.keys(LATER), "holiday.jpg", "letters/one.txt", ".earlier/crop.json", ".earlier/square.mp4", ".work/180x320.mp4", ".work/holiday.jpg"].map((name) => [name, `the person's ${name}`]));
+function shared(name, files = EARLIER) {
+  const out = folderOf(path.join(name, "out"), files);
+  const [photos, aside] = ["photos", "aside"].map((at) => path.join(path.dirname(out), at));
+  for (const at of [photos, aside]) fs.rmSync(at, { recursive: true, force: true });
+  for (const [file, text] of Object.entries(PHOTOS)) {
+    fs.mkdirSync(path.dirname(path.join(photos, file)), { recursive: true });
+    fs.writeFileSync(path.join(photos, file), text);
+  }
+  return { out, photos, aside, theirs: tree(photos) };
+}
+
+// Does `work` with something else at the name of a run's hidden folder, `part`
+// or the one the run makes, or at that of the folder `of` it is in, from the
+// `n`-th call of node:fs on that `counts` tells, right before it, or right
+// `after` it: the folder goes to `aside`, and `put` makes what takes its name.
+// Returns the name, or null where the folder was gone by then.
+function takenAt(n, { part = null, of = null, aside, put: take, counts, after = false }, work) {
+  const names = Object.keys(fs).filter((name) => name.endsWith("Sync"));
+  const real = Object.fromEntries(names.map((name) => [name, fs[name]]));
+  let seen = 0;
+  let took = null;
+  const change = () => {
+    Object.assign(fs, real);
+    const at = of || part;
+    if (!fs.existsSync(at)) return;
+    fs.renameSync(at, aside);
+    take(at);
+    took = at;
+  };
+  for (const name of names) {
+    fs[name] = (...args) => {
+      const now = Boolean(part) && counts(name, args, of || part) && ++seen === n;
+      if (now && !after) change();
+      try {
+        return real[name](...args);
+      } finally {
+        if (now && after) change();
+        if (!part && name === "mkdirSync" && /[\\/]\.reframekit-[0-9a-f]{8}$/.test(String(args[0]))) part = String(args[0]);
+      }
+    };
+  }
+  try {
+    work();
+  } finally {
+    Object.assign(fs, real);
+  }
+  return took;
+}
+
+// The ways something else takes the name: right before each step and each look
+// at the name where the run goes by the folders it holds, on Linux, and right
+// after each step where it goes by names, as on macOS and Windows, or on Linux
+// without /proc, so that the look before the next one meets it.
+const isStep = (name) => /^(cp|mkdir|open|readdir|rename|rm|rmdir|unlink|writeFile)Sync$/.test(name);
+const TAKES = [
+  { by: "folder", counts: (name, [at], part) => isStep(name) || (name === "lstatSync" && String(at) === part), skip: process.platform !== "linux" },
+  { by: "name", counts: isStep, after: true },
+];
+function going(by, work) {
+  const { lstatSync } = fs;
+  if (by === "name") {
+    fs.lstatSync = (at, ...rest) => {
+      if (String(at).startsWith("/proc/self/fd/")) throw Object.assign(new Error("ENOENT: no such file or directory, lstat"), { code: "ENOENT" });
+      return lstatSync(at, ...rest);
+    };
+  }
+  try {
+    return work();
+  } finally {
+    fs.lstatSync = lstatSync;
+  }
+}
+const visible = (out) => Object.fromEntries(Object.entries(tree(out)).filter(([name]) => !name.startsWith(".reframekit-")));
+// What takes a name: of the hidden folder, or of the folder it is in.
+const KINDS = [["link", "its hidden folder"], ["folder", "its hidden folder"], ["folder", "the folder"]];
+
+test("a link to a folder of the person's, or that folder itself, that takes the name of a run's hidden folder, or of the folder it writes to, at any step keeps every file: the run ends well, or it cannot move a file in or is stopped with every earlier file in its place or named, and says what is no longer its folder", { ...posix, timeout: 300_000 }, () => {
+  const ways = {
+    "ends well": (out, { rec, folder }) => finishStage(rec, REMOVED, folder),
+    "cannot move sheet.png in": (out, { rec, folder }) => {
+      const { renameSync } = fs;
+      fs.renameSync = (from, to) => {
+        if (byName(to) === path.join(out, "sheet.png") && path.basename(path.dirname(byName(from))) !== ".earlier") throw Object.assign(new Error("EIO: i/o error"), { code: "EIO" });
+        return renameSync(from, to);
+      };
+      finishStage(rec, REMOVED, folder);
+    },
+    "is stopped": (out, { rec }) => drop(rec),
+    "is stopped as it starts": (out) => drop(openStage(out)),
+  };
+  const [before, after] = [sorted(EARLIER), sorted(LATER)];
+  for (const { by, counts, after: later, skip } of TAKES) {
+    if (skip) continue;
+    for (const [way, work] of Object.entries(ways)) {
+      for (const [kind, what] of KINDS) {
+        const whole = what === "the folder";
+        for (let n = 1; ; n++) {
+          const label = `${way}, a ${kind} at the name of ${what} by ${by} at call ${n}`;
+          const { out, photos, aside, theirs } = shared("taken-run");
+          const run = {};
+          if (way !== "is stopped as it starts") {
+            run.folder = claim(out, rules);
+            run.rec = openStage(run.folder.dir, { shown: "out" });
+            for (const [name, text] of Object.entries(LATER)) fs.writeFileSync(path.join(run.rec.stage, name), text);
+          }
+          let said = null;
+          const take = (at) => (kind === "link" ? fs.symlinkSync(photos, at) : fs.renameSync(photos, at));
+          const took = going(by, () =>
+            takenAt(n, { part: run.rec && run.rec.stage, of: whole ? out : null, aside, counts, after: later, put: take }, () => {
+              try {
+                said = work(out, run) || "ended well";
+              } catch (err) {
+                said = err.message;
+              }
+            }),
+          );
+          // What a run does with an error of its own.
+          if (run.rec) drop(run.rec);
+          if (!took) {
+            assert.ok(n > 3, `${label}: the run ended before anything took the name`);
+            break;
+          }
+          const name = path.basename(took);
+          assert.deepEqual(tree(kind === "link" ? photos : took), theirs, `${label}: ${JSON.stringify(said)}`);
+          // The folder has all its files, wherever it went, or as many as could
+          // go back where nothing but its name leads there.
+          if (whole) {
+            const now = tree(aside);
+            const at = Object.keys(now).map((file) => /^(\.reframekit-[^/]+)\/\.earlier\//.exec(file)).find(Boolean);
+            if (said === "ended well") assert.deepEqual(visible(aside), after, label);
+            else if (by === "folder") assert.deepEqual(visible(aside), before, `${label}: ${JSON.stringify(said)}`);
+            else for (const [file, text] of Object.entries(before)) assert.ok(now[file] === text || (at && now[`${at[1]}/.earlier/${file}`] === text), `${label}: ${file}: ${JSON.stringify(said)}`);
+            continue;
+          }
+          const now = visible(out);
+          if (said === "ended well") assert.deepEqual(now, after, label);
+          else if (said.stage) assert.deepEqual([said.gone, said.taken, now], [false, true, before], label);
+          else {
+            // Without the folder held, an earlier file set aside went with it.
+            const away = Object.keys(before).filter((file) => now[file] !== before[file]);
+            assert.ok(by === "name" || !away.length, `${label}: ${away}: ${said}`);
+            for (const file of away) assert.equal(tree(aside)[`.earlier/${file}`], before[file], `${label}: ${file}: ${said}`);
+            const kept = `its hidden folder, which is no longer at ${name}`;
+            if (away.length) assert.match(said, new RegExp(`\\. The earlier .+ could not go back: (it is|they are) in \\.earlier in ${kept.replaceAll(".", "\\.")}, with the finished files`), label);
+            else if (said.startsWith("Moving ")) assert.ok(said.endsWith(`). The folder is as it was; the finished files are in ${kept}.`), `${label}: ${said}`);
+            else assert.match(said, new RegExp(`^something else took the place of (\\.(work|earlier) in )?its hidden folder ${name.replaceAll(".", "\\.")}$`), label);
+          }
+        }
+      }
+    }
+  }
+});
+
+test("what takes the name of a killed run's hidden folder, or of the folder it is in, at any step of a later run that puts its files back and removes it, keeps every file, and so do the earlier files, which are in the folder or where the hidden one went", { ...posix, timeout: 300_000 }, () => {
+  for (const { by, counts, after: later, skip } of TAKES) {
+    if (skip) continue;
+    for (const [kind, what] of KINDS) {
+      const whole = what === "the folder";
+      for (let n = 1; ; n++) {
+        const label = `a ${kind} at the name of ${what} by ${by} at call ${n}`;
+        const { out, photos, aside, theirs } = shared("taken-leftover", { ...EARLIER, "square.mp4": "square two", "FORMATS.md": "# two" });
+        const part = leftIn(out, { inside: { "tiktok.mp4": "tiktok two" }, aside: { "square.mp4": "square one", "FORMATS.md": "# one" }, record: { "FORMATS.md": moved(out, "FORMATS.md", true), "square.mp4": moved(out, "square.mp4", true), "tiktok.mp4": { ...print("tiktok two"), mtime: Date.now(), over: false } } });
+        let said = null;
+        const took = going(by, () =>
+          takenAt(n, { part, of: whole ? out : null, aside, counts, after: later, put: (at) => (kind === "link" ? fs.symlinkSync(photos, at) : fs.renameSync(photos, at)) }, () => {
+            try {
+              claim(out, rules);
+            } catch (err) {
+              said = err.message;
+            }
+          }),
+        );
+        if (!took) {
+          assert.deepEqual([said, tree(out)], [null, sorted(EARLIER)], label);
+          assert.ok(n > 3, `${label}: the run ended before anything took the name`);
+          break;
+        }
+        assert.deepEqual(tree(kind === "link" ? photos : took), theirs, `${label}: ${said}`);
+        const [now, gone] = [visible(whole ? aside : out), tree(aside)];
+        const set = whole ? `${path.basename(part)}/.earlier` : ".earlier";
+        for (const [name, text] of Object.entries(sorted(EARLIER))) assert.ok(now[name] === text || gone[`${set}/${name}`] === text, `${label}: ${name}: ${said}`);
+        // One that never saw the hidden folder finds files no list names.
+        if (!whole && said !== null && !said.startsWith(`FORMATS.md in ${out} is not a file reframekit wrote, `)) assert.equal(said, `Cannot put ${out} back as it was before a reframekit run that was killed while its files moved in: something else took the place of its hidden folder`, label);
+      }
+    }
+  }
+});
+
 // Loaded before a run: kills it right before the move whose two ends read as
 // KILL_BEFORE; and where the run writes the file whose name ends as STOP_AT,
 // has the disk be full or the run get the signal STOP_BY.
@@ -592,8 +810,10 @@ const PRELOAD = path.join(dir, "kill-before.js");
 fs.writeFileSync(PRELOAD, `const fs = require("node:fs");
 const { renameSync, writeFileSync } = fs;
 const { KILL_BEFORE, STOP_AT, STOP_BY } = process.env;
+const dir = ${JSON.stringify(dir)};
+const byName = ${byName};
 fs.renameSync = (from, to) => {
-  if (KILL_BEFORE && new RegExp(KILL_BEFORE).test(from + " to " + to)) {
+  if (KILL_BEFORE && new RegExp(KILL_BEFORE).test(byName(from) + " to " + byName(to))) {
     process.kill(process.pid, "SIGKILL");
     for (;;);
   }
@@ -755,6 +975,79 @@ test("a run that puts a folder back and then fails or is stopped says that it di
   assert.equal(r.stderr.split("\n")[0], put("reframekit-film"));
   assert.ok(JSON.parse(fs.readFileSync(path.join(top, "reframekit-film-2", "crop.json"), "utf8")).notes.includes(put("reframekit-film")));
   assert.deepEqual(hidden(path.join(top, "reframekit-film")), []);
+});
+
+// Loaded before a run: right before the step that reads as TAKE_BEFORE, as
+// "writeFileSync a to b" or "spawn ffmpeg -y a", the run's hidden folder goes
+// to TAKE_ASIDE and a link to TAKE_TO takes its name; with STOP_BY the run
+// then gets that signal.
+const TAKE = path.join(dir, "take-before.js");
+fs.writeFileSync(TAKE, `const fs = require("node:fs");
+const child = require("node:child_process");
+const path = require("node:path");
+const { TAKE_BEFORE, TAKE_TO, TAKE_ASIDE, STOP_BY } = process.env;
+const { existsSync, mkdirSync, renameSync, symlinkSync } = fs;
+let part = null;
+fs.mkdirSync = (at, ...rest) => {
+  if (!part && /[\\\\/]\\.reframekit-[0-9a-f]{8}$/.test(String(at))) part = String(at);
+  return mkdirSync(at, ...rest);
+};
+for (const [of, name] of [[fs, "renameSync"], [fs, "writeFileSync"], [child, "spawn"]]) {
+  const real = of[name];
+  of[name] = (first, second, ...rest) => {
+    const step = name === "spawn" ? \`spawn \${path.basename(first)} \${second.join(" ")}\` : \`\${name} \${first} to \${name === "renameSync" ? second : ""}\`;
+    if (part && new RegExp(TAKE_BEFORE).test(step) && !existsSync(TAKE_ASIDE)) {
+      renameSync(part, TAKE_ASIDE);
+      symlinkSync(TAKE_TO, part);
+      if (STOP_BY) process.kill(process.pid, STOP_BY);
+    }
+    return real(first, second, ...rest);
+  };
+}
+`);
+
+test("on the command line, a run whose hidden folder's name something else takes before ffmpeg starts, a file is written or the files move writes over nothing there, fails or is stopped with the folder as it was, and says so", posix, () => {
+  const film = fixture("twoShots");
+  const first = outDir("taken-first");
+  const render = (out) => [film, "--for", "180x320", "--out", out];
+  assert.equal(cli(render(first)).status, 0);
+  const steps = {
+    "^spawn .* 180x320\\.mp4$": render,
+    "^spawn .* sound-1-1\\.m4a$": render,
+    "^writeFileSync .*/sheet\\.png ": render,
+    "^writeFileSync .*/FORMATS\\.md ": (out) => [...render(out), "--plan"],
+    "^writeFileSync .*/crop\\.json ": (out) => [...render(out), "--plan", "--json"],
+    "^renameSync .*/180x320\\.mp4 to .*/180x320\\.mp4$": render,
+  };
+  const ends = Object.entries(steps).map(([step, args]) => [step, args, null]);
+  const brief = (files) => Object.fromEntries(Object.entries(files).map(([name, text]) => [name, `${text.slice(0, 40)} (${text.length})`]));
+  for (const [step, args, by] of [...ends, ["^writeFileSync .*/sheet\\.png ", render, "SIGTERM"]]) {
+    const { photos, aside, theirs } = shared("taken-cli");
+    const out = outDir("taken-made");
+    fs.rmSync(out, { recursive: true, force: true });
+    fs.cpSync(first, out, { recursive: true, preserveTimestamps: true });
+    const r = spawnSync(process.execPath, ["--require", TAKE, CLI, ...args(out)], { encoding: "utf8", env: { ...process.env, TAKE_BEFORE: step, TAKE_TO: photos, TAKE_ASIDE: aside, STOP_BY: by || "" } });
+    assert.ok(fs.existsSync(aside), `${step}: nothing took the name: ${r.stderr}`);
+    assert.deepEqual(brief(tree(photos)), brief(theirs), `${step}: ${r.stderr}`);
+    const [name] = hidden(out);
+    const said = by ? `stopped by ${by}, so ${out} is as it was but for ${path.join(out, name)}, which is no longer the hidden folder this run made: the run moved and removed nothing there` : `Cannot write to ${out}: something else took the place of its hidden folder ${name}. The run moved and removed nothing there, and the rest of the folder is as it was.`;
+    assert.ok(r.stderr.endsWith(`reframekit: ${said}\n`), `${step}: ${r.stderr}`);
+    assert.equal(by ? r.signal : r.status, by || 1, step);
+    fs.unlinkSync(path.join(out, name));
+    assert.deepEqual(brief(tree(out)), brief(tree(first)), step);
+  }
+});
+
+test("the files a run has under way are its user's alone, while the finished files kept in its hidden folder open as the folder's own do", posix, () => {
+  const umask = process.umask(0o002);
+  try {
+    const rec = openStage(outDir("own-work"));
+    const modes = [rec.stage, rec.work].map((at) => (fs.statSync(at).mode & 0o777).toString(8));
+    drop(rec);
+    assert.deepEqual(modes, ["775", "700"]);
+  } finally {
+    process.umask(umask);
+  }
 });
 
 test("a dry run names a crop.json that a killed run had set aside as it was given, also where it is no JSON", posix, () => {

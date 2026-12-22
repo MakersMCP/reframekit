@@ -21,7 +21,7 @@ const { cutText } = require("./mp4");
 const { hold } = require("./media");
 const { formatsJson, formatsMarkdown, planMarkdown, nextParams, madeBefore, resizedText } = require("./report");
 const { parsePlaces, placeFor, PLACES, NAMES } = require("./places");
-const { slug, defaultOut, digestOf, handMade, claim, linked, sweep, undoneNotes, openStage, finishStage, drop, turn, printOf, printOfBytes, readGiven, sizeOf, folded, pathFrom, fromStart, SHEET, WHY, LINK } = require("./folder");
+const { slug, defaultOut, digestOf, handMade, claim, linked, sweep, undoneNotes, openStage, wayIn, sure, NEW, finishStage, drop, turn, printOf, printOfBytes, readGiven, sizeOf, folded, pathFrom, fromStart, SHEET, WHY, LINK } = require("./folder");
 const version = require("./version");
 const { parsed, whereItBreaks, toJson } = require("./json");
 const { escaped } = require("./text");
@@ -408,9 +408,14 @@ function folderRules(video, options, places, args = null) {
 // it was given: Node's own words name no file and no folder, and ffmpeg's
 // none either. Every ffmpeg run of the kit writes in the run's hidden
 // folder, so a full disk or quota an ffmpeg run met (`refused`, from
-// ffmpeg.js) is that folder's too. Any other error as it is.
+// ffmpeg.js) is that folder's too. So is something else at the name of that
+// hidden folder, met by the run (TAKEN) or as it was dropped (`told`, what
+// folder.js drop() says), which any step of the run can have failed for. Any
+// other error as it is.
 const WRITES = ["ENAMETOOLONG", "ENOSPC", "EDQUOT"];
-const refusedWrite = (err, dir) => {
+const refusedWrite = (err, dir, told = null) => {
+  if (told && told.taken) return new Error(`Cannot write to ${dir}: something else took the place of its hidden folder ${path.basename(told.stage)}. The run moved and removed nothing there, and the rest of the folder is as it was.`);
+  if (err && err.code === "TAKEN") return new Error(`Cannot write to ${dir}: ${err.message}`);
   const code = err ? (err.syscall ? err.code : err.refused) : null;
   return WRITES.includes(code) ? new Error(`Cannot write to ${dir}: ${WHY[code]}${code === "ENAMETOOLONG" ? "; pass a shorter folder with --out" : ""}`) : err;
 };
@@ -638,7 +643,7 @@ async function reframe(video, options = {}) {
     log("Drawing sheet.png");
     const title = `REFRAMEKIT  ${path.basename(video)}  ${v.displayWidth}X${v.displayHeight}  ${info.duration.toFixed(2)} S  ${shots.length} SHOT${shots.length === 1 ? "" : "S"}`;
     const sheets = await drawSheets({ info, picture, shots, shapes, work, title, held: held ? held.from : null });
-    for (const s of sheets.pages) fs.writeFileSync(path.join(stage.stage, s.file), s.png);
+    for (const s of sheets.pages) fs.writeFileSync(path.join(sure(stage), s.file), s.png, NEW);
     const sheetFiles = sheets.pages.map((s) => s.file);
     // The parameters that render crop.json again, the video, the folder and
     // the brand kit given from the folder this run was started in, and the
@@ -654,7 +659,7 @@ async function reframe(video, options = {}) {
     // (a plan leaves the rendered files where they are, a render the files
     // of places it was not asked for).
     const own = folder.own;
-    const staged = () => fs.readdirSync(stage.stage).filter((n) => n !== ".work" && n !== ".owner");
+    const staged = () => fs.readdirSync(sure(stage)).filter((n) => n !== ".work" && n !== ".owner");
     const outdated = (n, made) => n === "CHECK.md" || n === "check.json" || (Object.hasOwn(folder.checks, n) && (folder.checks[n] === "formats.json" || made.includes(folder.checks[n])));
     const removeFor = (made) => [...own].filter((n) => !made.includes(n) && fs.existsSync(path.join(folder.dir, n)) && (SHEET.test(n) || (!options.plan && outdated(n, made))));
     const keptFor = (made, removed) => [...own].filter((n) => !made.includes(n) && !removed.includes(n) && fs.existsSync(path.join(folder.dir, n))).sort();
@@ -683,9 +688,9 @@ async function reframe(video, options = {}) {
       // Those of them made before the video changed, with their covers.
       const stale = new Set(earlierFiles.filter((f) => madeBefore(f, { source: { bytes: sourceBytes } })).flatMap((f) => [path.basename(f.file), ...(typeof f.cover === "string" ? [path.basename(f.cover)] : [])]));
       const before = rendered.filter((n) => stale.has(n));
-      fs.writeFileSync(path.join(stage.stage, "FORMATS.md"), planMarkdown({ video: path.basename(video), info, shots, shapes, cover, notes, mode, sheets, next, program, rendered, before, given: fromCrop }));
+      fs.writeFileSync(path.join(sure(stage), "FORMATS.md"), planMarkdown({ video: path.basename(video), info, shots, shapes, cover, notes, mode, sheets, next, program, rendered, before, given: fromCrop }), NEW);
       const cropText = sealed(crop, writtenOf(kept));
-      fs.writeFileSync(path.join(stage.stage, "crop.json"), cropText);
+      fs.writeFileSync(path.join(sure(stage), "crop.json"), cropText, NEW);
       // A signal that came while the end's own work held the event loop is
       // heard before the files move in (folder.js turn()).
       await turn();
@@ -719,8 +724,9 @@ async function reframe(video, options = {}) {
         const file = `${place.name}.mp4`;
         const coverFile = `${place.name}-cover.jpg`;
         if (i > 0) {
-          fs.copyFileSync(path.join(work, job.file), path.join(work, file));
-          fs.copyFileSync(path.join(work, job.cover), path.join(work, coverFile));
+          const own = wayIn(work);
+          fs.copyFileSync(path.join(own, job.file), path.join(own, file));
+          fs.copyFileSync(path.join(own, job.cover), path.join(own, coverFile));
         }
         const checks = checkFile(path.join(work, file), place, { info: { ...made.made, file: path.join(work, file) }, layout: layoutOf(path.join(work, file)) });
         loudnorm[file] = { why: made.dynamicWhy || null, first: (made.firstTry && made.firstTry.why) || null, lra: job.measured && Number.isFinite(job.measured.lra) ? job.measured.lra : null };
@@ -763,7 +769,7 @@ async function reframe(video, options = {}) {
     }
     // The files in the order the places were asked for.
     files.sort((a, b) => places.findIndex((p) => p.name === a.place) - places.findIndex((p) => p.name === b.place));
-    for (const name of fs.readdirSync(work)) if (/\.(mp4|jpg)$/.test(name)) fs.renameSync(path.join(work, name), path.join(stage.stage, name));
+    for (const name of fs.readdirSync(wayIn(work))) if (/\.(mp4|jpg)$/.test(name)) fs.renameSync(path.join(wayIn(work), name), path.join(wayIn(stage.stage), name));
     if (measured.size && [...measured.values()].every((m) => m && !(m.i > -70))) notes.push("The sound is silent, so its level was left as it is.");
     // Sound raised by more than 30 dB to reach the target, as a recording
     // of little but room tone is, quieter than -44 LUFS for -14: what it
@@ -806,11 +812,11 @@ async function reframe(video, options = {}) {
     for (const f of keptFiles) if (f.sameAs && !keptFiles.some((g) => g.file === f.sameAs)) f.sameAs = null;
     const formats = formatsJson({ version, video: path.basename(video), sourceFile, sourceBytes, info, picture, mode, pad, files: [...files, ...keptFiles], shots, cover, places: [...places, ...keptPlaces], notes, fps: rateText(fps), trim: ctx.trim, seconds: options.seconds ?? null, lufs });
     formats.ffmpeg = tools.version;
-    fs.writeFileSync(path.join(stage.stage, "FORMATS.md"), formatsMarkdown({ ...formats, shotsFull: shots, loudnorm }, { modeNotes: mode === "pad" ? ["Every shot is padded (--mode pad)."] : mode === "center" ? ["Every window sits in the middle (--mode center)."] : [], next, program, removed, given: fromCrop, sheets: sheetFiles }));
+    fs.writeFileSync(path.join(sure(stage), "FORMATS.md"), formatsMarkdown({ ...formats, shotsFull: shots, loudnorm }, { modeNotes: mode === "pad" ? ["Every shot is padded (--mode pad)."] : mode === "center" ? ["Every window sits in the middle (--mode center)."] : [], next, program, removed, given: fromCrop, sheets: sheetFiles }), NEW);
     const written = writtenOf(kept);
     Object.assign(formats, written);
-    fs.writeFileSync(path.join(stage.stage, "formats.json"), toJson(formats, 2) + "\n");
-    fs.writeFileSync(path.join(stage.stage, "crop.json"), sealed(crop, written));
+    fs.writeFileSync(path.join(sure(stage), "formats.json"), toJson(formats, 2) + "\n", NEW);
+    fs.writeFileSync(path.join(sure(stage), "crop.json"), sealed(crop, written), NEW);
     // A signal that came while ffprobe read the files kept, or while the
     // end's own work held the event loop, is heard before the files move
     // in (folder.js turn()).
@@ -818,8 +824,7 @@ async function reframe(video, options = {}) {
     finishStage(stage, removed, folder);
     return { dir, plan: false, formats, crop, sheets: sheetFiles, fps: rateValue(fps), next, program, removed, given: Boolean(given), fromCrop };
   } catch (err) {
-    drop(stage);
-    throw refusedWrite(err, dir);
+    throw refusedWrite(err, dir, drop(stage));
   }
 }
 
