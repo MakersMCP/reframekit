@@ -98,10 +98,12 @@ test("--out at its bound, 3553 bytes as a whole path with é and emoji in its na
   assert.equal(render.status, 0, render.stderr);
   assert.ok(fs.existsSync(path.join(out, "180x320.mp4")));
   // The check of the file the render made, in a folder of its own whose
-  // name takes 255 bytes, which holds a file macOS's own of 255 more: the
-  // next render sets that folder aside in its hidden folder, at the
-  // longest path a run makes, 4095 bytes, and removes it.
-  const check = path.join(out, `reframekit-check-${nameOf(NAME_MOST - 17)}`);
+  // name takes 255 bytes in letters alone, as a run knows a check's folder
+  // by (folder.js CHECKS), here 59 of four bytes each and an é, and which
+  // holds a file macOS's own of 255 more: the next render sets that folder
+  // aside in its hidden folder, at the longest path a run makes, 4095 bytes,
+  // and removes it.
+  const check = path.join(out, `reframekit-check-${"\u{20bb7}".repeat(59)}é`);
   assert.equal(bytes(path.basename(check)), NAME_MOST);
   fs.mkdirSync(check);
   fs.writeFileSync(path.join(check, "check.json"), JSON.stringify({ reframekit: "0.2.0", checked: "../180x320.mp4" }));

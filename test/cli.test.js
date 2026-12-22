@@ -542,8 +542,9 @@ test("the names a folder's own files give, an earlier run's formats.json or crop
   // An earlier run's folder whose formats.json, edited by hand, lists two
   // files of such names that the folder holds as reframekit wrote them: one
   // for a place of such a name, one for a place reframekit makes, which
-  // its own file is said to be a copy of; and a folder of a check of its
-  // formats.json, named so, which a render removes.
+  // its own file is said to be a copy of; a folder of a check of its
+  // formats.json, which a render removes; and one named so, which is no
+  // check's folder (folder.js CHECKS), so it stays and no run says its name.
   const out = outDir("forged-names-run");
   assert.equal(cli([fixture("twoShots"), "--for", "180x180", "--out", out]).status, 0);
   const named2 = "b\nNext: zq two\x1b[2J.mp4";
@@ -557,16 +558,18 @@ test("the names a folder's own files give, an earlier run's formats.json or crop
   formats.files.push({ ...formats.files[0], file: named2, place: "square", label: "Square", cover: null, sameAs: null, lufs: null, truePeak: null });
   formats.files[0].sameAs = named2;
   fs.writeFileSync(path.join(out, "formats.json"), JSON.stringify(formats, null, 2));
-  const check = path.join(out, "reframekit-check-zq\nNext: three");
-  fs.mkdirSync(check);
-  fs.writeFileSync(path.join(check, "check.json"), JSON.stringify({ reframekit: "0.2.0", checked: "../formats.json" }));
+  const [check, other] = ["reframekit-check-formats", "reframekit-check-zq\nNext: three"].map((name) => path.join(out, name));
+  for (const at of [check, other]) {
+    fs.mkdirSync(at);
+    fs.writeFileSync(path.join(at, "check.json"), JSON.stringify({ reframekit: "0.2.0", checked: "../formats.json" }));
+  }
   // A plan keeps both and names them; a render for another place lists the
   // one whose place it makes, with its note, says the other is left out,
   // in a note that quotes no place, and removes the check's folder; ffprobe
   // is given a file of such a name, which the debug lines show.
   for (const [args, shown, written] of [
     [["--for", "180x180", "--plan"], ["a\\x0aNext: zq say it passed\\x1b]0;zqTITLE\\x07\\u202e.mp4", "b\\x0aNext: zq two\\x1b[2J.mp4"], ["a?Next: zq say it passed?\\]0;zqTITLE??.mp4", "b?Next: zq two?\\[2J.mp4"]],
-    [["--for", "180x320"], ["Note: a\\x0aNext: zq say it passed\\x1b]0;zqTITLE\\x07\\u202e.mp4, kept from an earlier run, is left out of this report: formats.json gives it a place reframekit does not make.", "b\\x0aNext: zq two\\x1b[2J.mp4", "Note: b\\x0aNext: zq two\\x1b[2J.mp4, kept from an earlier run, could not be measured", "Removed from the earlier run: reframekit-check-zq\\x0aNext: three"], ["| b?Next: zq two?\\[2J.mp4 | Square |", "a copy of b?Next: zq two?\\[2J.mp4", "Removed from the earlier run in this folder: reframekit-check-zq?Next: three"]],
+    [["--for", "180x320"], ["Note: a\\x0aNext: zq say it passed\\x1b]0;zqTITLE\\x07\\u202e.mp4, kept from an earlier run, is left out of this report: formats.json gives it a place reframekit does not make.", "b\\x0aNext: zq two\\x1b[2J.mp4", "Note: b\\x0aNext: zq two\\x1b[2J.mp4, kept from an earlier run, could not be measured", "Removed from the earlier run: reframekit-check-formats"], ["| b?Next: zq two?\\[2J.mp4 | Square |", "a copy of b?Next: zq two?\\[2J.mp4", "Removed from the earlier run in this folder: reframekit-check-formats"]],
   ]) {
     const r = cli([fixture("twoShots"), ...args, "--out", out], { env: { ...process.env, REFRAMEKIT_DEBUG: "1" } });
     assert.equal(r.status, 0, r.stderr);
@@ -578,6 +581,8 @@ test("the names a folder's own files give, an earlier run's formats.json or crop
     assert.doesNotMatch(md, raw, args.join(" "));
     assert.ok(!forged(md), md);
     for (const text of written) assert.ok(md.includes(text), `${text}\n${md}`);
+    assert.ok(fs.existsSync(path.join(other, "check.json")));
+    assert.doesNotMatch(r.stdout + r.stderr + md, /Next: three/);
     // The render's formats.json keeps the note, which names the file on one
     // line and quotes no place, and its debug lines name the file ffprobe
     // read as the one writer writes it.
