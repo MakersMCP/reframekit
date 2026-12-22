@@ -1774,7 +1774,7 @@ test("a run stopped half way stops its ffmpeg, leaves no folder behind, says so 
   assert.deepEqual(fs.readdirSync(dir).filter((n) => n.startsWith(".reframekit-")), []);
 });
 
-test("a run whose ffmpeg the signal stops a moment before the run hears it, as a process group stopped while node is busy, says it was stopped and ends by that signal, not that ffmpeg failed: the first ffmpeg after Encoding is said, and the one that encodes the picture, once it catches the signal itself", { skip: process.platform !== "linux" }, async () => {
+test("a run whose ffmpeg the signal stops a moment before the run hears it, as a process group stopped while node is busy, says it was stopped and ends by that signal, not that ffmpeg failed: the first ffmpeg after Encoding is said, and the one that encodes the picture, once it catches the signal itself", { skip: process.platform !== "linux" || (spawnSync("sh", ["-c", "command -v pgrep"]).status !== 0 && "pgrep is not on this system") }, async () => {
   const long = path.join(dir, "stopped-late.mp4");
   ffmpeg(["-f", "lavfi", "-i", "testsrc2=size=320x180:rate=30:duration=30", "-f", "lavfi", "-i", "sine=frequency=440:duration=30", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac", long]);
   // The ffmpeg of the run that encodes the picture, which is given

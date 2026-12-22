@@ -19,6 +19,9 @@ const write = (name, value) => {
   return file;
 };
 
+// The shell of the tests that hand a file over by <(...), which sh has not.
+const bash = spawnSync("bash", ["-c", ":"]).status === 0;
+
 test("cuts by hand: seconds, a list, frames, a launch-film timeline or steps.json", () => {
   assert.deepEqual(parseCuts("3.2, 7.5").map((c) => c.at), [3.2, 7.5]);
   assert.deepEqual(parseCuts(write("cuts.json", [1, 2.5])).map((c) => c.at), [1, 2.5]);
@@ -167,7 +170,7 @@ test("a length a timeline or a steps.json gives is said as the number it reads a
   assert.equal(stepsFor(film, { duration: 4, width: 640, height: 360 }).ignored, "its length, 9 s, is not the video's");
 });
 
-test("a steps.json given with --steps through a pipe, as <(...) gives one, is read once and used, by a dry run and a run alike", { skip: process.platform === "win32" }, () => {
+test("a steps.json given with --steps through a pipe, as <(...) gives one, is read once and used, by a dry run and a run alike", { skip: process.platform === "win32" || (!bash && "bash is not on this system") }, () => {
   const video = path.join(dir, "piped", "vid.mp4");
   fs.mkdirSync(path.dirname(video), { recursive: true });
   fs.copyFileSync(fixture("twoShots"), video);
@@ -306,7 +309,7 @@ test("a steps.json or a timeline next to the video, or a brand.json or a _brand.
   for (const name of ["brand.json", "_brand.yml"]) assert.equal(brandColor(path.join(dir, `link ${name}`, name)).hex, "#a1b2c3");
 });
 
-test("a named pipe or a device given as --crop, --cuts, --steps or --captions is refused in words at once, by a run, a check and their dry runs, where a read of one holds the whole process, Ctrl-C too; what a shell hands over by <(...) is read", { skip: process.platform === "win32" && "Windows has no named pipes of this kind" }, () => {
+test("a named pipe or a device given as --crop, --cuts, --steps or --captions is refused in words at once, by a run, a check and their dry runs, where a read of one holds the whole process, Ctrl-C too; what a shell hands over by <(...) is read", { skip: process.platform === "win32" && "Windows has no named pipes of this kind" }, (t) => {
   const out = outDir("given-pipes");
   fs.mkdirSync(out);
   const pipe = path.join(out, "given.json");
@@ -324,6 +327,7 @@ test("a named pipe or a device given as --crop, --cuts, --steps or --captions is
     }
   }
   assert.deepEqual(fs.readdirSync(out), ["given.json"]);
+  if (!bash) return t.diagnostic("no bash here: what a shell hands over is not tried");
   const piped = (args, text) => spawnSync("bash", ["-c", '"$0" "${@:2}" <(printf %s "$1")', process.execPath, text, CLI, ...args], { encoding: "utf8", timeout: 60_000 });
   assert.equal(cli([film, "--for", "180x320", "--plan", "--cuts", "1.5", "--out", path.join(out, "cuts")]).status, 0);
   const crop = piped([film, "--for", "180x320", "--plan", "--out", path.join(out, "crop"), "--crop"], fs.readFileSync(path.join(out, "cuts", "crop.json"), "utf8"));
