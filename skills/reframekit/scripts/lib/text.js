@@ -58,16 +58,19 @@ const terminal = (lines) => (Array.isArray(lines) ? lines : [lines]).map(escaped
 // it is when it is plain, letters, digits, _, . and - but not first, as
 // reframekit names its files; else on one line, each character that acts on
 // a terminal or hides in text as ?, and each that Markdown reads as code,
-// emphasis, a link, HTML, a heading, a table cell or a character's name, as
-// in &shy;, after a backslash, so it adds no line, heading or link of its
-// own to FORMATS.md or CHECK.md, which agents read (kit lessons 3.18). The
-// reports write every note and every finding through it, so none holds
-// Markdown of its own: a note that named a file raw put the link, the image
-// and the HTML of the file's name there.
+// emphasis, a link, HTML, a heading or a table cell after a backslash, but a <
+// as &lt; and the & of a character's name, as in &shy;, as &amp;: right after a
+// web address GitHub takes a backslash for a part of the address, and the <
+// then starts HTML. So it adds no line, heading or link of its own to
+// FORMATS.md or CHECK.md, which agents read (kit lessons 3.18). The reports
+// write every note and every finding through it, so none holds Markdown of its
+// own: a note that named a file raw put the link, the image and the HTML of the
+// file's name there.
 const PLAIN = /^\w[\w.-]*$/;
+const REFERENCES = { "<": "&lt;", "&": "&amp;" };
 const md = (line) => {
   const text = String(line);
-  return PLAIN.test(text) ? text : text.replace(UNSEEN, "?").replace(/[\\`*_[\]<>#|!~]|&(?=[a-z][a-z0-9]*;)/gi, "\\$&").replace(/^[-+]/, "\\$&");
+  return PLAIN.test(text) ? text : text.replace(UNSEEN, "?").replace(/[\\`*_[\]<>#|!~]|&(?=[a-z][a-z0-9]*;)/gi, (c) => REFERENCES[c] || `\\${c}`).replace(/^[-+]/, "\\$&");
 };
 
 module.exports = { UNPRINTABLE, HIDES, escaped, terminal, md };

@@ -921,7 +921,7 @@ test("a caption outside the safe area is written in CHECK.md as Markdown on one 
   const md = fs.readFileSync(path.join(out, "CHECK.md"), "utf8");
   const list = md.slice(md.indexOf("Captions outside the safe area:"));
   assert.doesNotMatch(md, /\u001b|\u202e|\[zq link\]\(|<!--|`zq code`|[^\\]\*zq/);
-  assert.ok(list.includes(" margin: zq?\\[2J? \\[zq link\\](https://example.com/x) \\<\\!-- zq --\\> \\`zq code\\` \\*zq\\*\n"), list);
+  assert.ok(list.includes(" margin: zq?\\[2J? \\[zq link\\](https://example.com/x) &lt;\\!-- zq --\\> \\`zq code\\` \\*zq\\*\n"), list);
   assert.ok(list.includes(` margin: ${"a".repeat(79)}\ud83d\ude00...\n`), list);
   assert.doesNotMatch(md, /\ud83d(?!\ude00)/);
 });
@@ -1209,7 +1209,7 @@ test("a file's name, its place and its label as a formats.json gives them stand 
   // The words of ffprobe, whole and escaped, in the one place CHECK.md has
   // them; as they are, but for the control characters, in check.json.
   assert.match(results[4].checks[0].found, /<img src=x> \[go\]\(e\.vil\) \*em\* \\x1b\]0;zqTITLE\\x07 end$/);
-  assert.match(report, /\\<img src=x\\> \\\[go\\\]\(e\.vil\) \\\*em\\\* \\\\x1b\\\]0;zqTITLE\\\\x07 end/);
+  assert.match(report, /&lt;img src=x\\> \\\[go\\\]\(e\.vil\) \\\*em\\\* \\\\x1b\\\]0;zqTITLE\\\\x07 end/);
   assert.doesNotMatch(report, /(^|[^\\])<img|(^|[^\\])\[go/);
 });
 

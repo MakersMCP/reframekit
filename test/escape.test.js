@@ -124,15 +124,17 @@ test("names given fed every control character of the rule, the video, --out, --b
   }
 });
 
-test("the names of a video, a timeline, a brand file, a steps file and a kept file that are Markdown and HTML stand in FORMATS.md and CHECK.md as text, each such character behind a backslash, and as they are in the summary and the JSON files", { skip: process.platform === "win32" ? "no name holds such characters there" : false }, () => {
+test("the names of a video, a timeline, a brand file, a steps file and a kept file that are Markdown and HTML stand in FORMATS.md and CHECK.md as text, each such character behind a backslash or, a < and the & of a reference, as &lt; and &amp;, and as they are in the summary and the JSON files", { skip: process.platform === "win32" ? "no name holds such characters there" : false }, () => {
   const marks = (tag) => `zq${tag} <img src=x onerror=alert(1)> [go](e.vil) ![i](x.png) *em* \`c\` &shy;`;
-  const as = (name) => name.replace(/[<>[\]!*`]|&(?=shy;)/g, "\\$&");
-  // No mark of theirs is left in a report but behind a backslash, or in the
-  // JSON to run again, which stands in a fence.
+  const as = (name) => name.replace(/[>[\]!*`]/g, "\\$&").replace(/&(?=shy;)/g, "&amp;").replace(/</g, "&lt;");
+  // No mark of theirs is left in a report but behind a backslash or as a
+  // reference, or in the JSON to run again, which stands in a fence.
   const plain = (file) => {
     const text = fs.readFileSync(file, "utf8").replace(/^```json\n.*\n```$/gm, "");
     const bare = text.replace(/\\[^\n]/g, "");
     assert.doesNotMatch(bare, /<img|\[go|!\[i|\*em|`c`|&shy;/, `${file}\n${text}`);
+    // Behind a web address GitHub takes a backslash for a part of the address.
+    assert.doesNotMatch(text, /\\<|\\&/, `${file}\n${text}`);
     return text;
   };
   const folder = outDir("markup");

@@ -616,7 +616,7 @@ test("the video's name in FORMATS.md's titles, its first line and its note on fi
   const here = outDir("markdown-names");
   fs.mkdirSync(here, { recursive: true });
   const name = "film [zq](zq.html) `zq` #1 *zq* <b>.mp4";
-  const written = "film \\[zq\\](zq.html) \\`zq\\` \\#1 \\*zq\\* \\<b\\>.mp4";
+  const written = "film \\[zq\\](zq.html) \\`zq\\` \\#1 \\*zq\\* &lt;b\\>.mp4";
   fs.copyFileSync(fixture("twoShots"), path.join(here, name));
   // Each line of a report but those of its json block, which Markdown
   // reads as code.
