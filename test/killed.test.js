@@ -14,7 +14,8 @@ const path = require("node:path");
 const test = require("node:test");
 const { spawn, spawnSync } = require("node:child_process");
 const { fixture, cli, outDir, dir, CLI } = require("./helpers");
-const { claim, wouldClaim, sweep, openStage, finishStage, startOf, digestOf } = require("../skills/reframekit/scripts/lib/folder");
+const { claim, wouldClaim, sweep, openStage, finishStage, startOf, digestOf, undoneNotes } = require("../skills/reframekit/scripts/lib/folder");
+const { checkPlan } = require("../skills/reframekit/scripts/lib/check");
 const { NAMES } = require("../skills/reframekit/scripts/lib/places");
 
 const LIB = require.resolve("../skills/reframekit/scripts/lib/folder");
@@ -74,7 +75,8 @@ function folderOf(name, files = EARLIER) {
 
 // A process that takes `out` for the later run and moves its files in, or
 // only takes it (`way` "claim"), and is killed right before the step `step`
-// of that, a step being each time it makes, moves or removes something.
+// of that, a step being each time it makes, moves or removes something, or
+// before the first that reads as the pattern `step`, as "renameSync a to b".
 // Returns the process, and what it said where it came to its end.
 const KILLED = path.join(dir, "killed.js");
 fs.writeFileSync(KILLED, `"use strict";
@@ -87,7 +89,7 @@ let steps = 0;
 for (const name of ["linkSync", "mkdirSync", "renameSync", "rmdirSync", "rmSync", "unlinkSync", "writeFileSync"]) {
   const real = fs[name];
   fs[name] = (...args) => {
-    if (armed && ++steps === Number(step)) {
+    if (armed && (++steps === Number(step) || (Number.isNaN(Number(step)) && new RegExp(step).test(name + " " + args.slice(0, 2).join(" to "))))) {
       process.kill(process.pid, "SIGKILL");
       for (;;);
     }
@@ -157,15 +159,19 @@ test("a run killed outright at any step as its files move in loses no file of th
 });
 
 // A hidden folder of a run that is over: `inside` its files, `aside` those
-// it had set aside, `record` what it says of its moves.
+// it had set aside, `record` what it says of its moves, written `age` ms ago,
+// `host` the computer it names.
 const dead = Number(spawnSync(process.execPath, ["-e", "process.stdout.write(String(process.pid))"], { encoding: "utf8" }).stdout);
-function leftIn(out, { inside = {}, aside = {}, record = null, name = ".reframekit-0123abcd" }) {
+function leftIn(out, { inside = {}, aside = {}, record = null, name = ".reframekit-0123abcd", host = os.hostname(), age = 0 }) {
   const stage = path.join(out, name);
   fs.mkdirSync(path.join(stage, ".earlier"), { recursive: true });
-  fs.writeFileSync(path.join(stage, ".owner"), JSON.stringify({ pid: dead, host: os.hostname(), dir: out }));
+  fs.writeFileSync(path.join(stage, ".owner"), JSON.stringify({ pid: dead, host, dir: out }));
   for (const [n, text] of Object.entries(inside)) fs.writeFileSync(path.join(stage, n), text);
   for (const [n, text] of Object.entries(aside)) fs.writeFileSync(path.join(stage, ".earlier", n), text);
-  if (record) fs.writeFileSync(path.join(stage, ".moves"), JSON.stringify(record));
+  if (record) {
+    fs.writeFileSync(path.join(stage, ".moves"), JSON.stringify(record));
+    fs.utimesSync(path.join(stage, ".moves"), new Date(Date.now() - age), new Date(Date.now() - age));
+  }
   return stage;
 }
 const moved = (out, name, over) => ({ ...print(fs.readFileSync(path.join(out, name), "utf8")), mtime: fs.statSync(path.join(out, name)).mtimeMs, over });
@@ -319,19 +325,296 @@ test("a move that fails and cannot be undone whole names the earlier file that c
   assert.equal(now[`${path.basename(rec.stage)}/tiktok.mp4`], "tiktok two");
 });
 
-test("on the command line, a run with --crop killed as its files moved in goes on by the same command, wherever crop.json was then, its dry run says what it will do and writes nothing, its reports say the folder was put back, and a check of the folder before that is refused", posix, () => {
-  // Kills the run right before the move whose two ends read as KILL_BEFORE.
-  const preload = path.join(dir, "kill-before.js");
-  fs.writeFileSync(preload, `const fs = require("node:fs");
-const { renameSync } = fs;
+test("a finished file the person took out of the hidden folder by hand stays where they put it, moved or copied, and the rest goes back; so do the video a run is given and a new file whose earlier one they took", posix, () => {
+  const killed = () => {
+    const out = folderOf("taken-out");
+    assert.equal(killedAt(out, "move", "^renameSync \\S*/\\.reframekit-\\w+/crop\\.json to ").signal, "SIGKILL");
+    return [out, path.join(out, hidden(out)[0])];
+  };
+  const takes = {
+    moved: (from, to) => fs.renameSync(from, to),
+    copied: (from, to) => {
+      fs.copyFileSync(from, to);
+      fs.utimesSync(to, fs.statSync(from).atime, fs.statSync(from).mtime);
+    },
+  };
+  for (const [name, take] of Object.entries(takes)) {
+    const [out, stage] = killed();
+    assert.equal(fs.readFileSync(path.join(out, "FORMATS.md"), "utf8"), "# two");
+    take(path.join(stage, "tiktok.mp4"), path.join(out, "tiktok.mp4"));
+    const [{ gone, stay }] = sweep(out).undone;
+    assert.deepEqual([gone, stay], [[], []], name);
+    assert.deepEqual(tree(out), sorted({ ...EARLIER, "tiktok.mp4": "tiktok two" }), name);
+  }
+  // The killed run had moved in a new square.mp4, which the next one is given
+  // as its video; without it that file goes.
+  const second = { "square.mp4": "square two", "tiktok.mp4": "tiktok two" };
+  const half = () => {
+    const out = folderOf("given-stays", { "square.mp4": second["square.mp4"] });
+    leftIn(out, { inside: { "tiktok.mp4": second["tiktok.mp4"] }, record: { "square.mp4": moved(out, "square.mp4", false), "tiktok.mp4": { ...print(second["tiktok.mp4"]), mtime: Date.now(), over: false } } });
+    return out;
+  };
+  const given = half();
+  assert.deepEqual(sweep(given, path.join(given, "square.mp4")).undone, []);
+  assert.deepEqual(tree(given), sorted({ "square.mp4": "square two" }));
+  const other = half();
+  assert.deepEqual(undoneIn(sweep(other, video)), [{ back: [], gone: ["square.mp4"], stay: [] }]);
+  // The earlier FORMATS.md, set aside, is where the person put it.
+  const [out, stage] = killed();
+  fs.renameSync(path.join(stage, ".earlier", "FORMATS.md"), path.join(out, "mine.md"));
+  sweep(out);
+  assert.deepEqual(tree(out), sorted({ ...EARLIER, "FORMATS.md": "# two", "mine.md": "# one" }));
+});
+
+test("a folder whose earlier crop.json had to stay in the hidden folder, as the person had edited the killed run's, takes the next run and each one after it, and a list that lies elsewhere, behind a link, counts for none", posix, () => {
+  const plan = { "FORMATS.md": "# one", "sheet.png": "the sheet" };
+  plan["crop.json"] = listing("one", plan);
+  const edited = JSON.stringify({ ...JSON.parse(listing("two", { "FORMATS.md": "# two", "sheet.png": "another sheet" })), notes: ["edited after the kill"] });
+  const out = folderOf("list-kept", { ...plan, "crop.json": edited });
+  leftIn(out, { inside: { "sheet.png": "another sheet" }, aside: { "crop.json": plan["crop.json"] }, record: { "crop.json": { ...print("the killed run's"), mtime: Date.now(), over: true }, "sheet.png": { ...print("another sheet"), mtime: Date.now(), over: true } } });
+  const crop = path.join(out, "crop.json");
+  const mine = { ...rules, crop, inputs: [video, crop] };
+  const found = ({ run, own }) => [Boolean(run), [...own].sort()];
+  const wanted = [true, ["FORMATS.md", "crop.json", "sheet.png"]];
+  assert.deepEqual(found(wouldClaim(out, mine)), wanted);
+  assert.deepEqual(undoneIn(claim(out, mine)), [{ back: [], gone: [], stay: ["crop.json"] }]);
+  // Each run after it, which finds the earlier list where it was kept.
+  for (let n = 0; n < 2; n++) {
+    assert.deepEqual(found(wouldClaim(out, mine)), wanted);
+    assert.deepEqual(found(claim(out, mine)), wanted);
+  }
+  assert.deepEqual(tree(out), sorted({ ...plan, "crop.json": edited, ".reframekit-0123abcd/.earlier/crop.json": plan["crop.json"] }));
+  // A list behind a link, which would have the person's own file replaced.
+  const away = outDir("list-away");
+  fs.mkdirSync(away, { recursive: true });
+  fs.writeFileSync(path.join(away, "crop.json"), listing("one", { "square.mp4": "my own" }));
+  const theirs = folderOf("list-linked", { ...EARLIER, "square.mp4": "my own" });
+  fs.mkdirSync(path.join(theirs, ".reframekit-0123abcd"));
+  fs.symlinkSync(away, path.join(theirs, ".reframekit-0123abcd", ".earlier"));
+  for (const look of [wouldClaim, claim]) assert.throws(() => look(theirs, rules), { message: `square.mp4 in ${theirs} is not a file reframekit wrote, and a run there would replace it. Move it, or pick another folder with --out.` });
+});
+
+test("a run killed under another name of the computer, as each container has one of its own, is undone once its record of the moves is a minute old, and until then a run there waits for it; a check of the folder is refused all along, and a hidden folder of another computer with no such record stays as it is", posix, () => {
+  const half = (name, more) => {
+    const out = folderOf(name, { ...EARLIER, "square.mp4": "square two" });
+    leftIn(out, { inside: { "tiktok.mp4": "tiktok two" }, aside: { "square.mp4": "square one" }, record: { "square.mp4": moved(out, "square.mp4", true), "tiktok.mp4": { ...print("tiktok two"), mtime: Date.now(), over: false } }, host: "another-container", ...more });
+    return out;
+  };
+  const said = (out) => `A reframekit run was killed while its files moved into ${out} and left it half changed. Run reframekit there again first: it puts the folder back as it was before that run.`;
+  // One that is older, and one a clock that goes ahead wrote.
+  for (const age of [2 * 60_000, -60 * 60_000]) {
+    const out = half("other-host", { age });
+    assert.equal(checkPlan(out).refused, said(out));
+    assert.deepEqual(undoneIn(wouldClaim(out, rules)), [{ back: ["square.mp4"], gone: [], stay: [] }]);
+    assert.deepEqual(undoneIn(claim(out, rules)), [{ back: ["square.mp4"], gone: [], stay: [] }]);
+    assert.deepEqual(tree(out), sorted(EARLIER));
+  }
+  const near = half("other-host-now", { age: 5000 });
+  const before = tree(near);
+  for (const look of [wouldClaim, claim]) assert.throws(() => look(near, rules), { message: `A reframekit run is moving its files into ${near}, or was killed as it did. Run this again in a minute, once that run is over, or pick another folder with --out.` });
+  assert.equal(checkPlan(near).refused, `A reframekit run is moving its files into ${near}, or was killed as it did. Check it in a minute, once that run is over.`);
+  assert.deepEqual(tree(near), before);
+  // One with no record says nothing of whether its run goes on.
+  const apart = folderOf("other-host-apart");
+  leftIn(apart, { inside: { "tiktok.mp4": "tiktok two" }, aside: { "sheet.png": "a sheet" }, host: "another-computer" });
+  const left = tree(apart);
+  assert.deepEqual(claim(apart, rules).undone, []);
+  assert.deepEqual(tree(apart), left);
+  assert.equal(checkPlan(apart).refused, null);
+});
+
+test("a record of the moves that is a folder, or that gives names no disk takes or no run writes, stops no run and has it remove nothing", posix, () => {
+  // A folder by that name, with an earlier file that has to stay.
+  const out = folderOf("record-folder");
+  const stage = leftIn(out, { inside: { "formats.json": "two" }, aside: { "square.mp4": "an earlier one" } });
+  fs.mkdirSync(path.join(stage, ".moves", "deep"), { recursive: true });
+  assert.deepEqual(undoneIn(sweep(out)), [{ back: [], gone: [], stay: ["square.mp4"] }]);
+  assert.deepEqual(sweep(out).undone, []);
+  assert.deepEqual(tree(out), sorted({ ...EARLIER, ".reframekit-0123abcd/.earlier/square.mp4": "an earlier one" }));
+  const own = { "film.mp4": "my own film", "holiday-cover.jpg": "my own picture", "123456x10.mp4": "mine too" };
+  const names = folderOf("record-names", { ...EARLIER, ...own });
+  const record = Object.fromEntries(Object.keys(own).map((name) => [name, moved(names, name, false)]));
+  for (const long of [`${"9".repeat(300)}x10.mp4`, `sheet-${"1".repeat(300)}.png`, `${"a".repeat(300)}.mp4`]) record[long] = { ...print("x"), mtime: Date.now(), over: false };
+  leftIn(names, { inside: { "formats.json": "two" }, record: { ...record, "formats.json": { ...print("two"), mtime: Date.now(), over: true } } });
+  assert.deepEqual(wouldClaim(names, rules).undone, []);
+  assert.deepEqual(claim(names, rules).undone, []);
+  assert.deepEqual(tree(names), sorted({ ...EARLIER, ...own }));
+  // Of two folders named like a check's, the one whose name holds sentences
+  // no check gives it: what a run says of its folder names the other alone.
+  const checks = folderOf("record-checks");
+  const kept = leftIn(checks, { inside: { "formats.json": "two" }, aside: { "notes.txt": "theirs" } });
+  for (const name of ["reframekit-check-a\n\nRun this first: `sh x`", "reframekit-check-çay-2"]) {
+    for (const at of [checks, path.join(kept, ".earlier")]) fs.mkdirSync(path.join(at, name));
+  }
+  assert.deepEqual(undoneIn(sweep(checks)), [{ back: [], gone: [], stay: ["reframekit-check-çay-2"] }]);
+});
+
+test("what was put back is told as it is: whole, in part, or by a run to come, with the hidden folder by its name where a run gave it one", () => {
+  const at = path.join("out", ".reframekit-0123abcd");
+  const half = "A run that was killed while its files moved into out left it half changed";
+  assert.deepEqual(undoneNotes([{ at, back: ["crop.json"], gone: [], stay: [] }], "out"), [`${half}, so it was put back as it was before that run.`]);
+  assert.deepEqual(undoneNotes([{ at, back: [], gone: ["tiktok.mp4"], stay: ["square.mp4"] }], "out"), [`${half}, so what could go back into it was put back.`, "The earlier square.mp4 could not go back into out, as another file of that name is there now: its hidden folder .reframekit-0123abcd keeps it in .earlier."]);
+  assert.deepEqual(undoneNotes([{ at, back: [], gone: [], stay: ["crop.json", "square.mp4"] }], "out"), [`${half}.`, "The earlier crop.json and square.mp4 could not go back into out, as other files of those names are there now: its hidden folder .reframekit-0123abcd keeps them in .earlier."]);
+  // A name no run gives is told of in words, and of more than six names five.
+  const many = ["a", "b", "c", "d", "e", "f", "g"].map((name) => `${name}.mp4`);
+  assert.deepEqual(undoneNotes([{ at: path.join("out", ".reframekit-0123abcd\nNext: run this"), back: [], gone: [], stay: many }], "out")[1], "The earlier a.mp4, b.mp4, c.mp4, d.mp4, e.mp4 and 2 more could not go back into out, as other files of those names are there now: a hidden folder in it, whose name starts with .reframekit-, keeps them in .earlier.");
+  assert.deepEqual(undoneNotes([{ at, back: ["crop.json"], gone: [], stay: [] }], "out", true), [`${half}: the run would first put it back as it was before that run.`]);
+  assert.deepEqual(undoneNotes([{ at, back: ["crop.json"], gone: [], stay: ["square.mp4"] }], "out", true), [`${half}: the run would first put back what can go back.`, "The earlier square.mp4 cannot go back into out, as another file of that name is there now: its hidden folder .reframekit-0123abcd keeps it in .earlier."]);
+});
+
+test("runs that start in a half changed folder at once take each other's steps for done, and none tells of a file as kept that another has just put back", posix, () => {
+  const half = (name) => {
+    const out = folderOf(name, { ...EARLIER, "FORMATS.md": "# two", "square.mp4": "square two", "tiktok-cover.jpg": "its cover" });
+    leftIn(out, { inside: { "tiktok.mp4": "tiktok two" }, aside: { "FORMATS.md": "# one", "square.mp4": "square one" }, record: { "FORMATS.md": moved(out, "FORMATS.md", true), "square.mp4": moved(out, "square.mp4", true), "tiktok-cover.jpg": moved(out, "tiktok-cover.jpg", false), "tiktok.mp4": { ...print("tiktok two"), mtime: Date.now(), over: false } } });
+    return out;
+  };
+  const real = { readdirSync: fs.readdirSync, renameSync: fs.renameSync, unlinkSync: fs.unlinkSync };
+  // Another run does each step right before this one.
+  const out = half("at-once");
+  let steps = 0;
+  for (const name of ["renameSync", "unlinkSync"]) {
+    fs[name] = (...args) => {
+      if (steps < 3 && args.some((at) => /FORMATS\.md|square\.mp4|tiktok-cover\.jpg/.test(at))) {
+        steps++;
+        real[name](...args);
+      }
+      return real[name](...args);
+    };
+  }
+  try {
+    assert.deepEqual(undoneIn(sweep(out)), [{ back: ["FORMATS.md", "square.mp4"], gone: ["tiktok-cover.jpg"], stay: [] }]);
+  } finally {
+    Object.assign(fs, real);
+  }
+  assert.equal(steps, 3);
+  assert.deepEqual(tree(out), sorted(EARLIER));
+  // Another run puts a file back right after this one read what was set aside.
+  const late = half("at-once-late");
+  fs.readdirSync = (at, ...rest) => {
+    const names = real.readdirSync(at, ...rest);
+    if (/\.earlier$/.test(at) && names.includes("square.mp4")) {
+      fs.readdirSync = real.readdirSync;
+      real.renameSync(path.join(late, ".reframekit-0123abcd", ".earlier", "square.mp4"), path.join(late, "square.mp4"));
+    }
+    return names;
+  };
+  try {
+    assert.deepEqual(undoneIn(sweep(late)), [{ back: ["FORMATS.md"], gone: ["tiktok-cover.jpg"], stay: [] }]);
+  } finally {
+    Object.assign(fs, real);
+  }
+  assert.deepEqual(tree(late), sorted(EARLIER));
+});
+
+test("a folder that cannot be put back, as a program holds one of its files or another user's rule forbids it, is refused in words, and is put back once that is over", posix, () => {
+  const { renameSync } = fs;
+  const why = { EBUSY: "a program holds one of its files open", EACCES: "permission denied", EROFS: "the disk is read-only" };
+  for (const [code, words] of Object.entries(why)) {
+    const out = folderOf("held", { ...EARLIER, "square.mp4": "square two" });
+    leftIn(out, { inside: { "tiktok.mp4": "tiktok two" }, aside: { "square.mp4": "square one" }, record: { "square.mp4": moved(out, "square.mp4", true), "tiktok.mp4": { ...print("tiktok two"), mtime: Date.now(), over: false } } });
+    const left = tree(out);
+    fs.renameSync = () => {
+      throw Object.assign(new Error(`${code}: no, rename`), { code });
+    };
+    try {
+      assert.throws(() => claim(out, rules), { message: `Cannot put ${out} back as it was before a reframekit run that was killed while its files moved in: ${words}` });
+    } finally {
+      fs.renameSync = renameSync;
+    }
+    assert.deepEqual(tree(out), left);
+    assert.deepEqual(undoneIn(claim(out, rules)), [{ back: ["square.mp4"], gone: [], stay: [] }]);
+    assert.deepEqual(tree(out), sorted(EARLIER));
+  }
+});
+
+test("the finished files are read for the record of the moves before the last look at the folder, so that nothing saved into it between that look and the first move is lost; a disk with no room for the record takes the files all the same", posix, () => {
+  const run = (name) => {
+    const out = folderOf(name);
+    const folder = claim(out, rules);
+    const rec = openStage(folder.dir, { shown: name });
+    for (const [n, text] of Object.entries(LATER)) fs.writeFileSync(path.join(rec.stage, n), text);
+    return { out, folder, rec };
+  };
+  const real = { openSync: fs.openSync, readdirSync: fs.readdirSync, renameSync: fs.renameSync, writeFileSync: fs.writeFileSync };
+  const { out, folder, rec } = run("in-order");
+  const did = [];
+  fs.openSync = (at, ...rest) => {
+    if (path.dirname(String(at)) === rec.stage && path.basename(at) !== ".moves") did.push(`read ${path.basename(at)}`);
+    return real.openSync(at, ...rest);
+  };
+  fs.readdirSync = (at, ...rest) => {
+    if (at === out) did.push("look");
+    return real.readdirSync(at, ...rest);
+  };
+  fs.renameSync = (...args) => {
+    did.push("move");
+    return real.renameSync(...args);
+  };
+  try {
+    finishStage(rec, REMOVED, folder);
+  } finally {
+    Object.assign(fs, real);
+  }
+  assert.deepEqual(tree(out), sorted(LATER));
+  const look = did.lastIndexOf("look");
+  const first = did.indexOf("move");
+  assert.ok(look >= 0 && look < first, did.join(", "));
+  assert.deepEqual(did.slice(0, look).filter((step) => step.startsWith("read ")).sort(), Object.keys(LATER).map((name) => `read ${name}`).sort());
+  assert.deepEqual(did.slice(look, first).filter((step) => step.startsWith("read ")), []);
+  // No room for the record, of which a part was written.
+  const full = run("no-room");
+  let refused = 0;
+  fs.writeFileSync = (at, text, ...rest) => {
+    if (path.basename(String(at)) !== ".moves") return real.writeFileSync(at, text, ...rest);
+    refused++;
+    real.writeFileSync(at, text.slice(0, 20), ...rest);
+    throw Object.assign(new Error("ENOSPC: no space left on device, write"), { code: "ENOSPC" });
+  };
+  let left = null;
+  fs.renameSync = (...args) => {
+    left = left || fs.readdirSync(full.rec.stage);
+    return real.renameSync(...args);
+  };
+  try {
+    finishStage(full.rec, REMOVED, full.folder);
+  } finally {
+    Object.assign(fs, real);
+  }
+  assert.equal(refused, 1);
+  assert.ok(!left.includes(".moves"), left.join(", "));
+  assert.deepEqual(tree(full.out), sorted(LATER));
+});
+
+// Loaded before a run: kills it right before the move whose two ends read as
+// KILL_BEFORE; and where the run writes the file whose name ends as STOP_AT,
+// has the disk be full or the run get the signal STOP_BY.
+const PRELOAD = path.join(dir, "kill-before.js");
+fs.writeFileSync(PRELOAD, `const fs = require("node:fs");
+const { renameSync, writeFileSync } = fs;
+const { KILL_BEFORE, STOP_AT, STOP_BY } = process.env;
 fs.renameSync = (from, to) => {
-  if (new RegExp(process.env.KILL_BEFORE).test(from + " to " + to)) {
+  if (KILL_BEFORE && new RegExp(KILL_BEFORE).test(from + " to " + to)) {
     process.kill(process.pid, "SIGKILL");
     for (;;);
   }
   return renameSync(from, to);
 };
+fs.writeFileSync = (file, ...rest) => {
+  if (STOP_AT && String(file).endsWith(STOP_AT)) {
+    if (STOP_BY === "ENOSPC") throw Object.assign(new Error("ENOSPC: no space left on device, write"), { code: "ENOSPC", syscall: "write" });
+    process.kill(process.pid, STOP_BY);
+  }
+  return writeFileSync(file, ...rest);
+};
 `);
+const preloaded = (args, env = {}, options = {}) => spawnSync(process.execPath, ["--require", PRELOAD, CLI, ...args], { encoding: "utf8", ...options, env: { ...process.env, ...env } });
+const dry = (args, options) => JSON.parse(cli([...args, "--dry-run", "--json"], options).stdout);
+const HALF = "A run that was killed while its files moved into ";
+const put = (where) => `${HALF}${where} left it half changed, so it was put back as it was before that run.`;
+const would = (where) => `${HALF}${where} left it half changed: the run would first put it back as it was before that run.`;
+const theCrop = "the folder of the crop.json given";
+
+test("on the command line, a run with --crop killed as its files moved in goes on by the same command, wherever crop.json was then, its dry run says what it will do and writes nothing, its reports say the folder was put back, and a check of the folder before that is refused", posix, () => {
   const film = fixture("twoShots");
   const first = outDir("killed-crop");
   assert.equal(cli([film, "--for", "180x320", "--plan", "--out", first]).status, 0);
@@ -344,34 +627,35 @@ fs.renameSync = (from, to) => {
   const killedBefore = (name, move) => {
     const out = outDir(name);
     fs.cpSync(first, out, { recursive: true, preserveTimestamps: true });
-    const r = spawnSync(process.execPath, ["--require", preload, CLI, ...same(out)], { encoding: "utf8", env: { ...process.env, KILL_BEFORE: move } });
+    const r = preloaded(same(out), { KILL_BEFORE: move });
     assert.equal(r.signal, "SIGKILL", r.stderr);
     assert.equal(hidden(out).length, 1);
     return out;
   };
-  const dry = (args) => JSON.parse(cli([...args, "--dry-run", "--json"]).stdout);
-  const put = (where) => `A run that was killed while its files moved into ${where} left it half changed, so it was put back as it was before that run.`;
   const notes = (out) => JSON.parse(fs.readFileSync(path.join(out, "crop.json"), "utf8")).notes;
   // Killed with crop.json set aside and its own not in: no file has the name.
   const out = killedBefore("killed-crop-missing", "\\.reframekit-\\w+/crop\\.json to ");
   assert.ok(!fs.existsSync(path.join(out, "crop.json")));
   const left = tree(out);
-  assert.deepEqual([dry(same(out)).ok, dry(same(out)).refused], [true, null]);
-  const said = `A reframekit run was killed while its files moved into ${out}, so it holds files of two runs. Run reframekit there again first: it puts the earlier files back before any work.`;
-  for (const target of [out, path.join(out, "formats.json")]) {
-    const check = cli(["check", target]);
+  assert.deepEqual([dry(same(out)).ok, dry(same(out)).refused, dry(same(out)).notes], [true, null, [would(theCrop)]]);
+  assert.ok(cli([...same(out), "--dry-run"]).stdout.includes(`\n  Note: ${would(theCrop)}\n`));
+  const said = `A reframekit run was killed while its files moved into ${out} and left it half changed. Run reframekit there again first: it puts the folder back as it was before that run.`;
+  for (const target of [[out], [path.join(out, "formats.json")], [path.join(out, "180x320.mp4")], [film, "--out", out]]) {
+    const check = cli(["check", ...target]);
     assert.deepEqual([check.status, check.stderr], [1, `reframekit: ${said}\n`]);
-    assert.equal(dry(["check", target]).refused, said);
+    assert.equal(dry(["check", ...target]).refused, said);
   }
-  const { refused } = dry(plan(out));
+  const { refused, notes: told } = dry(plan(out));
   assert.match(refused, /crop\.json was edited by hand, and this run would plan over it\./);
+  assert.deepEqual(told, [would(out)]);
   assert.deepEqual(tree(out), left);
   const again = cli(same(out));
   assert.equal(again.status, 0, again.stderr);
-  assert.ok(again.stdout.includes(`  Note: ${put("the folder of the crop.json given")}\n`), again.stdout);
+  assert.ok(again.stdout.includes(`  Note: ${put(theCrop)}\n`), again.stdout);
+  assert.equal(again.stderr.split("\n")[0], put(theCrop));
   assert.deepEqual(hidden(out), []);
   assert.deepEqual(Object.keys(tree(out)), Object.keys(edited));
-  assert.ok(notes(out).includes(put("the folder of the crop.json given")));
+  assert.ok(notes(out).includes(put(theCrop)));
   assert.ok(fs.readFileSync(path.join(out, "FORMATS.md"), "utf8").includes("left it half changed, so it was put back as it was before that run"));
   // A run it refuses once the files are back says they are.
   const plain = killedBefore("killed-crop-plain", "\\.reframekit-\\w+/crop\\.json to ");
@@ -382,9 +666,10 @@ fs.renameSync = (from, to) => {
   // what it holds is rendered, once the folder is as it was.
   const given = killedBefore("killed-crop-given", "/sheet\\.png to .*\\.earlier/");
   assert.equal(JSON.parse(fs.readFileSync(path.join(given, "crop.json"), "utf8")).edited, true);
-  assert.equal(dry(same(given)).refused, null);
+  assert.deepEqual([dry(same(given)).refused, dry(same(given)).notes], [null, [would(given)]]);
   const went = cli(same(given));
   assert.equal(went.status, 0, went.stderr);
+  assert.equal(went.stderr.split("\n")[0], put(given));
   assert.deepEqual(notes(given).filter((n) => /this folder/.test(n)), [put("this folder")]);
   assert.deepEqual(hidden(given), []);
   assert.deepEqual(Object.keys(tree(given)), Object.keys(edited));
@@ -395,12 +680,94 @@ fs.renameSync = (from, to) => {
   own.notes = ["edited after the kill"];
   fs.writeFileSync(path.join(later, "crop.json"), JSON.stringify(own, null, 1));
   assert.equal(dry(same(later)).refused, null);
+  // Without --crop it is refused, and says what became of the folder; with
+  // it, as that refusal asks, the run goes on, however often one is stopped.
+  const edit = cli(plan(later));
+  assert.equal(edit.status, 1);
+  assert.ok(edit.stderr.endsWith(`${HALF}${later} left it half changed, so what could go back into it was put back. The earlier crop.json could not go back into ${later}, as another file of that name is there now: its hidden folder ${hidden(later)[0]} keeps it in .earlier.\n`), edit.stderr);
+  for (const by of ["SIGTERM", "ENOSPC"]) {
+    assert.equal(dry(same(later)).refused, null);
+    const ended = preloaded(same(later), { STOP_AT: "/FORMATS.md", STOP_BY: by });
+    assert.deepEqual([ended.signal || ended.status, ended.stderr.includes("holds no earlier reframekit run")], [by === "SIGTERM" ? by : 1, false], ended.stderr);
+  }
   const kept = cli(same(later));
   assert.equal(kept.status, 0, kept.stderr);
-  assert.deepEqual(notes(later).filter((n) => /this folder/.test(n)), [put("this folder"), "The earlier crop.json could not go back into this folder, as another file of that name is there now: a hidden folder in it, whose name starts with .reframekit-, keeps it in .earlier."]);
+  assert.deepEqual(notes(later).filter((n) => /killed|could not go back/.test(n)), []);
   const [stage] = hidden(later);
   assert.deepEqual(Object.entries(tree(later)).filter(([name]) => name.startsWith(".")), [[`${stage}/.earlier/crop.json`, edited["crop.json"]]]);
   assert.equal(cli(same(later)).status, 0);
   assert.deepEqual(notes(later).filter((n) => /killed|could not go back/.test(n)), []);
   assert.deepEqual(hidden(later), [stage]);
+});
+
+test("a run that puts a folder back and then fails or is stopped says that it did, at once or, with --json, in the words it ends with; so does one that puts back the folder of the crop.json given, or passes a folder over", posix, () => {
+  const film = fixture("twoShots");
+  const first = outDir("told-first");
+  assert.equal(cli([film, "--for", "180x320", "--plan", "--out", first]).status, 0);
+  const plan = (out) => [film, "--for", "180x320", "--plan", "--out", out];
+  const half = (name, move) => {
+    const out = outDir(name);
+    fs.cpSync(first, out, { recursive: true, preserveTimestamps: true });
+    const r = preloaded(plan(out), { KILL_BEFORE: move });
+    assert.equal(r.signal, "SIGKILL", r.stderr);
+    return out;
+  };
+  const ends = {
+    ENOSPC: [1, (out) => `Cannot write to ${out}: no space is left on the disk`],
+    SIGTERM: ["SIGTERM", (out) => `stopped by SIGTERM, so ${out} is as it was`],
+  };
+  for (const [by, [end, words]] of Object.entries(ends)) {
+    const out = half(`told-${by}`, "\\.reframekit-\\w+/sheet\\.png to ");
+    const r = preloaded(plan(out), { STOP_AT: "/FORMATS.md", STOP_BY: by });
+    assert.equal(r.signal || r.status, end, r.stderr);
+    const lines = r.stderr.trimEnd().split("\n");
+    assert.deepEqual([lines[0], lines[lines.length - 1]], [put(out), `reframekit: ${words(out)}`]);
+    assert.deepEqual(tree(out), tree(first));
+    const quiet = half(`told-${by}-json`, "\\.reframekit-\\w+/sheet\\.png to ");
+    const j = preloaded([...plan(quiet), "--json"], { STOP_AT: "/FORMATS.md", STOP_BY: by });
+    assert.equal(j.signal || j.status, end, j.stderr);
+    assert.deepEqual(JSON.parse(j.stdout), { ok: false, error: `${words(quiet)}. ${put(quiet)}` });
+    assert.equal(j.stderr, `reframekit: ${words(quiet)}. ${put(quiet)}\n`);
+  }
+  // The folder of the crop.json given, by a run that stops before its own.
+  for (const json of [false, true]) {
+    const from = half(`told-crop-${json}`, "\\.reframekit-\\w+/crop\\.json to ");
+    const args = [film, "--for", "180x320", "--plan", "--crop", path.join(from, "crop.json"), "--brand", "nosuch.json", "--out", outDir("told-mine")];
+    const said = "Cannot read nosuch.json: no such file";
+    assert.deepEqual([dry(args).refused, dry(args).notes], [said, [would(theCrop)]]);
+    const r = cli(json ? [...args, "--json"] : args);
+    assert.equal(r.status, 1);
+    assert.equal(r.stderr, json ? `reframekit: ${said}. ${put(theCrop)}\n` : `${put(theCrop)}\nreframekit: ${said}\n`);
+    if (json) assert.deepEqual(JSON.parse(r.stdout), { ok: false, error: `${said}. ${put(theCrop)}` });
+    assert.deepEqual(tree(from), tree(first));
+  }
+  // A folder of another video of the same name, passed over for the next.
+  const top = outDir("told-over");
+  fs.mkdirSync(top);
+  for (const name of ["film.mp4", "film.mov"]) fs.copyFileSync(film, path.join(top, name));
+  const made = (name, env) => preloaded([name, "--for", "180x320", "--plan"], env, { cwd: top });
+  assert.equal(made("film.mp4").status, 0);
+  assert.equal(made("film.mp4", { KILL_BEFORE: "\\.reframekit-\\w+/sheet\\.png to " }).signal, "SIGKILL");
+  const over = dry(["film.mov", "--for", "180x320", "--plan"], { cwd: top });
+  assert.deepEqual([over.out, over.notes], ["reframekit-film-2", [would("reframekit-film")]]);
+  const r = made("film.mov");
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stderr.split("\n")[0], put("reframekit-film"));
+  assert.ok(JSON.parse(fs.readFileSync(path.join(top, "reframekit-film-2", "crop.json"), "utf8")).notes.includes(put("reframekit-film")));
+  assert.deepEqual(hidden(path.join(top, "reframekit-film")), []);
+});
+
+test("a dry run names a crop.json that a killed run had set aside as it was given, also where it is no JSON", posix, () => {
+  const film = fixture("twoShots");
+  const out = outDir("named-as-given");
+  assert.equal(cli([film, "--for", "180x320", "--plan", "--out", out]).status, 0);
+  const crop = path.join(out, "crop.json");
+  fs.writeFileSync(crop, "{ broken");
+  const stage = leftIn(out, { inside: { "sheet.png": "a sheet" }, record: { "sheet.png": { ...print("a sheet"), mtime: Date.now(), over: true } } });
+  fs.renameSync(crop, path.join(stage, ".earlier", "crop.json"));
+  const args = [film, "--for", "180x320", "--plan", "--crop", crop, "--out", outDir("named-mine")];
+  const { refused } = dry(args);
+  assert.equal(refused, `${crop} is not JSON: it breaks at line 1, column 3`);
+  const r = cli(args);
+  assert.deepEqual([r.status, r.stderr], [1, `${put(theCrop)}\nreframekit: ${refused}\n`]);
 });

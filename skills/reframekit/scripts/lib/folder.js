@@ -53,6 +53,8 @@ const { cut } = require("./params");
 const { findProgram } = require("./program");
 const { throughLink } = require("./links");
 const { parsed } = require("./json");
+const { NAMES } = require("./places");
+const { notFile } = require("./errors");
 
 const STAGE = ".reframekit-";
 // In it, the folder the files a run replaces or removes are set aside in
@@ -60,15 +62,23 @@ const STAGE = ".reframekit-";
 const ASIDE = ".earlier";
 const MOVES = ".moves";
 const MOVES_MOST = 1048576;
+// How long that record can speak of a run going on, in ms: the moves it is
+// written right before take a moment.
+const MOVES_TAKE = 60_000;
 const SHEET = /^sheet(-\d+)?\.png$/;
 // The folders of their own a check of one of this folder's files writes
 // in, reframekit-check-<name> beside the file checked: reframekit-check-
 // tiktok for tiktok.mp4, reframekit-check-formats for formats.json, as an
 // agent's tool gives that place.
-const CHECKS = /^reframekit-check-/;
-// The names of the files a run writes, and of the others it sets aside: a
-// check's reports and its folder.
-const OURS = /^(?:crop\.json|formats\.json|FORMATS\.md|sheet(?:-\d+)?\.png|[a-z0-9-]+(?:\.mp4|-cover\.jpg))$/;
+// A check's name has a file's letters and digits with dashes between (slug()),
+// so a folder of someone else's whose name holds sentences is none, and what a
+// run says of its folder holds none of them.
+const CHECKS = /^reframekit-check-[\p{L}\p{N}\p{M}-]{1,90}$/u;
+// The names of the files a run writes, a video's and a cover's by its place
+// or its size (places.js), and of the others it sets aside: a check's reports
+// and its folder. A record of moves that someone else laid out can name any
+// file of the folder, and has a run move and remove none but these.
+const OURS = new RegExp(`^(?:crop\\.json|formats\\.json|FORMATS\\.md|sheet(?:-\\d{1,9})?\\.png|(?:${NAMES.join("|")}|\\d{2,5}x\\d{2,5})(?:\\.mp4|-cover\\.jpg))$`);
 const isSetAside = (name) => OURS.test(name) || name === "CHECK.md" || name === "check.json" || CHECKS.test(name);
 // The files a folder's own system leaves in it, which a run passes over:
 // Finder's .DS_Store and the ._ files macOS writes on a disk of another
@@ -141,33 +151,43 @@ const isLink = (file) => {
     return false;
   }
 };
-// The text of such a file, or an error: the system's, or one whose code is
-// ENOTFILE for a folder, a named pipe, a socket or a device, ELINK for a
-// link that is not followed, or EFBIG for a file past `most` bytes, read
-// one byte past that at most.
-function readText(file, { follow = false, most = JSON_MOST } = {}) {
+// What such a file holds, or an error: the system's, or one whose code is
+// ENOTFILE for a named pipe, a socket or a device, ELINK for a link that is
+// not followed, or EFBIG for a file past `most` bytes, read one byte past
+// that at most.
+function readBytes(file, { follow = false, most = JSON_MOST } = {}) {
   const { O_RDONLY, O_NOFOLLOW = 0, O_NONBLOCK = 0 } = fs.constants;
   const linked = () => Object.assign(new Error(LINKED), { code: "ELINK" });
   // Windows opens a link all the same, so the entry is looked at first.
   if (!follow && !O_NOFOLLOW && fs.lstatSync(file).isSymbolicLink()) throw linked();
+  const other = (what) => Object.assign(new Error(follow ? `it is ${what}, and reframekit reads files: save what it gives to one` : "it is no regular file"), { code: "ENOTFILE" });
   let fd;
   try {
     fd = fs.openSync(file, O_RDONLY | O_NONBLOCK | (follow ? 0 : O_NOFOLLOW));
   } catch (err) {
-    throw !follow && err.code === "ELOOP" ? linked() : err;
+    throw !follow && err.code === "ELOOP" ? linked() : err.code === "ENXIO" ? other("a socket or a device") : err;
   }
   try {
     const stat = fs.fstatSync(fd);
-    if (!stat.isFile()) throw Object.assign(new Error(stat.isDirectory() ? "it is a folder" : "it is no regular file"), { code: stat.isDirectory() ? "EISDIR" : "ENOTFILE" });
+    if (stat.isDirectory()) throw Object.assign(new Error("it is a folder"), { code: "EISDIR" });
+    if (!stat.isFile()) throw other(notFile(stat));
     const buf = Buffer.alloc(Math.min(stat.size, most) + 1);
     let got = 0;
     for (let n; got < buf.length && (n = fs.readSync(fd, buf, got, buf.length - got, null)) > 0; ) got += n;
     if (got > most) throw Object.assign(new Error(`it holds more than ${Math.round(most / 1048576)} MiB`), { code: "EFBIG" });
-    return buf.subarray(0, got).toString("utf8");
+    return buf.subarray(0, got);
   } finally {
     fs.closeSync(fd);
   }
 }
+const readText = (file, how = {}) => readBytes(file, how).toString("utf8");
+// What a file a person gives by a path holds, as --crop, --cuts, --steps and a
+// check's --captions do: a link is followed, and what a shell hands over, as
+// <(...) gives /dev/fd/63, is read until it ends. A named pipe on a disk is
+// refused: a read of one waits until something writes to it and holds the
+// whole process while it does, so that not even Ctrl-C ends the run.
+const HANDED = /^\/(?:dev\/(?:fd\/\d+|stdin)|proc\/(?:self|\d+)\/fd\/\d+)$/;
+const readGiven = (file) => (HANDED.test(file) ? fs.readFileSync(file) : readBytes(file, { follow: true }));
 function readJson(file, how = {}) {
   try {
     return parsed(readText(file, how));
@@ -393,7 +413,8 @@ function printOfBytes(bytes) {
 // `places`, for a dry run, is where the files are that a run finds in the
 // folder once it has undone a killed run's moves (placesAfter()), and `at`
 // gives the place of each name; `aside`, for both, the lists of an earlier
-// run's files that could not go back into the folder then (listsAside()).
+// run's files that could not go back into the folder (listsAside(),
+// listsKept()).
 function survey(full, shown = full, { ownCrop = false, places = new Map(), aside = [] } = {}) {
   const at = (n) => places.get(n) || path.join(full, n);
   if (!fs.existsSync(full)) return { exists: false, names: [], run: null, own: new Set(), checks: {}, prints: {}, at };
@@ -642,8 +663,18 @@ function holds(pid, stage) {
 // the hold cannot be told, a process of that id started then counts. On
 // Windows, where neither a process's start nor its open files can be
 // told, a process of that id counts, as a run there writes no start.
+//
+// The process of a run under another name of the computer, as each container
+// has a name of its own and a Mac can take one from its network, or of one on
+// another computer that shares the disk, cannot be looked at. Such a run
+// counts while its record of the moves is new (movesAt()).
 function going(owner, stage) {
-  if (!owner || owner.host !== os.hostname() || typeof owner.pid !== "number" || owner.pid === process.pid || !alive(owner.pid)) return false;
+  if (!owner || typeof owner.pid !== "number") return false;
+  if (owner.host !== os.hostname()) {
+    const at = movesAt(stage);
+    return at !== null && Math.abs(Date.now() - at) < MOVES_TAKE;
+  }
+  if (owner.pid === process.pid || !alive(owner.pid)) return false;
   if (process.platform === "win32") return true;
   if (typeof owner.started !== "string" || startOf(owner.pid) !== owner.started) return false;
   return holds(owner.pid, stage) !== false;
@@ -666,11 +697,23 @@ function running(folder) {
   return names.map((name) => ({ name, owner: readOwner(path.join(folder, name, ".owner")) })).filter((x) => going(x.owner, path.join(folder, x.name))).map((x) => ({ ...x.owner, stage: x.name }));
 }
 
-// Each hidden folder in `folder` whose run is over, as after a kill that
-// left no time to clean up, given to `look` as { at, held }: held open from
+// When the run of a hidden folder wrote the record of its moves, in ms since
+// 1970, or null where this user's run wrote none there.
+const mine = (uid) => typeof process.getuid !== "function" || uid === process.getuid();
+function movesAt(stage) {
+  try {
+    const st = fs.lstatSync(path.join(stage, MOVES));
+    return st.isFile() && mine(st.uid) ? st.mtimeMs : null;
+  } catch {
+    return null;
+  }
+}
+
+// Each hidden folder in `folder` that this user made, as one another user made
+// is theirs to remove, given to `look` as { at, held, owner }: held open from
 // the look at it to its end, so what goes or is undone is the very folder
-// whose owner file was read (removeStage()).
-function eachLeft(folder, look) {
+// whose owner file was read (removeStage()), `owner` what that file says.
+function eachStage(folder, look) {
   for (const name of stagesIn(folder)) {
     const at = path.join(folder, name);
     let held;
@@ -681,18 +724,25 @@ function eachLeft(folder, look) {
       continue;
     }
     try {
-      // One another user made is theirs to remove.
-      if (!held.folder || (typeof process.getuid === "function" && held.uid !== process.getuid())) continue;
-      const owner = readOwner(path.join(reach(held, at), ".owner"));
-      // One without its owner file is a run's finished files kept after a
-      // failed move; it is left for the person to take. One of another
-      // machine, as on a shared disk, is left too.
-      if (!owner || owner.host !== os.hostname() || typeof owner.pid !== "number") continue;
-      if (!going(owner, at)) look({ at, held });
+      if (held.folder && mine(held.uid)) look({ at, held, owner: readOwner(path.join(reach(held, at), ".owner")) });
     } finally {
       letGo(held);
     }
   }
+}
+
+// Each of them whose run is over, as after a kill that left no time to clean
+// up, and with `live` those of runs that go on too, given as { at, held, live }.
+// One without its owner file is left for the person to take: it keeps a run's
+// finished files after a failed move, or earlier files that could not go back.
+// One of another computer is left too, but where it holds a record of moves,
+// as nothing else tells whether its run is over.
+function eachLeft(folder, look, { live = false } = {}) {
+  eachStage(folder, ({ at, held, owner }) => {
+    if (!owner || typeof owner.pid !== "number" || (owner.host !== os.hostname() && movesAt(reach(held, at)) === null)) return;
+    const on = going(owner, at);
+    if (live || !on) look({ at, held, live: on });
+  });
 }
 
 // Clears what runs that are over left in `folder`: the moves of one killed
@@ -715,7 +765,7 @@ function sweep(folder, video = null, shown = folder) {
     } catch (err) {
       throw new Error(`Cannot put ${shown} back as it was before a reframekit run that was killed while its files moved in: ${err.code === "EBUSY" ? "a program holds one of its files open" : WHY[err.code] || err.message}`);
     }
-    if (found && found.back.length + found.gone.length + found.stay.length) undone.push({ at, ...found });
+    if (someOf(found)) undone.push({ at, ...found });
     // Files set aside that cannot go back stay where they are, with no owner
     // file, so that no later run removes them.
     if (found && found.stay.length) clear(held, at, ASIDE);
@@ -734,15 +784,18 @@ const namesIn = (folder) => {
   }
 };
 
+// Whether undoing() found anything to undo or to leave aside.
+const someOf = (found) => Boolean(found) && found.back.length + found.gone.length + found.stay.length > 0;
+
 // The record a run leaves in its hidden folder before the first of its
-// files moves: each new file by its name, with what it holds, when it was
-// written and whether the folder holds one of that name, which goes aside
-// (`over`). A disk with no room for the record takes the files all the same.
-function recordMoves(stage, names, listed) {
+// files moves: each new file by its name, in the order they move, with what it
+// holds and when it was written, as `files` gives them, and whether the folder
+// holds one of that name (`listed`), which goes aside (`over`). A disk with no
+// room for the record takes the files all the same.
+function recordMoves(stage, files, listed) {
   const at = path.join(stage, MOVES);
-  const files = names.map((name) => [name, { ...printOf(path.join(stage, name)), mtime: fs.lstatSync(path.join(stage, name)).mtimeMs, over: listed.includes(name) }]);
   try {
-    fs.writeFileSync(at, JSON.stringify(Object.fromEntries(files)), { flag: "wx" });
+    fs.writeFileSync(at, JSON.stringify(Object.fromEntries(files.map(([name, was]) => [name, { ...was, over: listed.includes(name) }]))), { flag: "wx" });
   } catch {
     fs.rmSync(at, GO);
   }
@@ -761,23 +814,30 @@ function movesOf(stage) {
 // beside it. Returns the names set aside that go `back`, as their place is
 // free or holds the very file that run moved in, that run's own files that
 // are `gone` then, where the folder held none of the name before, and those
-// set aside that `stay`, as another file has their place now. The video this
-// run is given (`given`, idOf()) stays as it is; a crop.json given was read
-// before, and what was read is rendered.
+// set aside that `stay`, as another file has their place now. That run moved
+// its files in the order of its record, so one that comes after a file still
+// in there was put in the folder by the person, who took it out of there, and
+// stays. The video this run is given (`given`, idOf()) stays as it is; a
+// crop.json given was read before, and what was read is rendered.
 function undoing(stage, folder, given = null) {
   const aside = isFolder(stage, ASIDE) ? namesIn(path.join(stage, ASIDE)).filter(isSetAside) : [];
   const record = movesOf(stage);
   const left = namesIn(stage).filter((name) => OURS.test(name));
-  if (!(record ? left.some((name) => record.has(name)) : left.length && aside.length)) return null;
+  const order = record ? [...record.keys()] : [];
+  const first = order.findIndex((name) => left.includes(name));
+  if (record ? first < 0 : !(left.length && aside.length)) return null;
   const entry = (name) => fs.lstatSync(path.join(folder, name), { throwIfNoEntry: false });
   const moved = (name) => {
-    const was = record && !left.includes(name) ? record.get(name) : null;
+    const was = order.indexOf(name) < first ? record.get(name) : null;
     const now = was ? entry(name) : null;
     return Boolean(now) && now.isFile() && Math.abs(now.mtimeMs - was.mtime) <= 2000 && samePrint(printOf(path.join(folder, name)), was) && !(given && given === idOf(path.join(folder, name)));
   };
   const back = aside.filter((name) => !entry(name) || moved(name));
-  const gone = record ? [...record.keys()].filter((name) => !record.get(name).over && !aside.includes(name) && moved(name)) : [];
-  return { back, gone, stay: aside.filter((name) => !back.includes(name)) };
+  const gone = order.filter((name) => !record.get(name).over && !aside.includes(name) && moved(name));
+  // Of runs that start here at once, another can have put a file back since
+  // the names were read.
+  const stay = aside.filter((name) => !back.includes(name) && fs.lstatSync(path.join(stage, ASIDE, name), { throwIfNoEntry: false }));
+  return { back, gone, stay };
 }
 
 // Undoes them. Each earlier file goes back by one rename, over what that run
@@ -798,20 +858,33 @@ function undo(stage, folder, given) {
   };
   for (const name of found.gone) step(() => fs.unlinkSync(path.join(folder, name)));
   for (const name of found.back) step(() => move(path.join(stage, ASIDE, name), path.join(folder, name)));
-  fs.rmSync(path.join(stage, MOVES), GO);
+  // One that is a folder, which no run makes, goes too.
+  removeEntry(path.join(stage, MOVES));
   return found;
 }
 
-// The same, read only, for a dry run and a check, which undo nothing: what a
-// run would undo in `folder`, by hidden folder, each { at, back, gone, stay }.
+// The same, read only, for a dry run, which undoes nothing: what a run would
+// undo in `folder`, by hidden folder, each { at, back, gone, stay }.
 function unfinished(folder, video = null) {
   const list = [];
   const given = video && idOf(video);
   eachLeft(folder, ({ at, held }) => {
     const found = undoing(reach(held, at), folder, given);
-    if (found && found.back.length + found.gone.length + found.stay.length) list.push({ at, ...found });
+    if (someOf(found)) list.push({ at, ...found });
   });
   return list;
+}
+
+// Whether a check would find `folder` half changed, read only: "killed" where
+// a run that is over left it so, "moving" where one can be at it still, null
+// where neither is.
+function halfChanged(folder) {
+  let found = null;
+  const look = ({ at, held, live }) => {
+    if (found !== "killed" && someOf(undoing(reach(held, at), folder))) found = live ? "moving" : "killed";
+  };
+  eachLeft(folder, look, { live: true });
+  return found;
 }
 
 // Where a run finds each file it puts back, by name, before it does, with
@@ -820,30 +893,60 @@ const placesAfter = (list) => new Map(list.flatMap(({ at, back, gone }) => [...b
 
 // The crop.json and the formats.json of an earlier run that could not go
 // back, as the person had edited the killed run's own by then: they list the
-// earlier files that did.
-const listsAside = (list) => list.flatMap(({ at, stay }) => stay.filter((name) => name === "crop.json" || name === "formats.json").map((name) => path.join(at, ASIDE, name)));
+// earlier files that did. Those of a folder about to be put back (`list`), and
+// those an earlier run left in a hidden folder for good, which has no owner
+// file (sweep(), finishStage()): each run after it reads them there too.
+const LISTS = ["crop.json", "formats.json"];
+const listsAside = (list) => list.flatMap(({ at, stay }) => LISTS.filter((name) => stay.includes(name)).map((name) => path.join(at, ASIDE, name)));
+function listsKept(folder) {
+  const kept = [];
+  eachStage(folder, ({ at, held, owner }) => {
+    if (!owner && isFolder(reach(held, at), ASIDE)) kept.push(...LISTS.map((name) => path.join(at, ASIDE, name)));
+  });
+  return kept;
+}
 
-// The place of a file given that a killed run had set aside, in the moment
-// before its own took the name, for a dry run: a run puts it back before it
-// reads it, but not through a link (linked()).
-const placeOf = (file, video = null) => (!file || fs.existsSync(file) || linked(path.dirname(file), [video]) ? file : placesAfter(unfinished(path.dirname(path.resolve(file)), video)).get(path.basename(file)) || file);
+// Where a file given is, for a dry run, and what a run would undo before it
+// reads it (`undone`, as unfinished() gives it): one that a killed run had set
+// aside, in the moment before its own took the name, is put back first, but
+// not through a link (linked()).
+function placeOf(file, video = null) {
+  if (!file || fs.existsSync(file) || linked(path.dirname(file), [video])) return { file, undone: [] };
+  const undone = unfinished(path.dirname(path.resolve(file)), video);
+  return { file: placesAfter(undone).get(path.basename(file)) || file, undone };
+}
 
 // What was undone (sweep()), in words, each hidden folder in one or two
-// sentences: `where` names the folder.
+// sentences: `where` names the folder. With `would`, what a run would undo
+// (unfinished()). The hidden folder is named where its name is one a run gives
+// (makeStage(), and mkdtemp before it), as anyone may have made a folder there
+// whose name goes on in words.
+const RUN_STAGE = /^\.reframekit-[0-9A-Za-z]{6,8}$/;
 const named = (names) => {
   const shown = names.length > 6 ? [...names.slice(0, 5), `${names.length - 5} more`] : names;
   return shown.length > 1 ? `${shown.slice(0, -1).join(", ")} and ${shown[shown.length - 1]}` : shown[0];
 };
-const undoneNotes = (list, where) =>
-  list.flatMap(({ back, gone, stay }) => [
-    ...(back.length || gone.length ? [`A run that was killed while its files moved into ${where} left it half changed, so it was put back as it was before that run.`] : []),
-    ...(stay.length ? [`The earlier ${named(stay)} could not go back into ${where}, as ${stay.length === 1 ? "another file of that name is" : "other files of those names are"} there now: a hidden folder in it, whose name starts with ${STAGE}, keeps ${stay.length === 1 ? "it" : "them"} in ${ASIDE}.`] : []),
-  ]);
+const undoneNotes = (list, where, would = false) =>
+  list.flatMap(({ at, back, gone, stay }) => {
+    const half = `A run that was killed while its files moved into ${where} left it half changed`;
+    const some = back.length + gone.length > 0;
+    if (!stay.length) return some ? [would ? `${half}: the run would first put it back as it was before that run.` : `${half}, so it was put back as it was before that run.`] : [];
+    const one = stay.length === 1;
+    const kept = RUN_STAGE.test(path.basename(at)) ? `its hidden folder ${path.basename(at)}` : `a hidden folder in it, whose name starts with ${STAGE},`;
+    return [
+      !some ? `${half}.` : would ? `${half}: the run would first put back what can go back.` : `${half}, so what could go back into it was put back.`,
+      `The earlier ${named(stay)} ${would ? "cannot" : "could not"} go back into ${where}, as ${one ? "another file of that name is" : "other files of those names are"} there now: ${kept} keeps ${one ? "it" : "them"} in ${ASIDE}.`,
+    ];
+  });
+// What a run or a refusal says, and such notes after it.
+const withNotes = (message, notes) => (notes.length ? [/[.!?]$/.test(message) ? message : `${message}.`, ...notes].join(" ") : message);
 
 // A run going on in `dir`, and how to tell the hidden folder it writes in,
 // in words: its name is read from the folder, where anyone may have made
-// a folder of such a name, and a path of it is no command to type.
-const busy = (owner, dir) => new Error(`Another reframekit run (process ${owner.pid}) is writing in ${dir}. Wait for it to end, or pick another folder with --out. If no reframekit run is going on, remove the hidden folder it left there, once any earlier files in its ${ASIDE} folder are back in their place: its name starts with .reframekit-, and the .owner file in it names process ${owner.pid}.`);
+// a folder of such a name, and a path of it is no command to type. One under
+// another name of the computer counts for a minute at most (going()), after
+// which the folder is put back, so nothing there is to be moved by hand.
+const busy = (owner, dir) => new Error(owner.host !== os.hostname() ? `A reframekit run is moving its files into ${dir}, or was killed as it did. Run this again in a minute, once that run is over, or pick another folder with --out.` : `Another reframekit run (process ${owner.pid}) is writing in ${dir}. Wait for it to end, or pick another folder with --out. If no reframekit run is going on, remove the hidden folder it left there, once any earlier files in its ${ASIDE} folder are back in their place: its name starts with .reframekit-, and the .owner file in it names process ${owner.pid}.`);
 
 // A name as a disk that ignores letter case (macOS, Windows, exFAT)
 // compares it, as near as can be told: without the code points such disks
@@ -904,12 +1007,14 @@ function claim(dir, rules) {
   try {
     return { ...judged(dir, full, undone, new Map(), { ...rules, ownCrop }), undone };
   } catch (err) {
-    err.message = [err.message, ...undoneNotes(undone, dir)].join(" ");
+    err.message = withNotes(err.message, undoneNotes(undone, dir));
     throw Object.assign(err, { undone });
   }
 }
 
-// The same for a dry run, writing nothing: throws what claim() throws.
+// The same for a dry run, writing nothing: throws what claim() throws, but for
+// the words on what was undone, as nothing was; `undone` is what a run would
+// undo.
 function wouldClaim(dir, rules) {
   const full = path.resolve(dir);
   checkWritable(full, dir, rules.inputs);
@@ -917,14 +1022,18 @@ function wouldClaim(dir, rules) {
   if (owner) throw busy(owner, dir);
   const list = unfinished(full, rules.video);
   const places = placesAfter(list);
-  return judged(dir, full, list, places, { ...rules, ownCrop: isOwnCrop(rules.crop, full, places) });
+  try {
+    return { ...judged(dir, full, list, places, { ...rules, ownCrop: isOwnCrop(rules.crop, full, places) }), undone: list };
+  } catch (err) {
+    throw Object.assign(err, { undone: list });
+  }
 }
 
 // What both decide of the folder once a killed run's moves are undone in it
 // (`list`), or as if they were (`places`). The crop.json there is then not
 // the one the run read, where that one was the killed run's.
 function judged(dir, full, list, places, rules) {
-  const s = survey(full, dir, { ownCrop: rules.ownCrop, places, aside: listsAside(list) });
+  const s = survey(full, dir, { ownCrop: rules.ownCrop, places, aside: [...listsAside(list), ...listsKept(full)] });
   return judge(dir, full, s, list.some(({ back }) => back.includes("crop.json")) ? { ...rules, cropPrint: null } : rules);
 }
 
@@ -1422,6 +1531,10 @@ function finishStage(rec, remove = [], folder = null) {
   const aside = [];
   const moved = [];
   try {
+    // What each new file holds, for the record, read before the last look at
+    // the folder: the time from that look to the first move is one in which a
+    // file saved into the folder is lost.
+    const files = names.map((name) => [name, { ...printOf(path.join(stage, name)), mtime: fs.lstatSync(path.join(stage, name)).mtimeMs }]);
     // Only a file of the very name goes aside, and only as claim() found
     // it.
     const listed = fs.readdirSync(dir);
@@ -1437,7 +1550,7 @@ function finishStage(rec, remove = [], folder = null) {
       move(path.join(dir, name), path.join(earlier, name));
       aside.push(name);
     };
-    recordMoves(stage, names, listed);
+    recordMoves(stage, files, listed);
     for (const name of going) if (!names.includes(name)) setAside(name);
     for (const name of names) {
       setAside(name);
@@ -1483,4 +1596,4 @@ function finishStage(rec, remove = [], folder = null) {
   unguard();
 }
 
-module.exports = { slug, defaultOut, digestOf, handMade, survey, claim, wouldClaim, checkWritable, unwritable, linked, WHY, CHECKS, SYSTEM, SIGNALS, guard, turn, openStage, finishStage, drop, sweep, unfinished, placeOf, undoneNotes, running, startOf, holds, going, readText, readJson, readOwner, LINK, LINKED, isLink, marked, printOf, printOfBytes, sizeOf, folded, pathFrom, fromStart, real, idOf, reportWritten, firstMissing, removeCreated, SHEET, STAGE };
+module.exports = { slug, defaultOut, digestOf, handMade, survey, claim, wouldClaim, checkWritable, unwritable, linked, WHY, CHECKS, SYSTEM, SIGNALS, guard, turn, openStage, finishStage, drop, sweep, halfChanged, placeOf, undoneNotes, withNotes, running, startOf, holds, going, readText, readGiven, readJson, readOwner, LINK, LINKED, isLink, marked, printOf, printOfBytes, sizeOf, folded, pathFrom, fromStart, real, idOf, reportWritten, firstMissing, removeCreated, SHEET, STAGE };

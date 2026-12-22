@@ -25,11 +25,11 @@ const LAUNCH_FILM_FADE = 0.4;
 // name it, as cropFile() and brandText() refuse theirs: Node's own words,
 // as "ENAMETOOLONG: name too long, open '...'", reached the user in 0.2.0.
 function readJson(file, what) {
+  const { WHY, readGiven } = require("./folder");
   let text;
   try {
-    text = fs.readFileSync(file, "utf8");
+    text = readGiven(file).toString("utf8");
   } catch (err) {
-    const { WHY } = require("./folder");
     throw new Error(`Cannot read ${file}: ${err.code === "ENOENT" ? "no such file" : err.code === "EISDIR" ? "it is a folder" : WHY[err.code] || err.message}`);
   }
   // Where it breaks, and none of what it holds: JSON.parse's own words

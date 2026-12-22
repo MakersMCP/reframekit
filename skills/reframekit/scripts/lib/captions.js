@@ -21,8 +21,6 @@
 // for any SRT it turns into ASS), the text comes out wider or narrower
 // than its PlayResX units say, and the boxes are measured that way.
 
-const fs = require("node:fs");
-
 const WIDE = /[\u1100-\u115F\u2E80-\uA4CF\uAC00-\uD7A3\uF900-\uFAFF\uFE30-\uFE4F\uFF00-\uFF60\uFFE0-\uFFE6]|\p{Extended_Pictographic}|\p{Regional_Indicator}/u;
 // What adds no width of its own: joiners, variation selectors, combining
 // marks, bidi and other format marks.
@@ -46,11 +44,11 @@ const time = (text) => {
 };
 
 function readCaptions(file) {
+  const { WHY, readGiven } = require("./folder");
   let text;
   try {
-    text = fs.readFileSync(file, "utf8").replace(/^﻿/, "");
+    text = readGiven(file).toString("utf8").replace(/^﻿/, "");
   } catch (err) {
-    const { WHY } = require("./folder");
     throw new Error(`Cannot read ${file}: ${err.code === "ENOENT" ? "no such file" : err.code === "EISDIR" ? "it is a folder" : WHY[err.code] || err.message}`);
   }
   if (/^\s*\[Script Info\]/i.test(text) || /\.(ass|ssa)$/i.test(file)) return readAss(text, file);

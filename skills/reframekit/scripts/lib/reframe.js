@@ -21,7 +21,7 @@ const { cutText } = require("./mp4");
 const { hold } = require("./media");
 const { formatsJson, formatsMarkdown, planMarkdown, nextParams, madeBefore, resizedText } = require("./report");
 const { parsePlaces, placeFor, PLACES, NAMES } = require("./places");
-const { slug, defaultOut, digestOf, handMade, claim, linked, sweep, undoneNotes, openStage, finishStage, drop, turn, printOf, printOfBytes, sizeOf, folded, pathFrom, fromStart, SHEET, WHY, LINK } = require("./folder");
+const { slug, defaultOut, digestOf, handMade, claim, linked, sweep, undoneNotes, openStage, finishStage, drop, turn, printOf, printOfBytes, readGiven, sizeOf, folded, pathFrom, fromStart, SHEET, WHY, LINK } = require("./folder");
 const version = require("./version");
 const { parsed, whereItBreaks, toJson } = require("./json");
 const { escaped } = require("./text");
@@ -75,7 +75,7 @@ const lackedBy = (raw, shapes) => {
 function cropFile(file) {
   let bytes;
   try {
-    bytes = fs.readFileSync(file);
+    bytes = readGiven(file);
   } catch (err) {
     throw new Error(`Cannot read ${file}: ${err.code === "ENOENT" ? "no such file" : err.code === "EISDIR" ? "it is a folder" : WHY[err.code] || err.message}`);
   }
@@ -419,18 +419,17 @@ const refusedWrite = (err, dir) => {
 // dry run) found in it: --out, or reframekit-<name>, where a folder that
 // holds a run for another video of the same name (clip.mov after
 // clip.mp4, or the film.mp4 of another folder) is left alone and the next
-// free name taken, with what was undone in it, in words (`notes`). What
-// `take` throws is thrown with the folder (`dir`).
-function pickFolder(video, options, places, take, args = null) {
+// free name taken, once `undid` was told what was undone in it and its name.
+// What `take` throws is thrown with the folder (`dir`).
+function pickFolder(video, options, places, take, args = null, undid = () => {}) {
   const rules = folderRules(video, options, places, args);
-  const notes = [];
   let dir = options.out || defaultOut(video);
   for (let n = 2; ; n++) {
     try {
-      return { dir, folder: take(dir, rules), notes, inputs: rules.inputs };
+      return { dir, folder: take(dir, rules), inputs: rules.inputs };
     } catch (err) {
       if (err.code !== "OTHER_VIDEO" || options.out || n > 50) throw Object.assign(err, { dir });
-      notes.push(...undoneNotes(err.undone || [], dir));
+      undid(err.undone || [], dir);
       dir = `${defaultOut(video)}-${n}`;
     }
   }
@@ -438,17 +437,26 @@ function pickFolder(video, options, places, take, args = null) {
 
 // options: { places, mode, pad, brand, crop, cuts, steps, seconds, trim,
 // lufs, fps, cover, out, plan, log, program (the command it was started
-// with, which FORMATS.md says to give the parameters that render again) }
+// with, which FORMATS.md says to give the parameters that render again),
+// putBack (given each note on a folder that was put back after a killed run,
+// as soon as it was; log gets them without it) }
 async function reframe(video, options = {}) {
   const log = options.log || (() => {});
   const tools = checkTools();
   if (!options.plan) pickEncoder();
   const notes = [];
+  // What was undone of a killed run in a folder, `where` its name, said at
+  // once, as a run that fails or is stopped after it writes no report, and
+  // noted for the reports, which name the folder as `there`.
+  const undid = (list, where, there = where) => {
+    for (const note of undoneNotes(list, where)) (options.putBack || log)(note);
+    notes.push(...undoneNotes(list, there));
+  };
   // A crop.json given that a killed run had set aside, in the moment before
   // its own took the name, is put back before it is read.
   if (options.crop && !fs.existsSync(options.crop) && !linked(path.dirname(options.crop), [video])) {
     const at = path.dirname(options.crop);
-    notes.push(...undoneNotes(sweep(path.resolve(at), video, at).undone, "the folder of the crop.json given"));
+    undid(sweep(path.resolve(at), video, at).undone, "the folder of the crop.json given");
   }
   const args = readArguments(video, options);
   // An absolute path, so ffprobe never reads a name like take:2.mp4 as a
@@ -517,8 +525,8 @@ async function reframe(video, options = {}) {
   if (fitted) notes.push(...fitted.notes);
 
   // The folder, before any work.
-  const { dir, folder, notes: before, inputs } = pickFolder(video, options, places, claim, args);
-  notes.push(...before, ...undoneNotes(folder.undone, "this folder"));
+  const { dir, folder, inputs } = pickFolder(video, options, places, claim, args, undid);
+  undid(folder.undone, dir, "this folder");
   if (folder.unread && !options.plan) notes.push(`check.json in the folder is ${LINK}, so this run left it and any CHECK.md beside it as they are: they say nothing of its files.`);
 
   let stage;

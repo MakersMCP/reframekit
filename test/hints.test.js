@@ -305,3 +305,30 @@ test("a steps.json or a timeline next to the video, or a brand.json or a _brand.
   }
   for (const name of ["brand.json", "_brand.yml"]) assert.equal(brandColor(path.join(dir, `link ${name}`, name)).hex, "#a1b2c3");
 });
+
+test("a named pipe or a device given as --crop, --cuts, --steps or --captions is refused in words at once, by a run, a check and their dry runs, where a read of one holds the whole process, Ctrl-C too; what a shell hands over by <(...) is read", { skip: process.platform === "win32" && "Windows has no named pipes of this kind" }, () => {
+  const out = outDir("given-pipes");
+  fs.mkdirSync(out);
+  const pipe = path.join(out, "given.json");
+  assert.equal(spawnSync("mkfifo", [pipe]).status, 0);
+  const film = fixture("twoShots");
+  const run = (args) => cli([...args, "--out", path.join(out, "made")], { timeout: 20_000, killSignal: "SIGKILL" });
+  const given = { "a named pipe": pipe, "a device": "/dev/zero" };
+  for (const [what, file] of Object.entries(given)) {
+    const words = `Cannot read ${file}: it is ${what}, and reframekit reads files: save what it gives to one`;
+    // --cuts takes a name that ends in .json alone.
+    for (const args of [[film, "--plan", "--crop", file], ...(/\.json$/.test(file) ? [[film, "--plan", "--cuts", file]] : []), [film, "--plan", "--steps", file], ["check", film, "--captions", file]]) {
+      const r = run(args);
+      assert.deepEqual([r.signal, r.status, r.stderr], [null, 1, `reframekit: ${words}\n`], args.join(" "));
+      assert.equal(JSON.parse(run([...args, "--dry-run", "--json"]).stdout).refused, words, args.join(" "));
+    }
+  }
+  assert.deepEqual(fs.readdirSync(out), ["given.json"]);
+  const piped = (args, text) => spawnSync("bash", ["-c", '"$0" "${@:2}" <(printf %s "$1")', process.execPath, text, CLI, ...args], { encoding: "utf8", timeout: 60_000 });
+  assert.equal(cli([film, "--for", "180x320", "--plan", "--cuts", "1.5", "--out", path.join(out, "cuts")]).status, 0);
+  const crop = piped([film, "--for", "180x320", "--plan", "--out", path.join(out, "crop"), "--crop"], fs.readFileSync(path.join(out, "cuts", "crop.json"), "utf8"));
+  assert.equal(crop.status, 0, crop.stderr);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(out, "crop", "crop.json"), "utf8")).shots.map((s) => s.start), [0, 1.5]);
+  const captions = piped(["check", film, "--out", path.join(out, "checked"), "--captions"], "1\n00:00:00,500 --> 00:00:01,000\nhello\n");
+  assert.ok(JSON.parse(fs.readFileSync(path.join(out, "checked", "check.json"), "utf8")).results.some((r) => r.checks.some((c) => c.name === "captions in time" && c.status === "pass")), captions.stderr);
+});

@@ -13,7 +13,7 @@ const crypto = require("node:crypto");
 const { probe, measureLength } = require("./ffmpeg");
 const { SOURCES, placeFor, parsePlaces, NAMES, PLACES, shapeOf, safeAreaFor } = require("./places");
 const { readCaptions, boxesFor } = require("./captions");
-const { slug, readJson, readText, marked, pathFrom, real, unwritable, linked, reportWritten, firstMissing, removeCreated, unfinished, turn, WHY, LINK, LINKED, isLink } = require("./folder");
+const { slug, readJson, readText, marked, pathFrom, real, unwritable, linked, reportWritten, firstMissing, removeCreated, halfChanged, turn, WHY, LINK, LINKED, isLink } = require("./folder");
 const { layoutOf, cutText, strayText, MOST } = require("./mp4");
 const { hold } = require("./media");
 const { parsed, whereItBreaks, toJson } = require("./json");
@@ -253,9 +253,13 @@ function checkPlan(target, out = null) {
   const folder = there && fs.statSync(target).isDirectory();
   const formats = folder ? path.join(target, "formats.json") : /formats\.json$/i.test(target) ? target : null;
   // A folder a killed run left with some of its own files among those of the
-  // run before it: its formats.json speaks for neither set.
-  const holder = folder ? target : path.dirname(target);
-  if (formats && unfinished(path.resolve(holder)).length) return { dir: null, formats, refused: `A reframekit run was killed while its files moved into ${holder}, so it holds files of two runs. Run reframekit there again first: it puts the earlier files back before any work.` };
+  // run before it, whose formats.json speaks for neither set, and whose files
+  // the next run there puts back: one that holds the file to check, and one
+  // the reports would go to.
+  for (const at of [folder ? target : path.dirname(target), ...(out ? [out] : [])]) {
+    const half = halfChanged(path.resolve(at));
+    if (half) return { dir: null, formats, refused: half === "moving" ? `A reframekit run is moving its files into ${at}, or was killed as it did. Check it in a minute, once that run is over.` : `A reframekit run was killed while its files moved into ${at} and left it half changed. Run reframekit there again first: it puts the folder back as it was before that run.` };
+  }
   if (!there) return { dir: null, formats: null, refused: `Cannot read ${target}: no such file` };
   // A folder whose formats.json no system opens, as its whole path passes
   // PATH_MOST, is said to be so, where 0.2.0 said it held none.

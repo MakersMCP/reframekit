@@ -520,7 +520,7 @@ const readable = (p) => (path.isAbsolute(p) || /^\.\.?[\\/]/.test(p) ? p : `.${p
 // writes, a folder that takes no files, a run going on there, each
 // character of UNPRINTABLE in it written as its escape (escaped()).
 function dryRunPlan(options) {
-  const { slug, wouldClaim, placeOf } = require("./lib/folder");
+  const { slug, wouldClaim, placeOf, undoneNotes, real } = require("./lib/folder");
   if (options.command === "check") {
     const t = options.target;
     let out = options.out || (fs.existsSync(t) && fs.statSync(t).isDirectory() ? t : /formats\.json$/i.test(t) ? path.dirname(t) : path.join(path.dirname(t), `reframekit-check-${slug(t)}`));
@@ -540,19 +540,32 @@ function dryRunPlan(options) {
   let out;
   let refused = null;
   let args = null;
+  // What the run would put back of a killed one first, each folder once.
+  const notes = [];
+  const told = new Set();
+  const undid = (list, where) => {
+    notes.push(...undoneNotes(list.filter(({ at }) => !told.has(real(at))), where, true));
+    for (const { at } of list) told.add(real(at));
+  };
   // A crop.json a killed run had set aside, which the run puts back before
   // it reads it, is read where it is, and named as it was given.
-  const crop = placeOf(options.crop, options.video);
+  const { file: crop, undone } = placeOf(options.crop, options.video);
+  undid(undone, "the folder of the crop.json given");
   const from = crop === options.crop ? options : { ...options, crop };
   try {
     args = readArguments(options.video, from);
   } catch (err) {
     refused = err.message;
   }
+  // The run comes to its folder only where it could read what it was given.
+  const comes = refused ? () => {} : undid;
   try {
-    out = pickFolder(options.video, from, options.places, wouldClaim, args).dir;
+    const picked = pickFolder(options.video, from, options.places, wouldClaim, args, comes);
+    out = picked.dir;
+    comes(picked.folder.undone, out);
   } catch (err) {
     out = err.dir || options.out;
+    comes(err.undone || [], out);
     refused = refused || err.message;
   }
   if (refused && from !== options) refused = refused.split(crop).join(options.crop);
@@ -564,6 +577,7 @@ function dryRunPlan(options) {
     exists: fs.existsSync(options.video),
     out,
     refused: refused && escaped(refused),
+    notes: notes.map(escaped),
     mode: options.mode,
     pad: options.pad || (options.brand ? "brand" : "blur"),
     places: options.places.map((p) => ({ name: p.name, width: p.width, height: p.height, seconds: p.limits && p.limits.seconds ? p.limits.seconds.max || null : null, bytes: p.limits && p.limits.bytes ? p.limits.bytes.max || null : null })),
@@ -592,6 +606,7 @@ function dryRunText(d) {
     const behind = d.pad === "blur" ? "a blurred copy" : d.pad === "brand" ? "the brand's background" : d.pad;
     lines.push(`  mode ${d.mode}, padded shots on ${behind}, loudness ${d.lufs} LUFS${d.seconds ? `, at most ${d.seconds} s` : ""}${d.trim ? "" : ", no cutting to length"}`);
   }
+  for (const n of d.notes || []) lines.push(`  Note: ${n}`);
   if (d.refused) lines.push(`  The ${d.command === "check" ? "check" : "run"} would stop: ${d.refused}`);
   lines.push(`${d.command === "check" ? "No file was measured" : "The video was not read"} and nothing was written (--dry-run).`);
   return terminal(lines);
@@ -810,11 +825,16 @@ async function main() {
   // says so, on stdout too with --json, and ends by that signal. Once the
   // work is done and said, it ends by the signal without a word.
   let done = false;
-  const { guard, turn } = require("./lib/folder");
+  const { guard, turn, withNotes } = require("./lib/folder");
   const { stopAll, stoppedLately } = require("./lib/ffmpeg");
+  // What the run put back of a killed one, which it says as soon as it did.
+  // With --json, where it says nothing before its end, the words it fails or
+  // is stopped with hold it.
+  const putBack = [];
+  const withPutBack = (message) => (options.json ? withNotes(message, putBack) : message);
   guard(stopAll, (signal, stopped) => {
     if (done) return;
-    for (const message of stoppedText(signal, stopped)) {
+    for (const message of stoppedText(signal, stopped).map(withPutBack)) {
       if (options.json) say(1, toJson({ ok: false, error: escaped(message) }) + "\n");
       say(2, `${terminal(`reframekit: ${message}`)}\n`);
     }
@@ -836,7 +856,11 @@ async function main() {
       return;
     }
     const { reframe } = require("./lib/reframe");
-    const result = await reframe(options.video, { ...options, log, program: program(), mode: options.crop && options.mode !== "fit" ? undefined : options.mode });
+    const told = (note) => {
+      putBack.push(note);
+      log(note);
+    };
+    const result = await reframe(options.video, { ...options, log, putBack: told, program: program(), mode: options.crop && options.mode !== "fit" ? undefined : options.mode });
     done = true;
     process.stdout.write(options.json ? toJson(result.plan ? result.crop : result.formats, 2) + "\n" : summary(result) + "\n");
   } catch (err) {
@@ -852,7 +876,7 @@ async function main() {
     // written, as a reader that reads slowly gets all of them (an exit
     // here cut stdout at 64 KiB); no ffmpeg or ffprobe the run started is
     // still going then, as the run fails only once those under way ended.
-    const message = removedWords(err.message, form);
+    const message = removedWords(withPutBack(err.message), form);
     if (options.json) process.stdout.write(toJson({ ok: false, error: escaped(message) }) + "\n");
     process.stderr.write(`${terminal(`reframekit: ${message}`)}\n`);
     process.exitCode = 1;

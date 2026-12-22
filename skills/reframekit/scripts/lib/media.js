@@ -47,17 +47,22 @@ function id3Length(head) {
   return 10 + head[6] * 2 ** 21 + head[7] * 2 ** 14 + head[8] * 2 ** 7 + head[9] + (head[5] & 0x10 ? 10 : 0);
 }
 
-// MPEG-TS: five packets in a row, each starting with its sync byte and
-// saying that it holds something or that it is a null packet, in packets of
-// 188 bytes, 192 (M2TS) or 204, from the first packet on or, with `within`,
-// from a place in the first `within` bytes.
-function transport(b, within) {
+// MPEG-TS: packets in a row, each starting with its sync byte and saying that
+// it holds something or that it is a null packet, in packets of 188 bytes, 192
+// (M2TS) or 204. Five of them from the first packet on; with `within`, from a
+// place in the first `within` bytes, sixteen, or five that end the file, `rest`
+// bytes long, and one of them at least goes on with what an earlier one
+// started: many a long text holds a letter G that far apart a few times over,
+// and a page of even lines does so often, each with a letter behind it.
+function transport(b, within, rest) {
   const starts = (at) => b[at] === 0x47 && ((b[at + 3] & 0x30) !== 0 || ((b[at + 1] & 0x1f) === 0x1f && b[at + 2] === 0xff));
+  const most = within ? 16 : 5;
+  const goesOn = (at, n, size) => Array.from({ length: n }, (_, k) => b[at + k * size + 1]).some((second) => second < 0x20);
   for (const size of [188, 192, 204]) {
     for (let at = 0; at < (within || size) && at + 4 * size + 3 < b.length; at++) {
       let n = 0;
-      while (n < 5 && starts(at + n * size)) n++;
-      if (n === 5) return true;
+      while (n < most && starts(at + n * size)) n++;
+      if ((n === most || (n >= 5 && at + n * size + 3 >= rest)) && (!within || goesOn(at, n, size))) return true;
     }
   }
   return false;
@@ -113,11 +118,17 @@ function mpeg4(b) {
 // in it: a header the reader needs, a sequence's or a layer's, and a
 // picture's, and none that such a stream does not have. An MPEG-PS has the
 // same two between its packets' own, and an AVS stream codes of the same
-// form, and read as the stream alone neither gives its picture whole.
+// form, and read as the stream alone neither gives its picture whole. Nor does
+// a piece of an AVI, each of whose pictures stands behind the head of its
+// chunk, 00dc and its length, and whose sound would be lost.
 const START = Buffer.from([0x00, 0x00, 0x01]);
+const CHUNK = /^\d\dd[bc]$/;
 function raw(b, four) {
   const codes = new Set();
-  for (let at = b.indexOf(START); at >= 0 && at + 3 < b.length; at = b.indexOf(START, at + 3)) codes.add(b[at + 3]);
+  for (let at = b.indexOf(START); at >= 0 && at + 3 < b.length; at = b.indexOf(START, at + 3)) {
+    if (at >= 8 && CHUNK.test(b.toString("latin1", at - 8, at - 4))) return false;
+    codes.add(b[at + 3]);
+  }
   const header = (code) => (four ? code >= 0x20 && code <= 0x2f : code === 0xb3);
   const foreign = (code) => code >= 0xb9 || (four ? code >= 0x30 && code <= 0xaf : [0xb0, 0xb1, 0xb6].includes(code));
   return codes.has(four ? 0xb6 : 0x00) && [...codes].some(header) && ![...codes].some(foreign);
@@ -281,7 +292,7 @@ const TABLE = [...MARKED, ...STREAMS];
 // MPEG video that starts inside a frame. ffmpeg's demuxers find that start
 // themselves.
 const LATER = [
-  { format: "mpegts", test: (b) => transport(b, b.length) },
+  { format: "mpegts", test: (b, rest) => transport(b, b.length, rest) },
   { format: "mpeg", test: program },
   { format: "mxf", test: (b) => b.subarray(0, SCAN + MXF.length).includes(MXF_KEY) },
   { format: "dv", test: sequences },
