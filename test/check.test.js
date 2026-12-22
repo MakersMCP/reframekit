@@ -1364,6 +1364,22 @@ test("a check makes the folder above its reports anew where that went while it m
     if (looks < n) break;
   }
   assert.deepEqual([...said], [`Cannot write the check to ${out}: something else took the place of ${out}`]);
+  // One the check made itself, moved away as it writes there: the way to it
+  // is as it was, and the reports go nowhere.
+  const own = path.join(top, "own");
+  const { openSync } = fs;
+  fs.openSync = (at, flags, ...rest) => {
+    const fd = openSync(at, flags, ...rest);
+    if (flags === "wx" && fs.existsSync(own)) fs.renameSync(own, `${own}-moved`);
+    return fd;
+  };
+  try {
+    await assert.rejects(checkFormats(fixture("twoShots"), { out: own, version: "0" }), { message: `Cannot write the check to ${own}: it was moved or removed while the run worked` });
+  } finally {
+    fs.openSync = openSync;
+  }
+  assert.equal(fs.existsSync(own), false);
+  assert.deepEqual(fs.readdirSync(`${own}-moved`), []);
 });
 
 test("a check writes its reports into a folder that takes files and gives its user no look at what it holds, as one others drop files in", { skip: process.platform === "win32" || process.getuid() === 0 }, () => {
