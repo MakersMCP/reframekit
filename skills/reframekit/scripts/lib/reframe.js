@@ -10,7 +10,7 @@
 
 const fs = require("node:fs");
 const path = require("node:path");
-const { checkTools, probe, measureLength, pickEncoder, stopAll, unindexed, readableCopy, gapsOf, ratesOf } = require("./ffmpeg");
+const { checkTools, probe, measureLength, pickEncoder, stopAll, sameGiven, withGiven, unindexed, readableCopy, gapsOf, ratesOf } = require("./ffmpeg");
 const { analyze } = require("./analyze");
 const { shotsOf, planWindows, coverTime, cropJson, readCrop, shapesFor } = require("./plan");
 const { parseCuts, timelineFor, stepsFor, readSteps, brandColor, normHex } = require("./hints");
@@ -445,7 +445,8 @@ function pickFolder(video, options, places, take, args = null, undid = () => {})
 // with, which FORMATS.md says to give the parameters that render again),
 // putBack (given each note on a folder that was put back after a killed run,
 // as soon as it was; log gets them without it) }
-async function reframe(video, options = {}) {
+const reframe = (video, options = {}) => withGiven(() => reframed(video, options));
+async function reframed(video, options) {
   const log = options.log || (() => {});
   const tools = checkTools();
   if (!options.plan) pickEncoder();
@@ -467,7 +468,7 @@ async function reframe(video, options = {}) {
   // An absolute path, so ffprobe never reads a name like take:2.mp4 as a
   // protocol.
   const source = path.resolve(video);
-  let found = probe(source, video);
+  let found = probe(source, video, null, true);
   // A picture's own file, whose demuxer states no length of it, is measured
   // now, so that a still one is refused before any work.
   if (/_pipe$/.test(found.demuxer)) found = await measureLength(found, video);
@@ -509,6 +510,7 @@ async function reframe(video, options = {}) {
   // whole samples of its sound may come before it, or of one that holds
   // none of its media (mediaByte), as a copy that stopped where its index
   // ends, the copy holds nothing to reframe, and the refusal says which.
+  sameGiven(video);
   const lay = layoutOf(source);
   if (lay && lay.cut && lay.cut.lost) {
     const what = lay.someMedia ? "Copy or download it again, or, for a recording that stopped part way, make a whole file of the part that is there with ffmpeg -c copy, and reframe that." : lay.mediaByte ? "Not even the first frame of its picture is whole in the file: copy or download it again." : "None of its media is in the file: copy or download it again.";
@@ -692,8 +694,10 @@ async function reframe(video, options = {}) {
       const cropText = sealed(crop, writtenOf(kept));
       fs.writeFileSync(path.join(sure(stage), "crop.json"), cropText, NEW);
       // A signal that came while the end's own work held the event loop is
-      // heard before the files move in (folder.js turn()).
+      // heard before the files move in (folder.js turn()), and a video that
+      // changed since the run's last look at it is said to have.
       await turn();
+      sameGiven(video);
       finishStage(stage, removed, folder);
       return { dir, plan: true, crop: JSON.parse(cropText), sheets: sheetFiles, sheetNote: sheets.note, next, program, kept: rendered, keptBefore: before, removed, given: Boolean(given) };
     }
@@ -819,8 +823,10 @@ async function reframe(video, options = {}) {
     fs.writeFileSync(path.join(sure(stage), "crop.json"), sealed(crop, written), NEW);
     // A signal that came while ffprobe read the files kept, or while the
     // end's own work held the event loop, is heard before the files move
-    // in (folder.js turn()).
+    // in (folder.js turn()), and a video that changed since the run's last
+    // look at it is said to have.
     await turn();
+    sameGiven(video);
     finishStage(stage, removed, folder);
     return { dir, plan: false, formats, crop, sheets: sheetFiles, fps: rateValue(fps), next, program, removed, given: Boolean(given), fromCrop };
   } catch (err) {

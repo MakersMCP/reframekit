@@ -1197,6 +1197,35 @@ test("a file's name, its place and its label as a formats.json gives them stand 
   assert.doesNotMatch(report, /(^|[^\\])<img|(^|[^\\])\[go/);
 });
 
+test("a file given to a check that is written over while it is measured, or right before the reports go in, stops the check in words that say so, and none is written", async () => {
+  const { checkFormats } = require("../skills/reframekit/scripts/lib/check");
+  const home = outDir("given-check");
+  fs.mkdirSync(home, { recursive: true });
+  const file = path.join(home, "film.mp4");
+  const { openSync } = fs;
+  // The check opens such a file itself for its first bytes and for its boxes,
+  // once to tell its shape and once for its row, and its boxes a last time for
+  // that row. The change comes after one of these looks, before the next step.
+  for (const look of [2, 5]) {
+    fs.copyFileSync(fixture("twoShots"), file);
+    let looks = 0;
+    fs.openSync = (at, ...rest) => {
+      const fd = openSync(at, ...rest);
+      if (String(at) === file && ++looks === look) process.nextTick(() => fs.appendFileSync(file, "\n"));
+      return fd;
+    };
+    try {
+      await assert.rejects(checkFormats(file, { version: "0" }), { message: `Cannot read ${file}: it changed while the run worked. Run it again once nothing writes to it` });
+    } finally {
+      fs.openSync = openSync;
+    }
+    assert.equal(looks, look);
+    assert.deepEqual(fs.readdirSync(home), ["film.mp4"]);
+  }
+  // A check after them, in the same process, measures the file as it is now.
+  assert.ok((await checkFormats(file, { version: "0" })).results.length > 0);
+});
+
 test("a named pipe that comes to a file's name once the check has looked at it holds neither the reading of its boxes nor that of a program's first line", { skip: process.platform === "win32" }, () => {
   const home = outDir("late-pipe");
   fs.mkdirSync(home, { recursive: true });

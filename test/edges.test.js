@@ -1019,3 +1019,94 @@ test("a WebM whose container states no length, and which ffprobe cannot measure 
     assert.ok(!fs.existsSync(checked), `${checked} is there`);
   }
 });
+
+test("a video that is written over while a run works, or that another file takes the place of, stops the run in words that say so, with its folder as it was, also right before its files go in; a run after it takes the new video, and another run at the time goes on", async () => {
+  const { reframe } = require("../skills/reframekit/scripts/lib/reframe");
+  const { parsePlaces } = require("../skills/reframekit/scripts/lib/places");
+  const first = fixture("twoShots");
+  const other = make("given-other", [...moving("480x360", 3), "-filter_complex", MOVE, ...ENCODE]);
+  const home = outDir("given-changed");
+  fs.mkdirSync(home, { recursive: true });
+  const video = path.join(home, "film.mp4");
+  const run = (file, name, { plan = true, log = () => {} } = {}) => reframe(file, { places: parsePlaces("180x320"), plan, out: path.join(home, name), log });
+  // Written over between the look at the video and the reading of its picture,
+  // which does not start.
+  fs.copyFileSync(first, video);
+  const lines = [];
+  const over = run(video, "over", {
+    log: (line) => {
+      lines.push(line);
+      if (/^Reading /.test(line)) fs.copyFileSync(other, video);
+    },
+  });
+  const beside = run(first, "beside");
+  await assert.rejects(over, { message: `Cannot read ${video}: it changed while the run worked. Run it again once nothing writes to it` });
+  assert.match(lines[lines.length - 1], /^Reading /);
+  assert.ok(!fs.existsSync(path.join(home, "over")));
+  assert.equal((await beside).plan, true);
+  assert.equal((await run(video, "after")).crop.source.bytes, fs.statSync(other).size);
+  // Another file at its name once the run has read it for the last time, as it
+  // writes its last file into the hidden folder.
+  const { writeFileSync } = fs;
+  const next = path.join(home, "next.mp4");
+  fs.writeFileSync = (file, ...rest) => {
+    const done = writeFileSync(file, ...rest);
+    if (path.basename(String(file)) === "crop.json" && fs.existsSync(next)) fs.renameSync(next, video);
+    return done;
+  };
+  try {
+    for (const plan of [true, false]) {
+      fs.copyFileSync(other, video);
+      fs.copyFileSync(first, next);
+      await assert.rejects(run(video, "after", { plan }), { message: `Cannot read ${video}: another file came in its place while the run worked` });
+      assert.equal(JSON.parse(fs.readFileSync(path.join(home, "after", "crop.json"), "utf8")).source.bytes, fs.statSync(other).size);
+      assert.deepEqual(fs.readdirSync(path.join(home, "after")).sort(), ["FORMATS.md", "crop.json", "sheet.png"]);
+    }
+  } finally {
+    fs.writeFileSync = writeFileSync;
+  }
+  const skill = fs.readFileSync(path.join(__dirname, "..", "skills", "reframekit", "SKILL.md"), "utf8");
+  assert.ok(skill.includes('- "it changed while the run worked" or "another file came in its place while the run worked": something wrote to the video, or to the one file a check was given, while reframekit read it,'));
+});
+
+test("a video that changes between two looks at it before any work is said to have changed, not to be cut short, as an export that starts over leaves it for a moment", { skip: process.platform === "win32" }, async () => {
+  const { reframe } = require("../skills/reframekit/scripts/lib/reframe");
+  const { parsePlaces } = require("../skills/reframekit/scripts/lib/places");
+  const home = outDir("given-restarted");
+  fs.mkdirSync(home, { recursive: true });
+  const video = path.join(home, "film.mp4");
+  const says = `Cannot read ${video}: it changed while the run worked. Run it again once nothing writes to it`;
+  const whole = fs.readFileSync(fixture("twoShots"));
+  // Cut in its media once ffprobe's answer is read against its boxes, which
+  // the run then reads again itself: closed for the second time.
+  fs.writeFileSync(video, whole);
+  const { openSync, closeSync } = fs;
+  const own = new Set();
+  let closed = 0;
+  fs.openSync = (at, ...rest) => {
+    const fd = openSync(at, ...rest);
+    if (String(at) === video) own.add(fd);
+    return fd;
+  };
+  fs.closeSync = (fd) => {
+    closeSync(fd);
+    if (!own.delete(fd) || ++closed < 2) return;
+    Object.assign(fs, { openSync, closeSync });
+    fs.truncateSync(video, 20_000);
+  };
+  try {
+    await assert.rejects(reframe(video, { places: parsePlaces("180x320"), plan: true, out: path.join(home, "out") }), { message: says });
+  } finally {
+    Object.assign(fs, { openSync, closeSync });
+  }
+  assert.equal(closed, 2);
+  // And in its index as ffprobe ends, by an ffprobe that does so.
+  fs.writeFileSync(video, whole);
+  const ffprobe = path.join(home, "ffprobe");
+  const { ffprobePath } = require("../skills/reframekit/scripts/lib/ffmpeg");
+  fs.writeFileSync(ffprobe, `#!/bin/sh\n'${ffprobePath()}' "$@"\ncase "$*" in *-show_streams*) head -c ${whole.lastIndexOf("moov") + 1000} '${video}' > '${video}.part' && cat '${video}.part' > '${video}';; esac\n`, { mode: 0o755 });
+  const r = cli([video, "--for", "180x320", "--plan", "--out", path.join(home, "out")], { env: { ...process.env, FFPROBE_PATH: ffprobe } });
+  assert.equal(r.status, 1, r.stderr);
+  assert.ok(r.stderr.includes(`reframekit: ${says}\n`), r.stderr);
+  assert.ok(!fs.existsSync(path.join(home, "out")));
+});

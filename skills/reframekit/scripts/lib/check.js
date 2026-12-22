@@ -10,7 +10,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
-const { probe, measureLength } = require("./ffmpeg");
+const { probe, measureLength, sameGiven, withGiven } = require("./ffmpeg");
 const { SOURCES, placeFor, parsePlaces, NAMES, PLACES, shapeOf, safeAreaFor } = require("./places");
 const { readCaptions, boxesFor } = require("./captions");
 const { slug, readJson, readText, marked, pathFrom, real, unwritable, linked, reportWritten, firstMissing, removeCreated, halfChanged, turn, WHY, LINK, LINKED, isLink } = require("./folder");
@@ -405,7 +405,8 @@ function listedFiles(formats, places = null, given = false) {
 // stops the check too: it says nothing of the file it read. One that
 // crashed on a file, or that the system killed as it read one, as when
 // memory runs out, fails that file's row (ffmpeg.js probe()).
-async function checkFormats(target, { places = null, captions = null, out = null, version = "" } = {}) {
+const checkFormats = (target, options = {}) => withGiven(() => checked(target, options));
+async function checked(target, { places = null, captions = null, out = null, version = "" }) {
   let files = [];
   let base;
   // Where the reports go, and that they can go there, before anything is
@@ -419,7 +420,7 @@ async function checkFormats(target, { places = null, captions = null, out = null
   } else {
     base = path.dirname(target);
     // An absolute path, so ffprobe never reads take:2.mp4 as a protocol.
-    const info = await measureLength(probe(path.resolve(target), target), target);
+    const info = await measureLength(probe(path.resolve(target), target, null, true), target);
     if (!info.video) throw new Error(`${target} has no video stream`);
     const list = places || placesForShape(info.video.displayWidth, info.video.displayHeight);
     if (!list.length) files.push({ file: target, place: { name: "general", label: "General", width: info.video.displayWidth, height: info.video.displayHeight, limits: {}, custom: true } });
@@ -444,7 +445,7 @@ async function checkFormats(target, { places = null, captions = null, out = null
       let held = null;
       try {
         held = formats ? hold(file) : null;
-        infos.set(file, { info: await measureLength(probe(path.resolve(file), file, held), file), layout: layoutOf(held ? held.fd : file) });
+        infos.set(file, { info: await measureLength(probe(path.resolve(file), file, held, !formats), file), layout: layoutOf(held ? held.fd : file) });
       } catch (err) {
         if (!err.why) throw err;
         infos.set(file, { why: err.why });
@@ -471,6 +472,8 @@ async function checkFormats(target, { places = null, captions = null, out = null
   const used = [...new Set(results.flatMap((r) => r.checks.map((c) => c.source)).filter((k) => typeof k === "string" && Object.hasOwn(SOURCES, k)))];
   const report = { reframekit: version, pass, captions: captions ? path.basename(captions) : null, results, sources: Object.fromEntries(used.map((k) => [k, SOURCES[k]])) };
   await turn();
+  // The one file given, which was read by its name each time.
+  if (!formats) sameGiven(target);
   let written;
   try {
     written = writeReports(dir, report, checkMarkdown(report), formats || target, shown);

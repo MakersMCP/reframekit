@@ -11,6 +11,7 @@ const { spawn, spawnSync } = require("node:child_process");
 const { WHY, SIGNALS, wayIn } = require("./folder");
 const { layoutOf, cutText } = require("./mp4");
 const { tell } = require("./media");
+const { keepGiven, forgetGiven } = require("./given");
 const { cut } = require("./params");
 const { escaped, terminal } = require("./text");
 // Which ffmpeg and ffprobe a run starts (FFMPEG_PATH, FFPROBE_PATH, the
@@ -447,13 +448,42 @@ const clock = (text) => {
   return m ? Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3]) : NaN;
 };
 
+// Asked before each time the kit, ffprobe or ffmpeg opens the video a run was
+// given, or the one file a check was, and once more before the run's files or
+// the reports go in: whether it is still the file the run first looked at
+// (given.js), else the run stops. One written over meanwhile, as by a program
+// that renders to the same name again, gave files of one video cut by the
+// windows of another, with exit code 0 (kit lessons 2.10).
+function sameGiven(name) {
+  const why = keepGiven(name);
+  if (why) throw new Error(`Cannot read ${name}: ${why}`);
+}
+// Does the work of a run or a check, `work`, and forgets the files it was given
+// once no other goes on in this process: a program that uses the library can do
+// several at once, or one after another on a file it has made anew.
+let going = 0;
+async function withGiven(work) {
+  going++;
+  try {
+    return await work();
+  } finally {
+    going--;
+    if (!going) forgetGiven();
+  }
+}
+
 // How ffprobe and ffmpeg are given a file: its demuxer named, as its own
 // first bytes tell it (media.js), so that neither the file's name nor what
 // is in it has them open another, with the bytes of its ID3v2 tags passed
 // (`info.skip`), and its whole path, so that a name like
 // take:2.mp4 is never read as a protocol, or, for a file held open
 // (`info.held`, media.js hold()), where they find it once it is passed them.
-const opening = (info, file = info.file) => [...(info.skip ? ["-skip_initial_bytes", String(info.skip)] : []), "-f", info.demuxer, "-i", info.held ? info.held.at : path.resolve(file)];
+// Asked for right before each start, so that the file the run was given
+// (`info.given`, its name as given) is looked at again there.
+const opening = (info, file = info.file) => {
+  if (info.given) sameGiven(info.given);
+  return [...(info.skip ? ["-skip_initial_bytes", String(info.skip)] : []), "-f", info.demuxer, "-i", info.held ? info.held.at : path.resolve(file)];
+};
 
 // The last line a program wrote on the file it opened as one of `names`,
 // for a reason that names the file itself: without those names, wherever
@@ -484,9 +514,11 @@ const INDEX_UNREAD = /^\[[^\]\r\n]+\] error reading header$/m;
 // take in; one about ffprobe has none, as an ffprobe stopped by a signal
 // that stops a run, which says nothing of the file. Its kind is told before
 // ffprobe opens it (`demuxer`, media.js), and one of none is refused; a file
-// held open already (`held`, media.js hold()) is read as it is held.
-function probe(file, name = file, held = null) {
+// held open already (`held`, media.js hold()) is read as it is held. `given`
+// says that it is the file the run was given (sameGiven()).
+function probe(file, name = file, held = null, given = false) {
   const cannot = (why) => Object.assign(new Error(`Cannot read ${name}: ${why}`), { why });
+  if (given) sameGiven(name);
   let kind;
   try {
     kind = held || tell(file);
@@ -494,7 +526,7 @@ function probe(file, name = file, held = null) {
     throw err.why ? cannot(err.why) : err;
   }
   const { format: demuxer, skip } = kind;
-  const opened = { file, demuxer, skip, held };
+  const opened = { file, demuxer, skip, held, given: given ? name : null };
   const args = ["-v", "error", "-show_format", "-show_streams", "-of", "json", ...opening(opened)];
   const program = ffprobePath();
   debug(program, args, held);
@@ -509,6 +541,7 @@ function probe(file, name = file, held = null) {
   // ffprobe makes of it. Where ffprobe still reads the part of the index
   // that is there, the tracks it gives are only as far as the cut, as one
   // of no picture or a picture of 0x0, and nothing measured of them holds.
+  if (given) sameGiven(name);
   const lay = layoutOf(held ? held.fd : file);
   if (lay && lay.cut && lay.cut.box === "moov") throw cannot(`it is ${cutText(lay.cut)}`);
   if (r.status !== 0) {
@@ -632,6 +665,7 @@ function probe(file, name = file, held = null) {
     demuxer,
     skip,
     held,
+    given: opened.given,
     bytes,
     duration,
     unstated: !(duration > 0) && Boolean(video),
@@ -860,4 +894,4 @@ function pickEncoder() {
   return encoder;
 }
 
-module.exports = { MISSING, ffmpegPath, ffprobePath, checkTools, unanswered, run, mustRun, unfinished, SHORT_FILE, opening, probe, measureLength, pickEncoder, rational, ratesOf, lastLine, failure, refusal, endedBy, stops, stopAll, stoppedLately, openVideo, fromOrigin, shownPicture, SHIFT, unindexed, readableCopy, gapsOf };
+module.exports = { MISSING, ffmpegPath, ffprobePath, checkTools, unanswered, run, mustRun, unfinished, SHORT_FILE, sameGiven, withGiven, opening, probe, measureLength, pickEncoder, rational, ratesOf, lastLine, failure, refusal, endedBy, stops, stopAll, stoppedLately, openVideo, fromOrigin, shownPicture, SHIFT, unindexed, readableCopy, gapsOf };
