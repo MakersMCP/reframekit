@@ -1334,6 +1334,31 @@ test("a run's finished files go through no link that took the place of its folde
   assert.deepEqual(fs.readdirSync(path.join(top, "elsewhere")), []);
 });
 
+// A run that wrote below the same new folder, and failed, takes that folder away
+// again. One that has made nothing there yet makes it anew; one that has its
+// hidden folder there has lost that.
+test("a folder above the out folder that another run made and took away again is made anew, until the run has its hidden folder there", () => {
+  const { openStage, finishStage, drop, wayTo } = require("../skills/reframekit/scripts/lib/folder");
+  const top = outDir("made-by-another");
+  const out = path.join(top, "new", "out");
+  fs.mkdirSync(path.join(top, "new"), { recursive: true });
+  const way = wayTo(out);
+  assert.equal(way.wrong(), null);
+  fs.rmdirSync(path.join(top, "new"));
+  const rec = openStage(out, { way });
+  fs.writeFileSync(path.join(rec.stage, "crop.json"), "{}");
+  finishStage(rec);
+  drop(rec);
+  assert.deepEqual(fs.readdirSync(out), ["crop.json"]);
+  const late = path.join(top, "late", "out");
+  fs.mkdirSync(path.join(top, "late"));
+  const lost = openStage(late);
+  fs.renameSync(path.join(top, "late"), path.join(top, "was"));
+  assert.throws(() => finishStage(lost), { message: `Cannot write to ${late}: ${path.join(top, "late")} was moved or removed while the run worked` });
+  drop(lost);
+  assert.deepEqual(fs.readdirSync(top).sort(), ["new", "was"]);
+});
+
 test("the removal of a killed run's hidden folder deletes nothing outside it when a folder in it turns into a link while it goes, and leaves one that another user made", { skip: process.platform === "win32" }, () => {
   const out = outDir("swapped");
   const plan = (env = {}, ...preload) => spawnSync(process.execPath, [...preload, CLI, fixture("twoShots"), "--for", "360x640", "--plan", "--out", out], { encoding: "utf8", env: { ...process.env, ...env } });

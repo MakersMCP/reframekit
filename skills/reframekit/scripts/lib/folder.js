@@ -579,11 +579,13 @@ function unwritable(full) {
 // project or an archive brought, or the folder is no longer the one it was. It
 // is asked before any work, and again right before each step that makes, moves
 // or removes something in that folder or around it, as a name can lead to
-// another folder a moment after a look at it (kit lessons 3.35).
+// another folder a moment after a look at it (kit lessons 3.35). Until the run
+// has made a folder there it is asked with `made` false: one above that another
+// run made for its own, and took away again as it failed, is then made anew.
 const wayTo = (dir, files = []) => holdWay(dir, { kit: "reframekit", files: files.filter(Boolean), homeOf });
 
-function mayWrite(dir, way) {
-  const why = way.wrong();
+function mayWrite(dir, way, made = true) {
+  const why = way.wrong({ made });
   if (why) throw new Error(`Cannot write to ${dir}: ${why}`);
 }
 function checkWritable(full, dir, way = wayTo(dir)) {
@@ -1303,7 +1305,7 @@ function openStage(full, { stop = () => {}, shown = full, way = wayTo(full) } = 
   const made = [];
   let stage;
   try {
-    mayWrite(shown, way);
+    mayWrite(shown, way, false);
     makeMissing(full, way, made);
     stage = makeStage(full, shown, way);
   } catch (err) {
