@@ -372,6 +372,8 @@ test("an MPEG-TS whose copy's times ffprobe fails to list, as one the system kil
   const said = {
     killed: ["kill -KILL $$", "ffprobe was killed (SIGKILL), as when the machine runs out of memory"],
     failing: ["echo 'cannot list them' >&2; exit 1", "ffprobe failed: cannot list them"],
+    // As ffprobe itself writes such a line, in color and with the file's name.
+    colored: ["for at do :; done; printf '\\033[48;5;0m\\033[38;5;196m%s: not listed\\n\\033[0m' \"$at\" >&2; exit 1", "ffprobe failed: the copy: not listed"],
   };
   for (const [name, [act, words]] of Object.entries(said)) {
     const out = outDir(`gap-list-${name}`);

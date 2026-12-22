@@ -20,7 +20,7 @@
 
 const fs = require("node:fs");
 const path = require("node:path");
-const { run, failure, refusal, endedBy, openVideo, fromOrigin, shownPicture } = require("./ffmpeg");
+const { run, ownLines, unsaid, failure, refusal, endedBy, openVideo, fromOrigin, shownPicture } = require("./ffmpeg");
 const { wayIn } = require("./folder");
 
 const LONG_SIDE = 128;
@@ -481,9 +481,10 @@ function briefPicture(scd, info) {
 // The frames of the first output that -progress counted, from its last
 // block, or null when there is none.
 function countedFrames(stderr) {
-  const end = stderr.lastIndexOf("progress=end");
+  const told = unsaid(stderr);
+  const end = told.lastIndexOf("progress=end");
   if (end < 0) return null;
-  const counts = [...stderr.slice(0, end).matchAll(/^frame=(\d+)\r?$/gm)];
+  const counts = [...told.slice(0, end).matchAll(/^frame=(\d+)\r?$/gm)];
   return counts.length ? Number(counts[counts.length - 1][1]) : null;
 }
 
@@ -666,7 +667,7 @@ async function analyze(file, info, { work, log = () => {}, name = path.basename(
     return b ? Object.assign(new Error(`${name} holds a brief picture under a longer sound`), { brief: b }) : null;
   };
   if (r.code !== 0) {
-    if (!r.signal && /Nothing was written into output file/.test(said) && !refusal(said)) {
+    if (!r.signal && ownLines(said).some((line) => /Nothing was written into output file/.test(line)) && !refusal(said)) {
       const scored = scoresOf(path.join(work, "scd.txt"));
       const b = brief(scored);
       if (b) throw b;

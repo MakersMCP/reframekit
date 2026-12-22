@@ -11,7 +11,7 @@
 
 const fs = require("node:fs");
 const path = require("node:path");
-const { run, mustRun, unfinished, SHORT_FILE, opening, pickEncoder, probe, failure, refusal, endedBy, openVideo, fromOrigin, shownPicture } = require("./ffmpeg");
+const { run, mustRun, unfinished, SHORT_FILE, opening, pickEncoder, probe, failure, refusal, saidBy, endedBy, openVideo, fromOrigin, shownPicture } = require("./ffmpeg");
 const { wayIn, NEW } = require("./folder");
 const { windowPath, windowOf } = require("./plan");
 const { shapeOf, OWNERS } = require("./places");
@@ -272,7 +272,7 @@ async function measureLoudness(file, info, { end, lufs, work }) {
   if (!info.audio) return null;
   const chain = [`asetpts=PTS-${fromOrigin(info)}/TB`, ...(end ? [`atrim=end=${end.toFixed(4)}`] : []), "aformat=channel_layouts=stereo", `loudnorm=I=${lufs}:TP=-1:LRA=11:print_format=json`].join(",");
   const r = await mustRun(["-nostats", "-loglevel", "info", ...openVideo(info, file), "-vn", "-sn", "-dn", "-map", `0:${info.audio.index}`, "-af", chain, "-f", "null", "-"], "Measuring the sound", { cwd: work });
-  const m = /\{\s*"input_i"[\s\S]*?\}/.exec(r.stderr.slice(r.stderr.lastIndexOf('"input_i"') - 20));
+  const m = /\{\s*"input_i"[\s\S]*?\}/.exec(saidBy("loudnorm", r.stderr));
   if (!m) throw new Error("Measuring the sound: loudnorm printed no measurement");
   const raw = JSON.parse(m[0]);
   const num = (k) => (/inf/.test(String(raw[k])) ? -Infinity : Number(raw[k]));
@@ -289,12 +289,13 @@ async function measureLoudness(file, info, { end, lufs, work }) {
 // probe() says of one an earlier run left; the run's own are MP4s.
 async function loudnessOf(file, work, what = path.basename(file), info = { file, demuxer: "mov" }) {
   const r = await run(["-hide_banner", "-nostdin", "-nostats", "-loglevel", "info", ...opening(info), "-vn", "-sn", "-dn", "-af", "ebur128=peak=true:framelog=verbose", "-f", "null", "-"], { cwd: work, held: info.held });
-  const at = r.stderr.lastIndexOf("Integrated loudness:");
+  const summary = saidBy("ebur128", r.stderr);
+  const at = summary.indexOf("Integrated loudness:");
   if (r.code !== 0 || at < 0) {
     const said = failure(r.stderr);
     throw new Error(`Measuring the sound of ${what}: ffmpeg ${r.signal ? endedBy(r.signal) : r.code !== 0 ? `failed${said ? `: ${said}` : ""}` : "printed no loudness"}`);
   }
-  const tail = r.stderr.slice(at);
+  const tail = summary.slice(at);
   const read = (label) => {
     const m = new RegExp(`${label}:\\s*(-?inf|-?[\\d.]+)`).exec(tail);
     return m ? (/inf/.test(m[1]) ? -Infinity : Number(m[1])) : null;
@@ -434,14 +435,9 @@ async function encodeSound(job, ctx) {
     const graph = audioGraph(job, ctx, job.measured, ceiling, aim);
     const r = await mustRun(["-nostats", "-loglevel", "info", ...openVideo(info), "-filter_complex", graph, "-map", "[a]", "-c:a", "aac", "-b:a", String(job.audioBitrate), "-ar", "48000", "-ac", "2", "-movflags", "+faststart+negative_cts_offsets", "-use_editlist", "0", "-t", end.toFixed(4), "-y", name], `Setting the sound of ${job.file}`, { cwd: work, wrote: path.join(work, name) });
     // loudnorm says how it went at the end of what it printed, in a pass
-    // that has it: sound too quiet to set goes without it (audioGraph()),
-    // and the words there then are a title's or another tag's of the video.
-    let normalization = null;
-    const at = loudnormInput(job.measured, ceiling, aim) ? r.stderr.lastIndexOf('"normalization_type"') : -1;
-    if (at >= 0) {
-      const m = /"normalization_type"\s*:\s*"(\w+)"/.exec(r.stderr.slice(at));
-      if (m) normalization = m[1];
-    }
+    // that has it: sound too quiet to set goes without it (audioGraph()).
+    const m = loudnormInput(job.measured, ceiling, aim) && /"normalization_type"\s*:\s*"(\w+)"/.exec(saidBy("loudnorm", r.stderr));
+    const normalization = m ? m[1] : null;
     const loudness = await loudnessOf(path.join(work, name), work, job.file);
     const t = { name, normalization, loudness, ceiling, aim, tries: attempt };
     tries.push(t);

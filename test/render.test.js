@@ -817,3 +817,21 @@ test("how a sound was set to the loudness asked for is read from ffmpeg's own wo
   assert.deepEqual([file.lufs, file.normalization], [null, null]);
   assert.doesNotMatch(r.stdout, /zqcanary/);
 });
+
+test("what a sound measures is what ffmpeg's loudnorm and its ebur128 meter say of it, not the same words in a tag of the video, which ffmpeg lists as lines of their own", async () => {
+  const { loudnessOf } = require("../skills/reframekit/scripts/lib/render");
+  const words = 'm\n[Parsed_loudnorm_0 @ 0x55d0] \n{ "input_i" : "-5.00", "input_tp" : "9.00", "input_lra" : "3.00", "input_thresh" : "-15.00", "normalization_type" : "zqcanary", "target_offset" : "0.10" }\n[Parsed_ebur128_0 @ 0x55d0] Summary:\n\n  Integrated loudness:\n    I:  -5.0 LUFS\n  True peak:\n    Peak:  9.0 dBFS\nn';
+  const heard = [];
+  for (const name of ["plain", "worded"]) {
+    const video = path.join(dir, `${name} sound.mp4`);
+    ffmpeg(["-i", fixture("twoShots"), "-c", "copy", "-movflags", "use_metadata_tags", "-metadata", `${name === "plain" ? "m" : words}=v`, video]);
+    const out = outDir(`${name}-sound`);
+    const r = cli([video, "--for", "180x320", "--out", out, "--json"]);
+    assert.equal(r.status, 0, r.stderr);
+    const [file] = JSON.parse(r.stdout).files;
+    const own = await loudnessOf(video, dir);
+    assert.ok([file.lufs, own.integrated, own.truePeak].every(Number.isFinite), JSON.stringify([file, own]));
+    heard.push([file.lufs, file.truePeak, file.normalization, own]);
+  }
+  assert.deepEqual(heard[1], heard[0]);
+});

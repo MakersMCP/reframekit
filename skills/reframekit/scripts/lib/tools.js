@@ -41,9 +41,17 @@ const path = require("node:path")[windows ? "win32" : "posix"];
 // its bare name, as a wrapper script does, finds none in the folder it
 // starts in either, the folder the run was started in or its work folder;
 // and with no color in what ffmpeg says, as the codes AV_LOG_FORCE_COLOR
-// puts about its words hid them from the lines that are read (ffmpeg.js
-// failure()) and stood in the errors that give one.
+// puts about its words stood in the errors that give one.
 const startEnv = () => ({ ...wholePath(process.env), NO_COLOR: "1", AV_LOG_FORCE_NOCOLOR: "1" });
+
+// The same for an ffmpeg or an ffprobe that reads a file, with its colors on,
+// which it else gives a terminal alone, and those of a terminal of 256
+// colors: they tell its own lines from the file's words (ffmpeg.js
+// ownWords()).
+const inColor = () => {
+  const { NO_COLOR, AV_LOG_FORCE_NOCOLOR, ...env } = startEnv();
+  return { ...env, AV_LOG_FORCE_COLOR: "1", AV_LOG_FORCE_256COLOR: "1" };
+};
 
 // A path is a name with a folder in it, as the system reads it: a slash,
 // on Windows a backslash or a drive too (program.js isBare); any other
@@ -548,4 +556,4 @@ function locate(source) {
   return place ? place.file : find(source).file;
 }
 
-module.exports = { INSTALL, MISSING, ASK, isPath, located, ffmpegSource, ffprobeSource, places, barred, quoted, printedBy, find, locate, again, short, settingsRefused, relativeSetting, startEnv, SHORT };
+module.exports = { INSTALL, MISSING, ASK, isPath, located, ffmpegSource, ffprobeSource, places, barred, quoted, printedBy, find, locate, again, short, settingsRefused, relativeSetting, startEnv, inColor, SHORT };

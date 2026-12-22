@@ -495,6 +495,22 @@ test("an MP4 whose index ffprobe cannot read is told by ffprobe's words alone, n
         }
       }
     }
+    // In the colors ffprobe is started with, a line that a line break in the
+    // file's own words starts is none of ffprobe's.
+    const [from, warning, error] = [207, 226, 196].map((n) => (text) => `\x1b[48;5;0m\x1b[38;5;${n}m${text}\x1b[0m`);
+    const kind = from("[matroska,webm @ 0x1] ") + warning("Unknown EBML doctype 'x\nNo such file or directory\n'\n");
+    const saidOf = (lines) => {
+      fs.writeFileSync(standIn, '#!/bin/sh\n[ "$AV_LOG_FORCE_COLOR$AV_LOG_FORCE_256COLOR-$AV_LOG_FORCE_NOCOLOR$NO_COLOR" = 11- ] && cat "$(dirname "$0")/said.txt" >&2\nexit 1\n');
+      fs.writeFileSync(path.join(folder, "said.txt"), lines);
+      try {
+        probe(notes, "notes.mp4");
+      } catch (err) {
+        return err.message;
+      }
+      return "no error";
+    };
+    assert.equal(saidOf(kind + error(`${notes}: Invalid data found when processing input\n`)), "Cannot read notes.mp4: it is cut short or damaged, or holds what ffmpeg does not read");
+    assert.equal(saidOf(error(`${notes}: Not yet implemented\n`) + kind), "Cannot read notes.mp4: [matroska,webm @ 0x1] Unknown EBML doctype 'x");
   } finally {
     if (was === undefined) delete process.env.FFPROBE_PATH;
     else process.env.FFPROBE_PATH = was;

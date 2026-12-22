@@ -19,7 +19,7 @@ const { escaped, terminal } = require("./text");
 // work, and what a run says of one it cannot start. ASK is the longest a
 // run of either may take that only says what it is or what it has
 // (-version, -filters, -encoders).
-const { MISSING, ASK, SHORT, ffmpegSource, ffprobeSource, find, locate, again, startEnv } = require("./tools");
+const { MISSING, ASK, SHORT, ffmpegSource, ffprobeSource, find, locate, again, startEnv, inColor } = require("./tools");
 
 // What checkTools() found, for the variables, the PATH and the folder the
 // run was started in that it found it with: every later run of ffmpeg and
@@ -244,19 +244,58 @@ const REFUSED = new RegExp(`(?:^|: )(${REASONS})$|\\((${REASONS})\\)$`, "i");
 // why it failed.
 const CLOSING = /^(Conversion failed!|Exiting normally|(frame|size|video|audio)[=:]|Press \[q\])|Task finished with error code|Terminating thread with return code/;
 
-// The lines of a run's stderr that are ffmpeg's own words, each without
-// the [muxer @ 0x...] it can start with. Left out is the description it
-// gives of each file it opens: the Input # and Output # lines, which name
-// the file, and the lines indented under them, which give its streams and
-// its metadata (a title, a line of a title that has several, a comment, a
-// chapter's name). So the words of a file's name or of its tags, as a
-// video titled "File too large? Here is how to fit any video", are never
-// taken for what ffmpeg says.
-const ownLines = (stderr) =>
-  String(stderr || "")
+// The colors of what ffmpeg and ffprobe say, which each that reads a file
+// is started with (tools.js inColor()): a warning or an error starts with
+// two codes, for what is behind its letters and for the letters, and the
+// [name @ 0x...] before a message has two of its own. No word of the file
+// can start a line so, as they print the escape character of a code as a ?
+// in a message, and give the file's streams and tags no color. The codes
+// tell a line of theirs from one that a line break in the file's words
+// starts, as in the key of a tag, the language of a track or the kind a
+// Matroska file gives for itself.
+const COLOR = /\x1b\[[\d;]*m/g;
+const CODES = String.raw`\x1b\[48;5;\d+m\x1b\[38;5;\d+m`;
+const COLORED = new RegExp(String.raw`^(?:\x1b\[0m)?${CODES}`, "m");
+const OWN = new RegExp(String.raw`^(?:\x1b\[0m)?${CODES}(?:\[[^\x1b\]]*\] \x1b\[0m|(?!\[))`);
+const plain = (text) => String(text || "").replace(COLOR, "");
+
+// The lines of a run's stderr that are ffmpeg's own words, without their
+// colors. Where nothing in it has one, as from a script in ffmpeg's place
+// that hands none on, they are the lines at the left edge, but for the
+// Input # and Output # lines, which name a file: the lines indented under
+// them give its streams and its metadata (a title, a line of a title that
+// has several, a comment, a chapter's name). So the words of a file's name
+// or of its tags, as a video titled "File too large? Here is how to fit any
+// video", are never taken for what ffmpeg says.
+function ownWords(stderr) {
+  const said = String(stderr || "");
+  const own = COLORED.test(said) ? (line) => OWN.test(line) : (line) => !/^\s/.test(line) && !/^(Input|Output) #\d+, /.test(line);
+  return said
     .split(/\r?\n|\r/)
-    .filter((line) => line.trim() && !/^\s/.test(line) && !/^(Input|Output) #\d+, /.test(line))
-    .map((line) => line.trim().replace(/^(\[[^\]]* @ 0x[0-9a-f]+\]\s*)+/i, ""));
+    .filter(own)
+    .map((line) => plain(line).trim())
+    .filter(Boolean);
+}
+// Each of them without the [muxer @ 0x...] it can start with.
+const ownLines = (stderr) =>
+  ownWords(stderr)
+    .map((line) => line.replace(/^(\[[^\]]* @ 0x[0-9a-f]+\]\s*)+/i, ""))
+    .filter(Boolean);
+
+// What a filter of a run, such as loudnorm, said last on its stderr, after
+// the [Parsed_loudnorm_0 @ 0x...] it starts with; "" when it said nothing,
+// as of sound that has no block. The tags of the video, which ffmpeg lists
+// there too, can hold the same words.
+function saidBy(filter, stderr) {
+  const said = String(stderr || "");
+  const [on, off] = COLORED.test(said) ? [String.raw`(?:\x1b\[0m)?${CODES}`, String.raw`\x1b\[0m`] : ["", ""];
+  const last = [...said.matchAll(new RegExp(String.raw`^${on}\[Parsed_${filter}_\d+ @ [^\]\r\n]+\] ${off}`, "gm"))].pop();
+  return last ? plain(said.slice(last.index + last[0].length)) : "";
+}
+
+// A run's stderr without what ffmpeg said there: the lines of -progress.
+const SAID = new RegExp(String.raw`${CODES}[\s\S]*?\x1b\[0m`, "g");
+const unsaid = (stderr) => String(stderr || "").replace(SAID, "");
 
 // What the system refused, as ffmpeg's line gives it ("No space left on
 // device"), and its code (ENOSPC); null when the line gives no such
@@ -330,7 +369,7 @@ function run(args, { cwd, timeout = 0, onLine, onStdout, collect = false, keep =
       reject(startFailed(tool, err));
     };
     try {
-      child = spawn(tool, args, { cwd: cwd && wayIn(cwd), stdio: ["ignore", "pipe", "pipe", ...(held ? held.fds : [])], env: startEnv() });
+      child = spawn(tool, args, { cwd: cwd && wayIn(cwd), stdio: ["ignore", "pipe", "pipe", ...(held ? held.fds : [])], env: inColor() });
     } catch (err) {
       failed(err);
       return;
@@ -412,7 +451,7 @@ async function mustRun(args, what, { wrote = null, ...options } = {}) {
   const short = unfinished(r, wrote);
   if (r.code !== 0 || short) {
     const said = short && !refusal(r.stderr) ? SHORT_FILE : failure(r.stderr);
-    throw Object.assign(new Error(`${what}: ffmpeg ${r.signal ? endedBy(r.signal) : `failed${said ? `: ${said}` : ""}`}`), { stderr: r.stderr, refused: r.signal ? null : refusal(r.stderr), signal: r.signal || null });
+    throw Object.assign(new Error(`${what}: ffmpeg ${r.signal ? endedBy(r.signal) : `failed${said ? `: ${said}` : ""}`}`), { stderr: plain(r.stderr), refused: r.signal ? null : refusal(r.stderr), signal: r.signal || null });
   }
   return r;
 }
@@ -485,15 +524,15 @@ const opening = (info, file = info.file) => {
   return [...(info.skip ? ["-skip_initial_bytes", String(info.skip)] : []), "-f", info.demuxer, "-i", info.held ? info.held.at : path.resolve(file)];
 };
 
-// The last line a program wrote on the file it opened as one of `names`,
-// for a reason that names the file itself: without those names, wherever
-// they stand, and the colon after one, cut, as a line can hold what the
-// file says, and with its control characters written out (text.js), as it
-// goes into the JSON files and the notes too.
-const reasonIn = (stderr, names) => {
-  const bare = names.reduce((text, name) => text.split(name).join(""), String(stderr || ""));
-  return escaped(cut(lastLine(bare).replace(/^\s*:\s*/, ""), 300));
-};
+// What a program wrote on the file it opened as `at`, without that name,
+// wherever it stands.
+const unnamed = (stderr, at) => String(stderr || "").split(at).join("");
+
+// The last line of its own there, for a reason that names the file itself:
+// without the colon after that name, cut, as a line can hold what the file
+// says, and with its control characters written out (text.js), as it goes
+// into the JSON files and the notes too.
+const reasonIn = (stderr, at) => escaped(cut((ownWords(unnamed(stderr, at)).pop() || "").replace(/^\s*:\s*/, ""), 300));
 
 // What ffprobe says of an MP4 whose index it cannot read, on a line of its
 // own after what logged it, in brackets: ffprobe 4.4, 8 and 9 give the
@@ -530,7 +569,7 @@ function probe(file, name = file, held = null, given = false) {
   const args = ["-v", "error", "-show_format", "-show_streams", "-of", "json", ...opening(opened)];
   const program = ffprobePath();
   debug(program, args, held);
-  const r = spawnSync(program, args, { encoding: "utf8", stdio: ["pipe", "pipe", "pipe", ...(held ? held.fds : [])], timeout: 120_000, maxBuffer: 64 * 1024 * 1024, env: startEnv() });
+  const r = spawnSync(program, args, { encoding: "utf8", stdio: ["pipe", "pipe", "pipe", ...(held ? held.fds : [])], timeout: 120_000, maxBuffer: 64 * 1024 * 1024, env: inColor() });
   // A description longer than the 64 MB taken in, which Node stops
   // ffprobe at: the file's own reason, as a title or a comment of many MB
   // gives it, not a run of ffprobe that failed.
@@ -545,11 +584,10 @@ function probe(file, name = file, held = null, given = false) {
   const lay = layoutOf(held ? held.fd : file);
   if (lay && lay.cut && lay.cut.box === "moov") throw cannot(`it is ${cutText(lay.cut)}`);
   if (r.status !== 0) {
-    // ffprobe's words, without the path it names the file by, so a name
+    // ffprobe's own words, without the path it names the file by, so a name
     // such as "No such file here.mp4" is never read as what it says.
-    const names = [held ? held.at : path.resolve(file), file];
-    const told = String(r.stderr || "");
-    const said = names.reduce((text, one) => text.split(one).join(""), told);
+    const at = held ? held.at : path.resolve(file);
+    const said = ownWords(unnamed(r.stderr, at)).join("\n");
     if (/No such file/i.test(said)) throw cannot("no such file");
     // An ffprobe that has no such demuxer, as none before ffmpeg 9 has the
     // one of an animated WebP.
@@ -571,7 +609,7 @@ function probe(file, name = file, held = null, given = false) {
     if (r.signal) throw cannot(`ffprobe ${endedBy(r.signal)}`);
     if (/Invalid data found|could not find codec/i.test(said)) throw cannot("it is cut short or damaged, or holds what ffmpeg does not read");
     if (/Permission denied/i.test(said)) throw cannot("permission denied");
-    throw cannot(reasonIn(told, names) || "ffprobe failed");
+    throw cannot(reasonIn(r.stderr, at) || "ffprobe failed");
   }
   let info;
   try {
@@ -734,7 +772,7 @@ async function measureLength(info, name = info.file) {
   if (stops(r.signal)) throw Object.assign(new Error(`${name} does not state its length, and ffprobe ${endedBy(r.signal, " while it measured it")}`), { stopped: r.signal });
   if (r.signal) throw cannot(`does not state its length, and ffprobe ${endedBy(r.signal, " while it measured it")}`);
   if (r.code !== 0) {
-    const last = reasonIn(r.stderr, [info.held ? info.held.at : path.resolve(info.file), info.file]);
+    const last = reasonIn(r.stderr, info.held ? info.held.at : path.resolve(info.file));
     throw cannot(`does not state its length, and ffprobe could not measure it: ${last || `ffprobe exited with ${r.code}`}`);
   }
   if (!Number.isFinite(first)) throw cannot("does not state its length, and ffprobe found no packet of its picture or its sound to measure it by");
@@ -851,7 +889,7 @@ async function gapsOf(info, name = info.file) {
   if (r.code !== 0) {
     const what = `Looking for gaps in the copy of ${name}: ffprobe`;
     if (stops(r.signal)) throw Object.assign(new Error(`${what} ${endedBy(r.signal)}`), { stopped: r.signal });
-    const said = lastLine(r.stderr).split(info.file).join("the copy");
+    const said = ownWords(r.stderr.split(info.file).join("the copy")).pop();
     throw new Error(`${what} ${r.signal ? endedBy(r.signal) : `failed${said ? `: ${said}` : ""}`}`);
   }
   const origin = Number.isFinite(info.origin) ? info.origin : 0;
@@ -894,4 +932,4 @@ function pickEncoder() {
   return encoder;
 }
 
-module.exports = { MISSING, ffmpegPath, ffprobePath, checkTools, unanswered, run, mustRun, unfinished, SHORT_FILE, sameGiven, withGiven, opening, probe, measureLength, pickEncoder, rational, ratesOf, lastLine, failure, refusal, endedBy, stops, stopAll, stoppedLately, openVideo, fromOrigin, shownPicture, SHIFT, unindexed, readableCopy, gapsOf };
+module.exports = { MISSING, ffmpegPath, ffprobePath, checkTools, unanswered, run, mustRun, unfinished, SHORT_FILE, sameGiven, withGiven, opening, probe, measureLength, pickEncoder, rational, ratesOf, lastLine, ownLines, saidBy, unsaid, failure, refusal, endedBy, stops, stopAll, stoppedLately, openVideo, fromOrigin, shownPicture, SHIFT, unindexed, readableCopy, gapsOf };

@@ -2248,7 +2248,7 @@ exec "${real}" "$@"
 test("a disk or a quota that fills up as ffmpeg 4.4 writes a file's index, which it ends well, stops the run with the folder named, not the file it left cut short", { skip: process.platform === "win32" }, () => {
   // An ffmpeg that does as 4.4 does there: the encode, the sound or the
   // MPEG-TS's copy is written, then cut to half as a full disk leaves it,
-  // and it says so and ends well.
+  // and it says so, in the colors the kit starts it with, and ends well.
   const bin = outDir("trailer-bin");
   fs.mkdirSync(bin, { recursive: true });
   const real = spawnSync("sh", ["-c", "command -v ffmpeg"], { encoding: "utf8" }).stdout.trim();
@@ -2263,7 +2263,7 @@ case " $* " in *"${marker}"*)
   "${real}" "$@" || exit $?
   for out do :; done
   n=$(wc -c < "$out"); head -c $((n / 2)) "$out" > "$out.cut" && mv "$out.cut" "$out"
-  echo "[mp4 @ 0x55d0a1] Error writing trailer of $out: ${why}" >&2
+  printf '\\033[48;5;0m\\033[38;5;207m[mp4 @ 0x55d0a1] \\033[0m\\033[48;5;0m\\033[38;5;196mError writing trailer of %s: ${why}\\n\\033[0m' "$out" >&2
   exit 0;;
 esac
 exec "${real}" "$@"
@@ -2333,6 +2333,52 @@ test("what ffmpeg says of a file it opens, its name, its title or a chapter's, i
   assert.equal(refusal(full), "ENOSPC");
   assert.equal(refusal(`${described}\nav_interleaved_write_frame(): File too large\nConversion failed!`), "EFBIG");
   assert.equal(failure(`${described}\n[out#0/mp4 @ 0x1] Task finished with error code: -122 (Disk quota exceeded)\nConversion failed!`), "the disk quota is used up");
+});
+
+test("ffmpeg's own lines are told by the colors it is started with, which no word of a file can hold: a line break in a tag, a track's language or a kind starts no line of ffmpeg's, for why a run failed, for what loudnorm measured and for the frames it counted; where nothing has a color, the lines at the left edge count", () => {
+  const { failure, refusal, saidBy } = require("../skills/reframekit/scripts/lib/ffmpeg");
+  const { countedFrames } = require("../skills/reframekit/scripts/lib/analyze");
+  const { inColor } = require("../skills/reframekit/scripts/lib/tools");
+  // As ffmpeg 4.4 to 9 print them for a terminal of 256 colors.
+  const from = (name) => `\x1b[48;5;0m\x1b[38;5;207m[${name} @ 0x55d0] \x1b[0m`;
+  const warning = (text) => `\x1b[48;5;0m\x1b[38;5;226m${text}\n\x1b[0m`;
+  const error = (text) => `\x1b[48;5;0m\x1b[38;5;196m${text}\n\x1b[0m`;
+  const full = "x.mp4: No space left on device";
+  const listed = `Input #0, matroska,webm, from 'a.mkv':\n  Metadata:\n    K\n${full}\nZ : v\n  Stream #0:1(e\n${full}\nz): Audio: aac\n`;
+  const kind = from("matroska,webm") + warning(`Unknown EBML doctype 'x\n${full}\n'`);
+  const why = from("aac") + error("Too many bits per frame requested");
+  for (const told of [listed + why, kind + why, listed + kind + why + "Conversion failed!\n"]) assert.deepEqual([failure(told), refusal(told)], ["Too many bits per frame requested", null]);
+  // Its own word on a full disk, by itself, behind one name or two.
+  for (const own of [error(`av_interleaved_write_frame(): No space left on device`), from("out#0/mp4") + error("Error writing trailer: No space left on device"), from("vost#0:0") + from("enc:libx264") + error("Error submitting a packet: No space left on device")]) {
+    assert.deepEqual([failure(listed + own), refusal(listed + own)], ["no space is left on the disk", "ENOSPC"]);
+  }
+  assert.equal(failure(listed + from("vist#0:1/aac") + from("dec:aac") + error("Error submitting packet to decoder")), "Error submitting packet to decoder");
+  // What a filter said last, not what a tag says it did.
+  const measured = '{\n\t"input_i" : "-23.00"\n}\n';
+  const title = '  title : x\n[Parsed_loudnorm_0 @ 0x55d0] \n{ "input_i" : "-5.00" }\n';
+  assert.equal(saidBy("loudnorm", title + from("Parsed_loudnorm_0") + "\nfirst\n" + from("Parsed_loudnorm_2") + "\n" + measured), `\n${measured}`);
+  assert.equal(saidBy("loudnorm", title + from("Parsed_ebur128_0") + "Summary:\n"), "");
+  assert.equal(saidBy("ebur128", title + from("Parsed_ebur128_0") + "Summary:\n"), "Summary:\n");
+  // The frames -progress counted, where a message stands right before its
+  // block or in the middle of it.
+  const block = (n, end) => `frame=${n}\nfps=0.00\nprogress=${end}\n`;
+  assert.equal(countedFrames(block(4, "continue") + from("h264") + error("a\nframe=9\nprogress=end") + block(5, "end")), 5);
+  assert.equal(countedFrames(block(4, "continue") + from("h264") + block(6, "end") + error("frame=9\nprogress=end")), 6);
+  // From a script in ffmpeg's place that hands no color on.
+  assert.equal(refusal(`${listed.replaceAll(full, "words")}[mp4 @ 0x1] Error writing trailer of x.mp4: No space left on device`), "ENOSPC");
+  assert.equal(saidBy("loudnorm", `[Parsed_loudnorm_0 @ 0x1] \n${measured}`), `\n${measured}`);
+  assert.equal(countedFrames(block(4, "continue") + block(5, "end")), 5);
+  const was = { ...process.env };
+  try {
+    Object.assign(process.env, { NO_COLOR: "1", AV_LOG_FORCE_NOCOLOR: "1" });
+    const { NO_COLOR, AV_LOG_FORCE_NOCOLOR, AV_LOG_FORCE_COLOR, AV_LOG_FORCE_256COLOR } = inColor();
+    assert.deepEqual([NO_COLOR, AV_LOG_FORCE_NOCOLOR, AV_LOG_FORCE_COLOR, AV_LOG_FORCE_256COLOR], [undefined, undefined, "1", "1"]);
+  } finally {
+    for (const name of ["NO_COLOR", "AV_LOG_FORCE_NOCOLOR"]) {
+      if (was[name] === undefined) delete process.env[name];
+      else process.env[name] = was[name];
+    }
+  }
 });
 
 test("a video whose name, title, comment or chapter holds the words of a full disk or a file too large renders, with its sound and without", () => {
@@ -2474,6 +2520,38 @@ test("a key of a video's own tags, or a track's language, that holds ffmpeg's li
     assert.equal(r.status, 0, `${path.basename(video)}: ${r.stderr}`);
     assert.ok(fs.existsSync(path.join(out, "180x320.mp4")), path.basename(video));
   }
+});
+
+test("a video whose sound ffmpeg cannot decode is said to be that, though the language of its track holds ffmpeg's line on a full disk", () => {
+  const file = path.join(dir, "worded sound.mkv");
+  const words = "e\nav_interleaved_write_frame(): No space left on device\nz";
+  const stands = "q".repeat(words.length);
+  ffmpeg(["-i", fixture("twoShots"), "-c", "copy", "-write_crc32", "0", "-metadata:s:a:0", `language=${stands}`, file]);
+  const bytes = fs.readFileSync(file);
+  bytes.write(words, bytes.indexOf(stands), "latin1");
+  // Every block of the sound, but for the 4 bytes a block starts with and
+  // their place, which the next block is found by, is written over.
+  const blocks = JSON.parse(spawnSync("ffprobe", ["-v", "error", "-select_streams", "a", "-show_entries", "packet=pos,size", "-of", "json", file], { encoding: "utf8" }).stdout).packets;
+  assert.ok(blocks.length > 50);
+  for (const { pos, size } of blocks) bytes.fill(0xff, Number(pos) + 7, Number(pos) + Number(size));
+  fs.writeFileSync(file, bytes);
+  const out = outDir("worded-sound");
+  const r = cli([file, "--for", "180x320", "--out", out]);
+  assert.equal(r.status, 1, r.stderr);
+  assert.match(r.stderr, /^reframekit: Measuring the sound: ffmpeg failed: (?!.*No space).+$/m);
+  assert.doesNotMatch(r.stderr, /no space is left|\x1b/);
+  assert.ok(!fs.existsSync(out));
+});
+
+test("a word of the video in a message of ffmpeg's does not say why its picture could not be read, and what a failed ffmpeg wrote is kept without its colors", { skip: process.platform === "win32" ? "the stand-in is a shell script" : false }, async () => {
+  const standIn = path.join(fs.mkdtempSync(path.join(dir, "worded-picture-")), "ffmpeg");
+  fs.writeFileSync(standIn, `#!/bin/sh\ncase "$*" in *scdet*) printf '\\033[48;5;0m\\033[38;5;196mUnknown kind x\\nNothing was written into output file\\n\\033[0m' >&2; exit 1;; esac\nexec "${realTool("ffmpeg")}" "$@"\n`);
+  fs.chmodSync(standIn, 0o755);
+  const out = outDir("worded-picture");
+  const r = cli([fixture("twoShots"), "--for", "180x320", "--plan", "--out", out], { env: { ...process.env, FFMPEG_PATH: standIn, FFPROBE_PATH: realTool("ffprobe") } });
+  assert.deepEqual([r.status, r.stderr.split("\n").at(-2)], [1, "reframekit: Reading the picture failed: Unknown kind x"]);
+  const { mustRun } = require("../skills/reframekit/scripts/lib/ffmpeg");
+  await assert.rejects(mustRun(["-i", path.join(dir, "none.mp4"), "-f", "null", "-"], "Reading"), (err) => /No such file/.test(err.stderr) && !err.stderr.includes("\x1b"));
 });
 
 test("a file ffmpeg wrote short of its end, though it ended well and said nothing, as ffmpeg 4.4 does for some files when the disk fills up, stops the run in words that say so, and the folder stays as it was", { skip: process.platform === "win32" ? "the stand-in is a shell script" : false }, () => {
