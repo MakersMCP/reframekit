@@ -8,6 +8,7 @@
 // that make no box follow its last one.
 
 const fs = require("node:fs");
+const { ofFile } = require("./given");
 
 // The boxes inside buf[from, to), each whole within it: { type, start,
 // end } of its contents. A box that runs past its parent ends the list.
@@ -235,14 +236,18 @@ const LISTED = 1000;
 // and `partial` whether the walk stopped at MOST before the end of the
 // file. null when the file cannot be read as boxes at all. `file` is its
 // path, or its descriptor for one held open (media.js hold()), which stays
-// open.
+// open. What is no regular file is none: a named pipe that came to the name
+// since the last look at it would have held the run up for good (given.js
+// ofFile()).
 function layoutOf(file) {
-  let fd = file;
+  if (typeof file === "number") return layoutIn(file);
   try {
-    if (typeof file !== "number") fd = fs.openSync(file, "r");
+    return ofFile(file, layoutIn);
   } catch {
     return null;
   }
+}
+function layoutIn(fd) {
   try {
     const size = fs.fstatSync(fd).size;
     const order = [];
@@ -384,8 +389,6 @@ function layoutOf(file) {
     };
   } catch {
     return null;
-  } finally {
-    if (fd !== file) fs.closeSync(fd);
   }
 }
 

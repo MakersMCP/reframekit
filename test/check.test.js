@@ -1196,3 +1196,35 @@ test("a file's name, its place and its label as a formats.json gives them stand 
   assert.match(report, /\\<img src=x\\> \\\[go\\\]\(e\.vil\) \\\*em\\\* \\\\x1b\\\]0;zqTITLE\\\\x07 end/);
   assert.doesNotMatch(report, /(^|[^\\])<img|(^|[^\\])\[go/);
 });
+
+test("a named pipe that comes to a file's name once the check has looked at it holds neither the reading of its boxes nor that of a program's first line", { skip: process.platform === "win32" }, () => {
+  const home = outDir("late-pipe");
+  fs.mkdirSync(home, { recursive: true });
+  const pipe = path.join(home, "film.mp4");
+  assert.equal(spawnSync("mkfifo", [pipe]).status, 0);
+  const lib = (name) => JSON.stringify(require.resolve(`../skills/reframekit/scripts/lib/${name}`));
+  // In a process of its own, as an open of a pipe waits in the system, where
+  // no signal but a kill reaches it.
+  const node = (script) => spawnSync(process.execPath, ["-e", script], { encoding: "utf8", timeout: 10_000, killSignal: "SIGKILL" });
+  const boxes = node(`process.stdout.write(String(require(${lib("mp4")}).layoutOf(${JSON.stringify(pipe)})));`);
+  assert.deepEqual([boxes.signal, boxes.stdout], [null, "null"], boxes.stderr);
+  // A program that is a file as the kit looks at it, and a pipe once the
+  // system could not start it.
+  const program = path.join(home, "ffmpeg");
+  fs.writeFileSync(program, "#!/nowhere/sh\n", { mode: 0o755 });
+  const started = node(`const fs = require("node:fs");
+const cp = require("node:child_process");
+cp.spawnSync = () => {
+  fs.renameSync(${JSON.stringify(pipe)}, ${JSON.stringify(program)});
+  return { error: Object.assign(new Error("spawnSync ENOENT"), { code: "ENOENT", syscall: "spawnSync" }), pid: 0, status: null, signal: null, stdout: "", stderr: "" };
+};
+process.env.FFMPEG_PATH = ${JSON.stringify(program)};
+const { find, ffmpegSource } = require(${lib("tools")});
+try {
+  find(ffmpegSource());
+} catch (err) {
+  process.stdout.write(err.message);
+}`);
+  assert.equal(started.signal, null, started.stderr);
+  assert.match(started.stdout, /did not run as ffmpeg: the system could not start it, as an interpreter or a loader it needs is not there\. /);
+});
