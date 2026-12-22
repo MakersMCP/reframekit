@@ -343,6 +343,31 @@ test("the earlier run or check a folder holds is named in a refusal cut as a val
   }
 });
 
+test("two videos that a refusal tells apart are named by their whole paths where their names read the same: a video moved, with a link left in its place, two in folders whose long names start alike, and one that an old check.json gives by its name alone", { skip: process.platform === "win32" ? "making a link takes more rights on Windows" : false }, () => {
+  const here = fs.realpathSync(fs.mkdtempSync(path.join(dir, "same-names-")));
+  const long = "x".repeat(110);
+  for (const sub of ["kept", path.join(long, "a"), path.join(long, "b")]) fs.mkdirSync(path.join(here, sub), { recursive: true });
+  for (const at of ["film.mp4", path.join(long, "a", "film.mp4"), path.join(long, "b", "film.mp4")]) fs.copyFileSync(fixture("twoShots"), path.join(here, at));
+  const plan = (video, out) => cli([video, "--for", "360x640", "--plan", "--out", out], { cwd: here });
+  const check = (video, out) => cli(["check", video, "--for", "youtube", "--out", out], { cwd: here });
+  const refused = (r, said) => assert.deepEqual([r.status, r.stderr], [1, `reframekit: ${said}\n`]);
+  for (const [run, video, out] of [[plan, "film.mp4", "plan"], [check, "film.mp4", "checks"], [plan, `${long}/a/film.mp4`, "long-plan"], [check, `${long}/a/film.mp4`, "long-checks"]]) {
+    const r = run(video, out);
+    assert.equal(r.status, 0, r.stderr);
+  }
+  fs.renameSync(path.join(here, "film.mp4"), path.join(here, "kept", "film.mp4"));
+  fs.symlinkSync("kept/film.mp4", path.join(here, "film.mp4"));
+  refused(plan("film.mp4", "plan"), `plan holds a run for ${here}/film.mp4, not for ${here}/kept/film.mp4. Pick another folder with --out.`);
+  refused(check("film.mp4", "checks"), `checks holds the check of ${here}/film.mp4, not of ${here}/kept/film.mp4. Give --out another folder.`);
+  refused(plan(`${long}/b/film.mp4`, "long-plan"), `long-plan holds a run for ${here}/${long}/a/film.mp4, not for ${here}/${long}/b/film.mp4. Pick another folder with --out.`);
+  refused(check(`${long}/b/film.mp4`, "long-checks"), `long-checks holds the check of ${here}/${long}/a/film.mp4, not of ${here}/${long}/b/film.mp4. Give --out another folder.`);
+  // Named as they are where the names tell them apart, a link or not.
+  refused(plan("kept/film.mp4", "plan"), "plan holds a run for film.mp4, not for kept/film.mp4. Pick another folder with --out.");
+  fs.mkdirSync(path.join(here, "old"));
+  fs.writeFileSync(path.join(here, "old", "check.json"), JSON.stringify({ reframekit: "0.1.0", results: [{ file: "film.mp4" }, { file: "other.mp4" }] }));
+  refused(check("film.mp4", "old"), `old holds the check of film.mp4, not of ${here}/kept/film.mp4. Give --out another folder.`);
+});
+
 test("a video made again in its place keeps its folder, and the files made before it changed are said to be so", () => {
   const here = outDir("remade");
   fs.mkdirSync(here, { recursive: true });

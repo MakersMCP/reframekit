@@ -55,6 +55,7 @@ const { holdWay } = require("./links");
 const { homeOf } = require("./given");
 const { parsed } = require("./json");
 const { NAMES } = require("./places");
+const { PATH_MOST } = require("./paths");
 const { notFile } = require("./errors");
 
 const STAGE = ".reframekit-";
@@ -1009,18 +1010,30 @@ const idOf = (file) => {
   }
 };
 
+// How a refusal names two videos that are not one, each { name, at }: by
+// name, or, where the two read the same so, by where each is, as for a link
+// that leads to another video than it did, or for two paths alike as far as
+// a refusal shows them. Each is cut, by name as a refusal cuts a value of
+// the parameters, as the folder's own files give the first, and one written
+// by hand can make it 100 KB long.
+const apart = (...videos) => {
+  const names = videos.map(({ name }) => cut(name));
+  return new Set(names).size > 1 ? names : videos.map(({ at }) => cut(at, PATH_MOST));
+};
+
 // When the run a folder holds is of another video than `video`: that
 // video and this one, as the refusal names them, else null. The run's
 // video by where it is, so a film.mp4 of another folder is another video;
-// a run that recorded only the name, by its name. Each is cut as a
-// refusal cuts a value of the parameters, as the folder's own files give
-// the first, and a crop.json written by hand can make it 100 KB long.
+// a run that recorded only the name, by its name.
 function otherVideo(run, full, video) {
   const other = run.file ? run.file !== pathFrom(full, video) : Boolean(run.video) && run.video !== path.basename(video);
   if (!other) return null;
-  const was = run.file ? path.relative(process.cwd(), path.resolve(real(full), run.file)) || run.file : run.video;
-  const now = run.file ? path.relative(process.cwd(), path.resolve(video)) || video : path.basename(video);
-  return { was: cut(was), now: cut(now) };
+  const at = run.file ? path.resolve(real(full), run.file) : run.video;
+  const [was, now] = apart(
+    { name: run.file ? path.relative(process.cwd(), at) || run.file : at, at },
+    { name: run.file ? path.relative(process.cwd(), path.resolve(video)) || video : path.basename(video), at: real(video) },
+  );
+  return { was, now };
 }
 
 // Whether the crop.json given (`crop`) is the one in the folder `full`, or
@@ -1867,4 +1880,4 @@ function finishStage(rec, remove = [], folder = null) {
   unguard();
 }
 
-module.exports = { slug, defaultOut, digestOf, handMade, survey, claim, wouldClaim, checkWritable, unwritable, wayTo, WHY, CHECKS, SYSTEM, SIGNALS, guard, turn, openStage, wayIn, sure, NEW, finishStage, drop, sweep, halfChanged, placeOf, undoneNotes, withNotes, running, startOf, holds, going, readText, readGiven, readJson, readOwner, LINK, LINKED, isLink, marked, printOf, printOfBytes, sizeOf, folded, pathFrom, fromStart, real, idOf, reportWritten, makeMissing, removeMade, hold, letGo, into, through, reach, SHEET, STAGE };
+module.exports = { slug, defaultOut, digestOf, handMade, survey, claim, wouldClaim, checkWritable, unwritable, wayTo, WHY, CHECKS, SYSTEM, SIGNALS, guard, turn, openStage, wayIn, sure, NEW, finishStage, drop, sweep, halfChanged, placeOf, undoneNotes, withNotes, running, startOf, holds, going, readText, readGiven, readJson, readOwner, LINK, LINKED, isLink, marked, printOf, printOfBytes, sizeOf, folded, pathFrom, fromStart, real, apart, idOf, reportWritten, makeMissing, removeMade, hold, letGo, into, through, reach, SHEET, STAGE };

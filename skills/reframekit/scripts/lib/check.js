@@ -13,7 +13,7 @@ const crypto = require("node:crypto");
 const { probe, measureLength, sameGiven, withGiven } = require("./ffmpeg");
 const { SOURCES, placeFor, parsePlaces, NAMES, PLACES, shapeOf, safeAreaFor } = require("./places");
 const { readCaptions, boxesFor } = require("./captions");
-const { slug, readJson, readText, marked, pathFrom, real, unwritable, wayTo, reportWritten, makeMissing, removeMade, hold: holdFolder, letGo, into, through, reach, halfChanged, turn, WHY, LINK, LINKED, isLink } = require("./folder");
+const { slug, readJson, readText, marked, pathFrom, real, apart, unwritable, wayTo, reportWritten, makeMissing, removeMade, hold: holdFolder, letGo, into, through, reach, halfChanged, turn, WHY, LINK, LINKED, isLink } = require("./folder");
 const { layoutOf, cutText, strayText, MOST } = require("./mp4");
 const { hold } = require("./media");
 const { parsed, whereItBreaks, toJson } = require("./json");
@@ -198,10 +198,10 @@ function otherCheck(dir, target, out = null) {
   const earlier = readJson(path.join(dir, "check.json"));
   if (!marked(earlier) || checkOf(earlier, dir, target)) return null;
   const shown = (file) => path.relative(process.cwd(), file) || file;
-  const was = typeof earlier.checked === "string" ? shown(path.resolve(real(dir), earlier.checked)) : String((Array.isArray(earlier.results) && earlier.results[0] && earlier.results[0].file) || "another file");
-  // Cut as a refusal cuts a value of the parameters: check.json gives the
-  // first, and one written by hand can make it 100 KB long.
-  return `${out || shown(dir)} holds the check of ${cut(was)}, not of ${cut(shown(path.resolve(target)))}. Give --out another folder.`;
+  const known = typeof earlier.checked === "string";
+  const at = known ? path.resolve(real(dir), earlier.checked) : String((Array.isArray(earlier.results) && earlier.results[0] && earlier.results[0].file) || "another file");
+  const [was, now] = apart({ name: known ? shown(at) : at, at }, { name: shown(path.resolve(target)), at: real(target) });
+  return `${out || shown(dir)} holds the check of ${was}, not of ${now}. Give --out another folder.`;
 }
 
 // Whether a check.json reframekit wrote in `dir` is of `target`: by where
