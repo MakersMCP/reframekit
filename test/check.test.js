@@ -1219,10 +1219,11 @@ test("a file given to a check that is written over while it is measured, or righ
   fs.mkdirSync(home, { recursive: true });
   const file = path.join(home, "film.mp4");
   const { openSync } = fs;
-  // The check opens such a file itself for its first bytes and for its boxes,
-  // once to tell its shape and once for its row, and its boxes a last time for
-  // that row. The change comes after one of these looks, before the next step.
-  for (const look of [2, 5]) {
+  // The check opens such a file itself to know it again (lib/given.js), for its
+  // first bytes and for its boxes, once to tell its shape and once for its row,
+  // and its boxes a last time for that row. The change comes after one of these
+  // looks, before the next step.
+  for (const look of [3, 6]) {
     fs.copyFileSync(fixture("twoShots"), file);
     let looks = 0;
     fs.openSync = (at, ...rest) => {
