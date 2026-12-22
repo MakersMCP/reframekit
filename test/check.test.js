@@ -1332,6 +1332,40 @@ test("a check goes on in no other folder once the one it was started in is moved
   }
 });
 
+// The folder above can be one another run made for its own, failed in and took
+// away again. A run makes it anew, and a check refused.
+test("a check makes the folder above its reports anew where that went while it measured, and says so where something took the place of its own", async () => {
+  const { checkFormats } = require("../skills/reframekit/scripts/lib/check");
+  const top = outDir("check-above");
+  const [above, out] = [path.join(top, "new"), path.join(top, "new", "reports")];
+  fs.mkdirSync(above, { recursive: true });
+  const checked = checkFormats(fixture("twoShots"), { out, version: "0" });
+  fs.rmdirSync(above);
+  await checked;
+  assert.deepEqual(fs.readdirSync(out).sort(), ["CHECK.md", "check.json"]);
+  // A folder that is back under its name by the time the refusal is written is
+  // no reason the way there gives: of each look at the check's own folder, one
+  // finds another there.
+  const { lstatSync } = fs;
+  const said = new Set();
+  for (let n = 1; n < 40; n++) {
+    let looks = 0;
+    fs.lstatSync = (at, ...rest) => {
+      const s = lstatSync(at, ...rest);
+      return at === out && s && typeof s.ino === "bigint" && ++looks === n ? Object.assign(s, { ino: s.ino + 1n }) : s;
+    };
+    try {
+      await checkFormats(fixture("twoShots"), { out, version: "0" });
+    } catch (err) {
+      said.add(err.message);
+    } finally {
+      fs.lstatSync = lstatSync;
+    }
+    if (looks < n) break;
+  }
+  assert.deepEqual([...said], [`Cannot write the check to ${out}: something else took the place of ${out}`]);
+});
+
 test("a check writes its reports into a folder that takes files and gives its user no look at what it holds, as one others drop files in", { skip: process.platform === "win32" || process.getuid() === 0 }, () => {
   const top = outDir("check-drop");
   const drop = path.join(top, "drop");

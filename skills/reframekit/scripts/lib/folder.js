@@ -640,14 +640,22 @@ function holds(pid, stage) {
   }
   if (process.platform === "linux") {
     let fds;
+    let own;
     try {
+      own = fs.statSync(stage, { bigint: true });
       fds = fs.readdirSync(`/proc/${pid}/fd`);
     } catch {
       return false;
     }
     for (const fd of fds) {
       try {
-        if (fs.readlinkSync(`/proc/${pid}/fd/${fd}`) === real) return true;
+        const at = `/proc/${pid}/fd/${fd}`;
+        if (fs.readlinkSync(at) === real) return true;
+        // On a disk that ignores letter case Linux says that path in the
+        // letters each name was first looked up with, and what is open there
+        // is the folder all the same.
+        const one = fs.statSync(at, { bigint: true });
+        if (one.isDirectory() && one.dev === own.dev && one.ino === own.ino) return true;
       } catch {
         // Closed meanwhile.
       }
@@ -1306,13 +1314,13 @@ function openStage(full, { stop = () => {}, shown = full, way = wayTo(full) } = 
   let stage;
   try {
     mayWrite(shown, way, false);
-    makeMissing(full, way, made);
+    way = makeMissing(full, way, made);
     stage = makeStage(full, shown, way);
   } catch (err) {
+    const why = way.wrong();
     removeMade(made);
     freeReserve();
-    mayWrite(shown, way);
-    throw err;
+    throw why ? new Error(`Cannot write to ${shown}: ${why}`) : err;
   }
   const rec = { dir: full, shown, way, stage, work: path.join(stage, ".work"), made, keep: false, hold: null, room: null };
   open.add(rec);
@@ -1331,8 +1339,8 @@ function openStage(full, { stop = () => {}, shown = full, way = wayTo(full) } = 
     fs.mkdirSync(path.join(wayIn(stage), ".work"), { mode: 0o700 });
     rec.room = holdNew(path.join(wayIn(stage), ".work"), `.work in ${hiddenOf(rec)}`);
   } catch (err) {
-    drop(rec);
-    mayWrite(shown, way);
+    const { wrong } = drop(rec);
+    if (wrong) throw new Error(`Cannot write to ${shown}: ${wrong}`);
     // One that holds a file of such a name by now is not as it was made.
     throw err.code === "EEXIST" ? taken(hiddenOf(rec)) : err;
   }
@@ -1355,13 +1363,17 @@ function leaveWork(rec) {
 // it made in `made`, from `full` up, each as the disk says what it is, for
 // removeMade(), also where a mkdir stopped half way. None where the way leads
 // elsewhere by then (`way`, wayTo()): what has those names can be the user's.
+// Returns the way there, whose wrong() from now on tells too where the folder
+// it made has another place or is gone, in the words it has for one that was
+// there before. A disk that gives a folder another number at every look says
+// nothing of that.
 function makeMissing(full, way, made) {
   const missing = [];
   for (let at = full; !fs.existsSync(at); at = path.dirname(at)) {
     missing.push(at);
     if (path.dirname(at) === at) break;
   }
-  if (!missing.length) return;
+  if (!missing.length) return way;
   try {
     fs.mkdirSync(full, { recursive: true });
   } finally {
@@ -1375,6 +1387,16 @@ function makeMissing(full, way, made) {
     });
     if (!way.wrong()) made.push(...there);
   }
+  const [own] = made;
+  return {
+    wrong(asked) {
+      const why = way.wrong(asked);
+      if (why || !own || still(own, full)) return why;
+      const [now, again] = [0, 1].map(() => fs.lstatSync(full, { bigint: true, throwIfNoEntry: false }));
+      if (!now) return "it was moved or removed while the run worked";
+      return again && again.dev === now.dev && again.ino === now.ino ? "another folder came in its place while the run worked" : null;
+    },
+  };
 }
 
 // Removes them again, each while it is empty and still that very folder, as

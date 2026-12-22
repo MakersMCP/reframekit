@@ -238,9 +238,10 @@ function theirReport(dir, shown = dir) {
 
 // Why a check may not write in the folder `shown` now, as a link could lead its
 // reports elsewhere or it is no longer the folder it was, by the way there
-// (`way`, folder.js wayTo()), or null.
-function wrongWay(shown, way) {
-  const why = way.wrong();
+// (`way`, folder.js wayTo()), or null. With `made` false the check has made
+// nothing there yet, and a folder above it that is gone is made anew.
+function wrongWay(shown, way, made = true) {
+  const why = way.wrong({ made });
   return why && `Cannot write the check to ${shown}: ${why}`;
 }
 
@@ -314,8 +315,8 @@ function writeReports(dir, report, md, target, shown, way) {
   // text, keep no character that acts on a terminal (ESCAPE-RULE).
   const reports = { "CHECK.md": md, "check.json": toJson(json, 2) + "\n" };
   // Looked at again before each step, as the files were measured since.
-  const sure = () => {
-    const wrong = wrongWay(shown, way);
+  const sure = (yet = true) => {
+    const wrong = wrongWay(shown, way, yet);
     if (wrong) throw new Error(wrong);
   };
   let home = null;
@@ -326,8 +327,8 @@ function writeReports(dir, report, md, target, shown, way) {
   const made = [];
   const passing = [];
   try {
-    sure();
-    makeMissing(dir, way, made);
+    sure(false);
+    way = makeMissing(dir, way, made);
     home = holdFolder(dir, shown);
     const theirs = theirReport(inside(""), shown);
     if (theirs) throw new Error(theirs);
@@ -344,6 +345,7 @@ function writeReports(dir, report, md, target, shown, way) {
     }
     for (const [file, name] of passing) fs.renameSync(inside(file), inside(name));
   } catch (err) {
+    const wrong = wrongWay(shown, way);
     for (const [file] of passing) {
       try {
         fs.rmSync(path.join(through(home, dir, shown), file), { force: true });
@@ -355,7 +357,7 @@ function writeReports(dir, report, md, target, shown, way) {
     removeMade(made);
     // The way there where that leads elsewhere by now, else what the system
     // refused, by the folder's name.
-    sure();
+    if (wrong) throw new Error(wrong);
     if (home) err.message = err.message.split(reach(home, dir) + path.sep).join(dir + path.sep);
     throw err;
   } finally {

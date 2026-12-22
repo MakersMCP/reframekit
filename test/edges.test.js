@@ -1071,6 +1071,29 @@ test("a video that is written over while a run works, or that another file takes
   assert.ok(skill.includes('- "it changed while the run worked" or "another file came in its place while the run worked": something wrote to the video, or to the one file a check was given, while reframekit read it,'));
 });
 
+// A program that uses the library can do several at once, and the first of them
+// to end forgot the files of the others too, which then went on with a file
+// that had changed under them.
+test("a run or a check that ends leaves what another one going on in the same process was given known, and the last one forgets it", async () => {
+  const { withGiven, sameGiven } = require("../skills/reframekit/scripts/lib/ffmpeg");
+  const home = outDir("given-at-once");
+  fs.mkdirSync(home, { recursive: true });
+  const video = path.join(home, "film.mp4");
+  fs.writeFileSync(video, "one");
+  let end;
+  const first = withGiven(() => new Promise((resolve) => {
+    end = resolve;
+  }));
+  await withGiven(async () => {
+    sameGiven(video);
+    end();
+    await first;
+    fs.writeFileSync(video, "another one");
+    assert.throws(() => sameGiven(video), { message: `Cannot read ${video}: it changed while the run worked. Run it again once nothing writes to it` });
+  });
+  await withGiven(async () => sameGiven(video));
+});
+
 test("a video that changes between two looks at it before any work is said to have changed, not to be cut short, as an export that starts over leaves it for a moment", { skip: process.platform === "win32" }, async () => {
   const { reframe } = require("../skills/reframekit/scripts/lib/reframe");
   const { parsePlaces } = require("../skills/reframekit/scripts/lib/places");
@@ -1080,7 +1103,8 @@ test("a video that changes between two looks at it before any work is said to ha
   const says = `Cannot read ${video}: it changed while the run worked. Run it again once nothing writes to it`;
   const whole = fs.readFileSync(fixture("twoShots"));
   // Cut in its media once ffprobe's answer is read against its boxes, which
-  // the run then reads again itself: closed for the second time.
+  // the run then reads again itself: closed for the third time, as the look
+  // that knows it again (lib/given.js) reads it whole before.
   fs.writeFileSync(video, whole);
   const { openSync, closeSync } = fs;
   const own = new Set();
@@ -1092,7 +1116,7 @@ test("a video that changes between two looks at it before any work is said to ha
   };
   fs.closeSync = (fd) => {
     closeSync(fd);
-    if (!own.delete(fd) || ++closed < 2) return;
+    if (!own.delete(fd) || ++closed < 3) return;
     Object.assign(fs, { openSync, closeSync });
     fs.truncateSync(video, 20_000);
   };
@@ -1101,7 +1125,7 @@ test("a video that changes between two looks at it before any work is said to ha
   } finally {
     Object.assign(fs, { openSync, closeSync });
   }
-  assert.equal(closed, 2);
+  assert.equal(closed, 3);
   // And in its index as ffprobe ends, by an ffprobe that does so.
   fs.writeFileSync(video, whole);
   const ffprobe = path.join(home, "ffprobe");

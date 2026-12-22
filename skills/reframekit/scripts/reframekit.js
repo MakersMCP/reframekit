@@ -733,7 +733,7 @@ function checkSummary(r) {
 // reads as a path there.
 function stoppedText(signal, stopped) {
   if (!stopped.length) return [`stopped by ${signal}, so nothing was written`];
-  return stopped.map(({ shown, stage, gone, taken }) => (gone ? `stopped by ${signal}, so ${readable(shown)} is as it was` : `stopped by ${signal}, so ${readable(shown)} is as it was but for ${readable(path.join(shown, path.basename(stage)))}, which ${taken ? "is no longer the hidden folder this run made: the run moved and removed nothing there" : "could not be removed and which the next run there removes"}`));
+  return stopped.map(({ shown, stage, gone, taken, wrong }) => (wrong ? `stopped by ${signal}, and nothing more was written to ${readable(shown)}: ${wrong}` : gone ? `stopped by ${signal}, so ${readable(shown)} is as it was` : `stopped by ${signal}, so ${readable(shown)} is as it was but for ${readable(path.join(shown, path.basename(stage)))}, which ${taken ? "is no longer the hidden folder this run made: the run moved and removed nothing there" : "could not be removed and which the next run there removes"}`));
 }
 
 // Written whole at once, as a signal ends the process next: a pipe a

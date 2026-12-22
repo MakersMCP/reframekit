@@ -1359,6 +1359,66 @@ test("a folder above the out folder that another run made and took away again is
   assert.deepEqual(fs.readdirSync(top).sort(), ["new", "was"]);
 });
 
+// The way to the folder is held from the nearest one that was there before the
+// run, so of a folder the run made itself it knew nothing: the run failed with
+// the system's own words for a file that is not there, or of a full disk.
+test("a folder the run made itself that is moved, or has another in its place, while it works is told of in the words for one that was there before, also by a run that is stopped", { skip: process.platform === "win32" && "an open folder cannot be moved on Windows" }, () => {
+  const { openStage, finishStage, drop } = require("../skills/reframekit/scripts/lib/folder");
+  const GONE = "it was moved or removed while the run worked";
+  for (const [name, theirs, says] of [["moved", false, GONE], ["another", true, "another folder came in its place while the run worked"]]) {
+    const top = outDir(`own-made-${name}`);
+    fs.mkdirSync(top, { recursive: true });
+    const [out, was] = [path.join(top, "new", "out"), path.join(top, "was")];
+    const rec = openStage(out);
+    assert.equal(rec.way.wrong(), null);
+    fs.writeFileSync(path.join(rec.stage, "crop.json"), "{}");
+    fs.renameSync(out, was);
+    if (theirs) {
+      fs.mkdirSync(out);
+      fs.writeFileSync(path.join(out, "mine.txt"), "mine");
+    }
+    assert.throws(() => finishStage(rec), { message: `Cannot write to ${out}: ${says}` });
+    assert.equal(drop(rec).wrong, says);
+    // The folder above, which the run made too, goes while it is empty.
+    assert.deepEqual(fs.readdirSync(top, { recursive: true }).filter((at) => !at.startsWith(`was${path.sep}`)).sort(), theirs ? ["new", path.join("new", "out"), path.join("new", "out", "mine.txt"), "was"] : ["was"]);
+  }
+  // As a run of the command says it, by an ffmpeg that moves the folder as it
+  // is to write there, and that stops the run then.
+  const { ffmpegPath } = require("../skills/reframekit/scripts/lib/ffmpeg");
+  for (const stopped of [false, true]) {
+    const top = outDir(`own-made-run-${stopped}`);
+    fs.mkdirSync(top, { recursive: true });
+    const [out, was, fake] = ["out", "was", "ffmpeg"].map((name) => path.join(top, name));
+    fs.writeFileSync(fake, `#!/bin/sh\ncase "$*" in *.reframekit-*) if [ -d '${out}' ]; then mv '${out}' '${was}'; ${stopped ? "kill -TERM $PPID; sleep 5;" : ""} fi;; esac\nexec '${ffmpegPath()}' "$@"\n`, { mode: 0o755 });
+    const r = cli([fixture("twoShots"), "--for", "180x320", "--out", out], { env: { ...process.env, FFMPEG_PATH: fake } });
+    assert.ok(r.stderr.includes(stopped ? `stopped by SIGTERM, and nothing more was written to ${out}: ${GONE}\n` : `reframekit: Cannot write to ${out}: ${GONE}\n`), r.stderr);
+    assert.ok(fs.existsSync(was) && !fs.existsSync(out), r.stderr);
+  }
+});
+
+// Linux says where an open folder is with each name as it was first looked up,
+// on a disk that ignores letter case in whatever letters that was: the hidden
+// folder of a run going on in out/ was taken for a killed one's by a run given
+// OUT, which removed it.
+test("a run going on is known by the folder it holds open, whatever letters Linux says that folder's path in", { skip: process.platform !== "linux" && "/proc is Linux's" }, () => {
+  const { holds } = require("../skills/reframekit/scripts/lib/folder");
+  const stage = path.join(outDir("letters"), ".reframekit-ab12cd34");
+  fs.mkdirSync(stage, { recursive: true });
+  const { readlinkSync } = fs;
+  const fd = fs.openSync(stage, "r");
+  fs.readlinkSync = (at, ...rest) => {
+    const text = readlinkSync(at, ...rest);
+    return String(at).startsWith("/proc/") ? text.toUpperCase() : text;
+  };
+  try {
+    assert.equal(holds(process.pid, stage), true);
+    fs.closeSync(fd);
+    assert.equal(holds(process.pid, stage), false);
+  } finally {
+    fs.readlinkSync = readlinkSync;
+  }
+});
+
 test("the removal of a killed run's hidden folder deletes nothing outside it when a folder in it turns into a link while it goes, and leaves one that another user made", { skip: process.platform === "win32" }, () => {
   const out = outDir("swapped");
   const plan = (env = {}, ...preload) => spawnSync(process.execPath, [...preload, CLI, fixture("twoShots"), "--for", "360x640", "--plan", "--out", out], { encoding: "utf8", env: { ...process.env, ...env } });
