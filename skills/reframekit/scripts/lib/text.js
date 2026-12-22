@@ -26,23 +26,35 @@ const UNPRINTABLE = /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u061c\u200e\u200f\u
 // taken, as names in some languages do; only UNPRINTABLE's are refused
 // there.
 const HIDES = String.raw`[\p{Cc}\p{Cs}\u2028\u2029\ufff9-\ufffb\u{13430}-\u{1343f}\p{Default_Ignorable_Code_Point}]`;
-// But for one of them where it belongs, after the character it is made for:
-// the text and emoji selectors after an emoji or a keycap's digit, the other
-// variation selectors after an ideograph, Mongolian's selectors after a
-// Mongolian letter and its vowel separator between two, the joiners after a
-// letter outside ASCII, a mark, an emoji or its skin tone, as Persian, the
-// scripts of India and emoji need them, the non-joiner before a letter of
-// the Arabic script after any letter, digit or closing bracket, as Persian
-// sets an ending off a number or a Latin word, and the zero width space
-// between two characters of Thai, Lao, Khmer or Burmese, which write no
-// space between words.
+// Where a zero width joiner or non joiner (U+200D, U+200C) is needed, as the
+// lookarounds of a pattern. Anywhere else one shows nothing, and a row of
+// them can spell words no screen shows. The scripts written from right to
+// left, those of India and South East Asia and Mongolian need one beside a
+// letter, a mark or a digit of theirs, on either side, as Persian parts a
+// word after a digit or a Latin name too, and an emoji needs the joiner
+// between two of its parts. A mark or a sign that such a script shares with
+// Latin, Greek, Cyrillic or Chinese, as the diaeresis of an ä written as two
+// characters, needs none, and neither does a letter no screen shows.
+const scripts = (names) => names.map((name) => `\\p{Script_Extensions=${name}}`).join("");
+const JOINING = scripts(["Arabic", "Hebrew", "Syriac", "Thaana", "Nko", "Adlam", "Mandaic", "Mongolian", "Phags_Pa", "Devanagari", "Bengali", "Gurmukhi", "Gujarati", "Oriya", "Tamil", "Telugu", "Kannada", "Malayalam", "Sinhala", "Tibetan", "Myanmar", "Khmer", "Balinese", "Javanese", "Chakma", "Meetei_Mayek", "Newa", "Tirhuta"]);
+const NEEDS_JOINER = String.raw`(?![\ufff9-\ufffb\u{13430}-\u{1343f}\p{Default_Ignorable_Code_Point}${scripts(["Latin", "Greek", "Cyrillic", "Han"])}])[${JOINING}]`;
+const JOINS = [
+  String.raw`(?<=${NEEDS_JOINER})[\u200c\u200d]`,
+  String.raw`(?<![\u200c\u200d])[\u200c\u200d](?=${NEEDS_JOINER})`,
+  String.raw`(?<=[\p{Extended_Pictographic}\p{Emoji_Modifier}]\ufe0f?)\u200d(?=\p{Extended_Pictographic})`,
+].join("|");
+// But for one of them where it belongs: the text and emoji selectors after an
+// emoji or a keycap's digit, the other variation selectors after an
+// ideograph, Mongolian's selectors after a Mongolian letter and its vowel
+// separator between two, the joiners where a script or an emoji needs them
+// (JOINS), and the zero width space between two characters of Thai, Lao,
+// Khmer or Burmese, which write no space between words.
 const SPACELESS = String.raw`[\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]`;
 const BELONGS = [
   String.raw`(?<=[\p{Extended_Pictographic}#*0-9])[\ufe0e\ufe0f]`,
   String.raw`(?<=\p{Ideographic})[\ufe00-\ufe0f\u{e0100}-\u{e01ef}]`,
   String.raw`(?<=(?=\p{L})\p{Script=Mongolian})(?:[\u180b-\u180d\u180f]|\u180e(?=(?=\p{L})\p{Script=Mongolian}))`,
-  String.raw`(?<=(?![\0-\x7f])[\p{L}\p{M}\p{Extended_Pictographic}\p{Emoji_Modifier}])[\u200c\u200d]`,
-  String.raw`(?<=[\p{L}\p{N}\p{Pe}\p{Pf}])\u200c(?=\p{Script=Arabic})`,
+  JOINS,
   String.raw`(?<=${SPACELESS})\u200b(?=${SPACELESS})`,
 ].join("|");
 const UNSEEN = new RegExp(`(?!${BELONGS})${HIDES}`, "gu");

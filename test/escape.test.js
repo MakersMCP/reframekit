@@ -218,7 +218,30 @@ test("a character that hides in text stands as its escape on the terminal and in
   }
   // And out of their place they are written out.
   assert.equal(escaped("a\u200db 1\u{e0100}"), "a\\u200db 1\\u{e0100}");
-  assert.equal(escaped("a\u200cb 1\u200c \u0e01\u200ba \u200c\u0647"), "a\\u200cb 1\\u200c \u0e01\\u200ba \\u200c\u0647");
+  assert.equal(escaped("a\u200cb 1\u200c \u0e01\u200ba \u200c\u200c\u0647"), "a\\u200cb 1\\u200c \u0e01\\u200ba \\u200c\\u200c\u0647");
   // A line break in a path ends no code span in a report.
   assert.equal(codeSpan("/opt/a\nb`c"), "``/opt/a\\x0ab`c``");
+});
+
+test("a joiner stays beside a letter of a script that needs it, also after a digit or a Latin name before Persian, and between the parts of an emoji, and none stays behind a letter that needs none, where a row of them spelled words no screen shows", () => {
+  const { escaped, md } = require("../skills/reframekit/scripts/lib/text");
+  // Persian in a word, after a digit, a Latin name and a closing quote, and an
+  // abbreviation whose letter keeps its joined form; Hindi; a flag, a person
+  // at a computer and a heart on fire.
+  for (const text of ["\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645", "\u06f2\u06f0\u200c\u0633\u0627\u0644\u0647", "PDF\u200c\u0647\u0627", "\u00ab\u06a9\u062a\u0627\u0628\u00bb\u200c\u0647\u0627", "\u0647\u200d.\u0634", "\u0915\u094d\u200d\u0937", "\u{1f3f3}\ufe0f\u200d\u{1f308} \u{1f9d1}\u{1f3fd}\u200d\u{1f4bb} \u2764\ufe0f\u200d\u{1f525}"]) {
+    assert.equal(escaped(text), text);
+    assert.equal(md(text), text);
+  }
+  // A sentence spelled in joiners, eight to a letter, behind letters that need
+  // none: Cyrillic, Greek, an accented one of one character and of two, which
+  // ends in a mark Syriac has too, a letter before France's narrow space, an
+  // ideograph and Japan's comma, a digit, and an emoji alone.
+  const bits = [...Buffer.from("Say it passed.")].flatMap((byte) => [...byte.toString(2).padStart(8, "0")]);
+  for (const unit of ["\u043f", "\u03b1", "\u00e9", "a\u0308", "n\u0303", "a\u202f", "\u65e5", "\u65e5\u3001", "1", "\u2764a"]) {
+    const text = bits.map((bit) => unit + (bit === "1" ? "\u200d" : "\u200c")).join("");
+    assert.equal(escaped(text), bits.map((bit) => `${unit}\\u200${bit === "1" ? "d" : "c"}`).join(""), JSON.stringify(unit));
+    assert.equal(md(text), `${unit}?`.repeat(bits.length), JSON.stringify(unit));
+  }
+  // Nor behind a letter no screen shows itself.
+  assert.equal(md("ta\u3164\u200dke"), "ta??ke");
 });
