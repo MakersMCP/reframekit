@@ -131,6 +131,20 @@ test("the workflows' comments call Ubuntu 22.04's ffmpeg 4.4 the oldest reframek
   }
 });
 
+test("a job of test.yml or publish.yml that hangs ends after a time of its own, and so does the step that calls apt-get, where GitHub lets one go on for six hours; test.yml runs for a push to a branch and not for a tag, whose release runs the same tests", () => {
+  const flow = (name) => fs.readFileSync(path.join(__dirname, "..", ".github", "workflows", name), "utf8");
+  const limits = {};
+  for (const name of ["test.yml", "publish.yml"]) {
+    for (const job of flow(name).split("\njobs:\n")[1].split(/^ {2}(?=[\w-]+:$)/m).slice(1)) {
+      const limit = /^ {4}timeout-minutes: (\d+)$/m.exec(job);
+      limits[`${name} ${/^[\w-]+/.exec(job)[0]}`] = limit && Number(limit[1]);
+      for (const step of job.split(/^ {6}- /m).filter((s) => s.includes("apt-get install"))) assert.match(step, /^ {8}timeout-minutes: 10$/m, `${name}: ${step}`);
+    }
+  }
+  assert.deepEqual(limits, { "test.yml test": 45, "publish.yml test": 45, "publish.yml publish": 15 });
+  assert.match(flow("test.yml"), /^on:\n {2}push:\n {4}branches: \["\*\*"\]\n {2}pull_request:$/m);
+});
+
 test("the help keeps to 80 columns, and a color for --pad needs no quotes without its #", () => {
   const help = cli(["--help"]).stdout;
   for (const line of help.split("\n")) assert.ok(line.length <= 80, `${line.length}: ${line}`);
