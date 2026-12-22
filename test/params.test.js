@@ -386,7 +386,7 @@ test("a refusal before any work is its one line on stderr after a run made with 
   }
 });
 
-test("a --params-once file whose parameters the kit takes is gone before the run looks at its video or any folder and before it starts its first program, and a dry run starts none", () => {
+test("a --params-once file whose parameters the kit takes is gone before the run looks at its video or any folder but those on the way to that file, and before it starts its first program, and a dry run starts none", () => {
   const out = path.join(dir, "once-plan");
   const checked = path.join(dir, "once-check");
   const spawns = /^\S+ (spawn|spawnSync|execFile|execFileSync|exec|execSync|fork) /;
@@ -401,7 +401,13 @@ test("a --params-once file whose parameters the kit takes is gone before the run
     // the check ffmpeg and ffprobe asked their versions and their reads:
     // each once the file was gone.
     assert.ok(lines.some((l) => / (existsSync|statSync) /.test(l) && l.includes(JSON.stringify(fixture("twoShots")))), lines.join("\n"));
-    assert.deepEqual(lines.filter((l) => !l.startsWith("gone ")), []);
+    // Until then only the folders on the way to that file are looked at, for
+    // a link through which the run would remove a file elsewhere (params.js
+    // ledAway()).
+    const way = new Set();
+    for (const from of [dir, fs.realpathSync.native(dir)]) for (let at = from; !way.has(at); at = path.dirname(at)) way.add(at);
+    const onItsWay = (l) => way.has(JSON.parse((/^there (?:lstatSync|statSync|realpathSync\.native) (".*")$/.exec(l) || [, "null"])[1]));
+    assert.deepEqual(lines.filter((l) => !l.startsWith("gone ") && !onItsWay(l)), []);
     if (name === "dry") assert.deepEqual(lines.filter((l) => spawns.test(l)), []);
     else assert.ok(lines.filter((l) => spawns.test(l)).length >= 3, lines.join("\n"));
   }
@@ -1362,6 +1368,7 @@ test("a refusal of the file of parameters or of its text, made before the object
     "and leaves as it was when it refuses them, as the refusal then says wherever a file was there to leave,",
     "as are, before the text is parsed, a text that is not UTF-8, a list at its top, an object nested more than 8 levels deep, one of more than 64 members and one of more than 65,536 values in all, which no parameters reach, and, right after it is parsed, a text, a number, true, false or null at its top;",
     "but a refusal of the file of parameters or of its text, made before the object is read, goes to stderr only, as its `json` is not read then.",
+    "a `--params-once` file is not taken either where the way to it goes through a link that leads out of the folder reframekit runs in, that another user of the computer made in a folder that is not theirs, or that cannot be followed to its end, as the run would remove a file wherever that link leads: give it by its real path, or keep it with `--params`, which removes nothing and goes through any link, and where the link cannot be followed give a file that is not below it;",
     "and a `--params-once` file that has a second name (a hard link), that is replaced or written anew while it is read, or that cannot be removed refuses the run, and is left as it was, or, where its name was taken again meanwhile, or on a disk without hard links (FAT, exFAT), where it cannot be linked back, beside it under the private name the refusal gives.",
     "A file named `.<name>.params-` and 32 hex digits beside a file of parameters, `<name>` its name or the start of a long one, that no refusal named holds the parameters of a run killed in the instant of their removal, and is safe to remove; one that a refusal named can hold another file, put at that name in the instant of the removal, so look at it first;",
     "\"has another name too\" means the file has a second name, a hard link elsewhere or, on NTFS, the short DOS name Windows gives a long name: write the parameters to a new file, or keep this one with `--params`.",
@@ -1370,6 +1377,7 @@ test("a refusal of the file of parameters or of its text, made before the object
   for (const words of [
     '"is not JSON", "is not UTF-8 text", "holds a list", "is nested more than 8 levels deep", "holds more than 64 members" or "holds more than 65,536 values" means its text, to write again;',
     '"is a link", "belongs to another user", "has another name too", "changed while it was read" or "could not be removed" means the file itself',
+    '"is not read, as the flag removes the file it takes" means that the way to that file goes through a link that leads out of the folder reframekit runs in, that another user made, or that cannot be followed to its end: write the parameters to a new file straight in the folder the run starts in, or give the file by its real path, and leave the link where it is.',
     'Where a refusal of a `--params-once` run says the file "was left as it was" or "was removed", at its end or within it, that is what became of it; one that says neither, as "no such file" or "was taken away while it was read", found no file there to leave, and one that says what was at its name "was left under the name" of a hidden file beside it gives where that is: tell the user.',
     "A file named `.<name>.params-` and 32 hex digits beside a parameters file (`<name>` its name, or the start of a long one) that no refusal named holds the parameters of a run killed in the instant of their removal: it is safe to remove. One that a refusal named can hold a file of the user's, put at that name in the instant of the removal: never remove it, and tell the user where it is.",
     '"has another name too" means the parameters file has a second name, a hard link elsewhere or, on NTFS, its short DOS name: write the parameters to a new file.',
