@@ -1275,15 +1275,129 @@ fs.openSync = (at, ...rest) => {
   assert.deepEqual(fs.readdirSync(project).sort(), ["away", "out"]);
 });
 
-test("the files a run has under way are its user's alone, while the finished files kept in its hidden folder open as the folder's own do", posix, () => {
+const modeOf = (at) => (fs.statSync(at).mode & 0o7777).toString(8);
+
+test("the files a run has under way are its user's alone, and only its user may write in its hidden folder and in that of the earlier files, also where a team may write in the folder they are in; those that stay open to it as a folder made there does, also where no mode with a setgid bit may be given", posix, () => {
   const umask = process.umask(0o002);
+  const { fchmodSync, renameSync } = fs;
+  // Made shut, with no mode set after that.
+  let set = 0;
   try {
+    fs.fchmodSync = (fd, mode) => {
+      set++;
+      return fchmodSync(fd, mode);
+    };
     const rec = openStage(outDir("own-work"));
-    const modes = [rec.stage, rec.work].map((at) => (fs.statSync(at).mode & 0o777).toString(8));
+    const modes = [rec.stage, rec.work].map(modeOf);
     drop(rec);
-    assert.deepEqual(modes, ["775", "700"]);
+    assert.deepEqual([modes, set], [["755", "700"], 0]);
+    for (const [bits, refused, kept] of [[0o775, false, "775"], [0o2775, false, "2775"], [0o2775, true, "775"]]) {
+      const label = `${bits.toString(8)}, ${refused ? "a setgid bit refused" : "any mode taken"}`;
+      const out = folderOf("kept-open");
+      fs.chmodSync(out, bits);
+      fs.fchmodSync = (fd, mode) => {
+        set++;
+        if (refused && mode & 0o7000) throw Object.assign(new Error("EPERM: operation not permitted, fchmod"), { code: "EPERM" });
+        return fchmodSync(fd, mode);
+      };
+      const folder = claim(out, rules);
+      const run = openStage(folder.dir, { way: folder.way });
+      for (const [name, text] of Object.entries(LATER)) fs.writeFileSync(path.join(run.stage, name), text);
+      const [aside, inSet] = [path.join(run.stage, ".earlier"), bits & 0o2000 ? "2755" : "755"];
+      let during = null;
+      fs.renameSync = (from, to) => {
+        if (path.basename(to) !== "tiktok.mp4" || during) return renameSync(from, to);
+        during = [...[run.stage, aside].map(modeOf), set];
+        set = 0;
+        throw Object.assign(new Error("EIO: i/o error"), { code: "EIO" });
+      };
+      assert.throws(() => finishStage(run, REMOVED, folder), /^Error: Moving the finished files into .* failed \(EIO: i\/o error\)\. The folder is as it was; /);
+      fs.renameSync = renameSync;
+      assert.deepEqual([during, [run.stage, aside].map(modeOf)], [[inSet, inSet, 0], [kept, kept]], label);
+      set = 0;
+      assert.deepEqual(fs.readdirSync(run.stage).sort(), [".earlier", ...Object.keys(LATER)].sort(), label);
+    }
+    // One a killed run left, whose earlier file cannot go back.
+    const out = folderOf("kept-aside", { ...EARLIER, "square.mp4": "saved since" });
+    const stage = leftIn(out, { inside: { "formats.json": "two" }, aside: { "square.mp4": "square one" }, record: { "square.mp4": { ...print("square two"), mtime: Date.now(), over: true }, "formats.json": { ...print("two"), mtime: Date.now(), over: true } } });
+    for (const at of [stage, path.join(stage, ".earlier")]) fs.chmodSync(at, 0o755);
+    assert.deepEqual(undoneIn(sweep(out)), [{ back: [], gone: [], stay: ["square.mp4"] }]);
+    assert.deepEqual([fs.readdirSync(stage), [stage, path.join(stage, ".earlier")].map(modeOf)], [[".earlier"], ["775", "775"]]);
   } finally {
+    Object.assign(fs, { fchmodSync, renameSync });
     process.umask(umask);
+  }
+});
+
+test("a hidden folder that is open to others' writing all the same, as a network disk can open it, is shut to them before the run writes in it, by a mode without the setgid bit where one is refused, and the run goes on where its disk lets nobody change a mode", posix, () => {
+  const { fchmodSync, mkdirSync } = fs;
+  const run = (made, refuses) => {
+    fs.mkdirSync = (at, options) => {
+      const first = mkdirSync(at, options);
+      if (/^(\.reframekit-|\.earlier$)/.test(path.basename(String(at)))) fs.chmodSync(at, made);
+      return first;
+    };
+    fs.fchmodSync = (fd, mode) => {
+      if (refuses(mode)) throw Object.assign(new Error("EPERM: operation not permitted, fchmod"), { code: "EPERM" });
+      return fchmodSync(fd, mode);
+    };
+    try {
+      const out = folderOf("shut-late");
+      const folder = claim(out, rules);
+      const rec = openStage(folder.dir, { way: folder.way });
+      const mode = modeOf(rec.stage);
+      for (const [name, text] of Object.entries(LATER)) fs.writeFileSync(path.join(rec.stage, name), text);
+      finishStage(rec, REMOVED, folder);
+      assert.deepEqual(tree(out), sorted(LATER));
+      return mode;
+    } finally {
+      Object.assign(fs, { fchmodSync, mkdirSync });
+    }
+  };
+  assert.deepEqual([run(0o777, () => false), run(0o2777, () => false), run(0o2777, (mode) => mode & 0o7000), run(0o777, () => true)], ["755", "2755", "755", "777"]);
+  // What another puts in it right before it is shut.
+  const out = folderOf("shut-late");
+  let at = null;
+  fs.mkdirSync = (...args) => {
+    at = String(args[0]);
+    const first = mkdirSync(...args);
+    fs.chmodSync(at, 0o777);
+    return first;
+  };
+  fs.fchmodSync = (fd, mode) => {
+    fs.writeFileSync(path.join(at, "crop.json"), "theirs");
+    return fchmodSync(fd, mode);
+  };
+  try {
+    assert.throws(() => openStage(out), (err) => err.message === `something else took the place of its hidden folder ${path.basename(at)}`);
+  } finally {
+    Object.assign(fs, { fchmodSync, mkdirSync });
+  }
+  assert.deepEqual(tree(out), sorted({ ...EARLIER, [`${path.basename(at)}/crop.json`]: "theirs" }));
+});
+
+test("a hidden folder that another user made at that name is not the run's, though it is empty, and one a network disk gives another number is, as that has the files made in it too", { skip: process.platform !== "linux" && "the look is at a folder held open" }, () => {
+  const { fstatSync } = fs;
+  const other = process.getuid() + 1;
+  // As the disk tells who made a folder (`folders`) and a file (`files`).
+  const told = (folders, files) => (fd, ...rest) => {
+    const st = fstatSync(fd, ...rest);
+    const uid = st.isDirectory() ? folders : st.isFile() ? files : null;
+    if (uid !== null) st.uid = typeof st.uid === "bigint" ? BigInt(uid) : uid;
+    return st;
+  };
+  const out = folderOf("other-hand");
+  try {
+    fs.fstatSync = told(other, process.getuid());
+    assert.throws(() => openStage(out), (err) => /^something else took the place of its hidden folder \.reframekit-[0-9a-f]{8}$/.test(err.message));
+    assert.deepEqual(tree(out), sorted(EARLIER));
+    assert.deepEqual(hidden(out), []);
+    fs.fstatSync = told(other, other);
+    const rec = openStage(out);
+    assert.deepEqual(fs.readdirSync(rec.stage).sort(), [".owner", ".work"]);
+    drop(rec);
+  } finally {
+    fs.fstatSync = fstatSync;
   }
 });
 

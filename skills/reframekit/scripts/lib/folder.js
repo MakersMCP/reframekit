@@ -799,8 +799,10 @@ function sweep(folder, video = null, shown = folder, way = wayTo(folder)) {
     if (someOf(found)) undone.push({ at, ...found });
     // Files set aside that cannot go back stay where they are, with no owner
     // file, so that no later run removes them.
-    if (found && found.stay.length) clear(held, at, ASIDE);
-    else removeStage(at, held);
+    if (found && found.stay.length) {
+      clear(held, at, ASIDE);
+      reopen(held, at);
+    } else removeStage(at, held);
   });
   return { live, undone };
 }
@@ -1218,21 +1220,22 @@ function unguard() {
 // them, in whichever of its phases this is called.
 const turn = () => new Promise((resolve) => setImmediate(() => setImmediate(resolve)));
 
-// Opens the hidden folder for a run inside `full`, making `full` and the
-// folders above it that are missing first (and noting the first of them,
-// to remove again if the run fails). Each is made as mkdir makes any
-// folder, the hidden folder too, under a name of its own: the umask and a
-// default ACL decide who else may open it, as they do for the output
-// folder, so the finished files a stopped move keeps there can be taken
-// by whoever may take them from the folder. mkdtemp's 0700 would leave a
-// default ACL's mask empty, and the hidden folder shut to all but the
-// run's user.
+// Makes the hidden folder of a run inside `full`, under a name of its own.
+// Nobody but the run's user may write in it from the moment it is there, by
+// the mode mkdir is given (SHUT): what a run writes there has names that can
+// be told beforehand, and in a folder a team may write in, as under umask 002,
+// another of them could put a file or a link at one. The mode is not set after
+// it was made: on Linux a chmod can take the team's group off the files made in
+// it, and some disks and services refuse one (kit lessons 3.37). Others may
+// still look into it, as a dry run of theirs does, and the files in it get
+// their modes, their group and the default ACL of the output folder as before.
+const SHUT = 0o755;
 function makeStage(full, shown, way) {
   for (let tries = 0; ; tries++) {
     const stage = path.join(full, STAGE + crypto.randomBytes(4).toString("hex"));
     mayWrite(shown, way);
     try {
-      fs.mkdirSync(stage);
+      fs.mkdirSync(stage, { mode: SHUT });
       return stage;
     } catch (err) {
       if (err.code !== "EEXIST" || tries >= 20) throw err;
@@ -1276,6 +1279,11 @@ function freeReserve() {
   }
 }
 
+// Opens the hidden folder for a run inside `full` (makeStage()), once `full`
+// and the folders above it that are missing are made. Those are made as mkdir
+// makes any folder, so the umask and a default ACL decide who else may open
+// them, and go again when the run fails (removeMade()). `shown` is the folder
+// as it was given, and `way` the way to it (claim()).
 function openStage(full, { stop = () => {}, shown = full, way = wayTo(full) } = {}) {
   guard(stop);
   holdReserve(shown);
@@ -1432,16 +1440,87 @@ function hold(at, name) {
   if (!held.folder) throw taken(name);
   return held;
 }
+// It is this user's, and shut to others' writing by now, with a look at what it
+// holds after that too: a folder of another user, or an empty one that others
+// may write in, can have come to its name before it was held.
 function holdNew(at, name) {
   const held = hold(at, name);
+  const bare = () => !fs.readdirSync(reach(held, at)).length;
   try {
-    if (!fs.readdirSync(reach(held, at)).length) return held;
+    if (bare() && (mine(held.uid) || sameHand(held, at, name))) {
+      shut(held);
+      if (bare()) return held;
+    }
   } catch (err) {
     letGo(held);
     throw err;
   }
   letGo(held);
   throw taken(name);
+}
+
+// Whether a folder held that has another user's number is of this process's
+// making all the same: an NFS or an SMB disk gives whatever is made on it to
+// one number, so a file made there now has that one too.
+function sameHand(held, at, name) {
+  const file = () => path.join(into(held, at, name), ".tmp");
+  let fd;
+  try {
+    fd = fs.openSync(file(), "wx", 0o600);
+  } catch (err) {
+    if (err.code === "EACCES" || err.code === "EPERM") return false;
+    throw err;
+  }
+  try {
+    return fs.fstatSync(fd).uid === held.uid;
+  } finally {
+    fs.closeSync(fd);
+    fs.unlinkSync(file());
+  }
+}
+
+// Shuts a folder held to others' writing where it is open to it all the same,
+// though it was made shut to them: an ACL a network disk hands down can open
+// it, and a folder of this user's that came to its name is no less open.
+// Windows has no such modes.
+function shut(held) {
+  if (held.fd === null) return;
+  const { mode } = fs.fstatSync(held.fd);
+  if (mode & 0o022) setMode(held.fd, mode & 0o7755);
+}
+
+// Gives a folder held a mode, or the same without its setgid bit where that one
+// is refused, as a systemd service with RestrictSUIDSGID=yes refuses it. Where
+// both are, it keeps the mode it has, and the run goes on.
+function setMode(fd, mode) {
+  for (const each of [mode, mode & 0o777]) {
+    try {
+      return fs.fchmodSync(fd, each);
+    } catch {
+      // Its disk keeps no modes, or lets nobody change one.
+    }
+  }
+}
+
+// Opens a hidden folder that stays, for people to take files out of, and the
+// folder of earlier files in it, to those a folder made in it now is open to,
+// as the umask or a default ACL of the output folder has it: whoever may take
+// the finished files from that folder may take these.
+function reopen(held, at) {
+  let old = null;
+  try {
+    const way = through(held, at, HIDDEN);
+    const like = path.join(way, ".open");
+    fs.mkdirSync(like);
+    const { mode } = fs.lstatSync(like);
+    fs.rmdirSync(like);
+    old = openFolder(path.join(way, ASIDE));
+    for (const { fd } of [old, held]) if (fd !== null) setMode(fd, mode & 0o7777);
+  } catch {
+    // They stay as they are, which others can read.
+  } finally {
+    if (old) letGo(old);
+  }
 }
 
 // The way into a folder held, asked for right before each step in it: its name
@@ -1682,7 +1761,7 @@ function finishStage(rec, remove = [], folder = null) {
   const names = fs.readdirSync(wayIn(stage)).filter((n) => ![".owner", ASIDE, MOVES, work].includes(n)).sort();
   const earlier = path.join(stage, ASIDE);
   try {
-    fs.mkdirSync(path.join(wayIn(stage), ASIDE));
+    fs.mkdirSync(path.join(wayIn(stage), ASIDE), { mode: SHUT });
   } catch (err) {
     throw err.code === "EEXIST" ? taken(`${ASIDE} in ${hiddenOf(rec)}`) : err;
   }
@@ -1763,6 +1842,7 @@ function finishStage(rec, remove = [], folder = null) {
         // Not in the folder that has its name now.
       }
     }
+    reopen(rec.hold, stage);
     // Named by its own name, in words, where it still has it.
     const kept = still(rec.hold, stage) ? `${hiddenOf(rec)}, which stays until you remove it` : `${HIDDEN}, which is no longer at ${path.basename(stage)}`;
     // An earlier file that went back took the place of the new one.
