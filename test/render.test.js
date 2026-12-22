@@ -806,3 +806,14 @@ test("a file too short for its place is said to be so, not cut; a video cut shor
   if (f.source.seconds > 5) assert.match(f.notes.join(" "), /180x320\.mp4 is 4\.0\d s, shorter than the 8\.00 s planned: the video's picture or sound ends before the length its index states, so the files end there too\./);
   else assert.doesNotMatch(f.notes.join(" "), /shorter than/);
 });
+
+test("how a sound was set to the loudness asked for is read from ffmpeg's own word on it, so a sound left as it was, too quiet to set, has none, whatever the video's title says", () => {
+  const silent = path.join(dir, "silent with a title.mp4");
+  ffmpeg(["-i", fixture("twoShots"), "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo:d=4", "-map", "0:v", "-map", "1:a", "-c:v", "copy", "-c:a", "aac", "-shortest", "-metadata", 'title={"normalization_type" : "zqcanary"}', silent]);
+  const out = outDir("silent-title");
+  const r = cli([silent, "--for", "180x320", "--out", out, "--json"]);
+  assert.equal(r.status, 0, r.stderr);
+  const [file] = JSON.parse(fs.readFileSync(path.join(out, "formats.json"), "utf8")).files;
+  assert.deepEqual([file.lufs, file.normalization], [null, null]);
+  assert.doesNotMatch(r.stdout, /zqcanary/);
+});

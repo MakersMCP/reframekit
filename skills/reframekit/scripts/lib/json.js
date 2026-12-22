@@ -8,6 +8,8 @@
 // in reframekit 0.1.5's refusal, as a file steered to /etc/passwd would
 // have printed "root:x:0:0" (kit lessons 3.25).
 
+const { HIDES } = require("./text");
+
 const NUMBER = /-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?/y;
 const HEX = /^[0-9a-fA-F]$/;
 
@@ -138,12 +140,13 @@ function whereItBreaks(text) {
 }
 
 // JSON as stdout gets it: every character that acts on a terminal or hides
-// in text, which JSON.stringify writes as it is past C0, written as a \u
-// escape, as JSON's own rules allow, so the value reads back the same and a
-// name in it, as one an earlier run's formats.json gives, turns no text
-// around and sets no title (kit lessons 3.18). Every line on stdout is
-// written so, a stopped run's too.
-const HIDES = /[\u007f-\u009f\u061c\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]|\udb40[\udc00-\udc7f]/g;
-const toJson = (value, space) => JSON.stringify(value, null, space).replace(HIDES, (c) => Array.from({ length: c.length }, (_, i) => `\\u${c.charCodeAt(i).toString(16).padStart(4, "0")}`).join(""));
+// in text (text.js HIDES), which JSON.stringify writes as it is past C0,
+// written as a \u escape, as JSON's own rules allow, so the value reads back
+// the same and a name in it, as one an earlier run's formats.json gives,
+// turns no text around, sets no title and hides nothing (kit lessons 3.18).
+// Every line on stdout is written so, a stopped run's too. The line breaks
+// JSON.stringify writes for its own indent stay.
+const UNSEEN = new RegExp(`(?!\\n)${HIDES}`, "gu");
+const toJson = (value, space) => JSON.stringify(value, null, space).replace(UNSEEN, (c) => Array.from({ length: c.length }, (_, i) => `\\u${c.charCodeAt(i).toString(16).padStart(4, "0")}`).join(""));
 
 module.exports = { jsonBreak, whereItBreaks, toJson };

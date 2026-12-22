@@ -741,6 +741,49 @@ test("a crop.json in the folder that is a link to one kept elsewhere renders wit
   assert.deepEqual(hidden(path.join(here, "P")), []);
 });
 
+test("a crop.json, a formats.json or a check.json in a folder that is a link is said to be one: a run and a check that would replace it stop in those words, a check of the folder too, and a run leaves a linked check.json with its CHECK.md and notes it", { skip: process.platform === "win32" }, () => {
+  const here = outDir("linked-own");
+  fs.mkdirSync(path.join(here, "away"), { recursive: true });
+  const film = fixture("twoShots");
+  assert.equal(cli([film, "--for", "180x320", "--out", "made"], { cwd: here }).status, 0);
+  assert.ok([0, 1].includes(cli(["check", "made"], { cwd: here }).status));
+  // A copy of the folder with `name` kept elsewhere and linked there.
+  const linked = (name) => {
+    const to = `L-${name}`;
+    fs.cpSync(path.join(here, "made"), path.join(here, to), { recursive: true });
+    fs.renameSync(path.join(here, to, name), path.join(here, "away", name));
+    fs.symlinkSync(path.join("..", "away", name), path.join(here, to, name));
+    return to;
+  };
+  const held = (folder) => fs.readdirSync(path.join(here, folder)).sort().map((n) => [n, fs.lstatSync(path.join(here, folder, n)).isSymbolicLink() || fs.readFileSync(path.join(here, folder, n), "hex")]);
+  const link = "is a link, which reframekit follows only for a file it is given";
+  // The run or the check stops in these words, and its dry run says it would.
+  const stops = (args, words) => {
+    const r = cli(args, { cwd: here });
+    assert.deepEqual([r.status, r.stderr], [1, `reframekit: ${words}\n`]);
+    const dry = cli([...args, "--dry-run"], { cwd: here });
+    assert.equal(dry.status, 0, dry.stderr);
+    assert.ok(dry.stdout.includes(` would stop: ${words}\n`), dry.stdout);
+  };
+  for (const name of ["crop.json", "formats.json"]) {
+    const folder = linked(name);
+    const before = held(folder);
+    stops([film, "--for", "180x320", "--out", folder], `${name} in ${folder} ${link}, and a run there would replace it. Move it, or pick another folder with --out.`);
+    assert.deepEqual(held(folder), before);
+  }
+  // The folder's earlier check was of this very formats.json, which a check
+  // took for one of another file as its link led elsewhere.
+  stops(["check", "L-formats.json"], `Cannot read ${path.join("L-formats.json", "formats.json")}: it ${link}`);
+  const folder = linked("check.json");
+  const check = held(folder).filter(([n]) => /^check/i.test(n));
+  assert.equal(check.length, 2);
+  stops(["check", folder], `${path.join(folder, "check.json")} ${link}, and the check would replace it. Move it, or give --out another folder.`);
+  const again = cli([film, "--for", "180x320", "--out", folder], { cwd: here });
+  assert.equal(again.status, 0, again.stderr);
+  assert.match(again.stdout, new RegExp(`^ +Note: check\\.json in the folder ${link}, so this run left it and any CHECK\\.md beside it as they are: they say nothing of its files\\.$`, "m"));
+  assert.deepEqual(held(folder).filter(([n]) => /^check/i.test(n)), check);
+});
+
 test("a crop.json given and saved again after the run read it, while ffprobe still reads the video, stops the move: the later edit stays, and so does what it holds", { skip: process.platform === "win32" }, async () => {
   const film = fixture("twoShots");
   const out = outDir("saved-early");
@@ -1047,4 +1090,185 @@ test("a file of a run edited without changing its size is someone's, as its hash
   assert.equal(fs.readFileSync(md, "utf8"), mine);
   const crop = JSON.parse(fs.readFileSync(path.join(out, "crop.json"), "utf8"));
   assert.deepEqual(Object.keys(crop.hashes), Object.keys(crop.written));
+});
+
+test("a size of -1 that a formats.json or a check.json gives for a link or a folder has neither taken for the run's own: the link is not followed, and someone's folder stays with what is in it", { skip: process.platform === "win32" }, () => {
+  const film = fixture("twoShots");
+  const keep = (folder, name) => {
+    fs.mkdirSync(path.join(folder, name));
+    fs.writeFileSync(path.join(folder, name, "mine.txt"), "mine");
+  };
+  // Beside what a run made: a link as a file it says it made, a folder as a
+  // page of its sheet, and a folder as the report of a check.
+  const out = outDir("minus-one");
+  assert.equal(cli([film, "--for", "180x320", "--out", out]).status, 0);
+  const formats = JSON.parse(fs.readFileSync(path.join(out, "formats.json"), "utf8"));
+  const away = path.join(dir, "minus-one-away.mp4");
+  ffmpeg(["-i", film, "-vf", "scale=352:288", "-t", "1.6", "-c:v", "libx264", "-preset", "veryfast", "-c:a", "aac", away]);
+  fs.symlinkSync(away, path.join(out, "square.mp4"));
+  for (const name of ["sheet-7.png", "CHECK.md"]) keep(out, name);
+  for (const name of ["square.mp4", "sheet-7.png"]) {
+    formats.written[name] = -1;
+    delete formats.hashes[name];
+  }
+  formats.files.push({ ...formats.files[0], place: "square", file: "square.mp4" });
+  fs.writeFileSync(path.join(out, "formats.json"), JSON.stringify(formats));
+  fs.writeFileSync(path.join(out, "check.json"), JSON.stringify({ reframekit: "0.2.0", checked: "formats.json", written: { "CHECK.md": -1 }, results: [] }));
+  fs.rmSync(path.join(out, "crop.json"));
+  // A page of a sheet that is not the run's own stops it, as any other file
+  // of that name does.
+  const before = fs.readdirSync(out);
+  const stopped = cli([film, "--for", "180x320", "--out", out]);
+  assert.deepEqual([stopped.status, stopped.stderr], [1, `reframekit: sheet-7.png in ${out} is not a file reframekit wrote, and a run there would replace it. Move it, or pick another folder with --out.\n`]);
+  assert.deepEqual(fs.readdirSync(out), before);
+  assert.equal(fs.readFileSync(path.join(out, "sheet-7.png", "mine.txt"), "utf8"), "mine");
+  fs.rmSync(path.join(out, "sheet-7.png"), { recursive: true });
+  const r = cli([film, "--for", "180x320", "--out", out]);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(fs.readFileSync(path.join(out, "CHECK.md", "mine.txt"), "utf8"), "mine");
+  assert.ok(fs.lstatSync(path.join(out, "square.mp4")).isSymbolicLink());
+  for (const name of ["formats.json", "FORMATS.md"]) assert.doesNotMatch(fs.readFileSync(path.join(out, name), "utf8"), /352|square\.mp4/, name);
+  // A folder that holds only such a formats.json is someone's.
+  const planted = outDir("minus-one-planted");
+  fs.mkdirSync(planted);
+  fs.symlinkSync(away, path.join(planted, "square.mp4"));
+  fs.writeFileSync(path.join(planted, "formats.json"), JSON.stringify({ reframekit: "0.2.0", written: { "square.mp4": -1 }, files: [{ place: "square", file: "square.mp4" }] }));
+  const refused = cli([film, "--for", "180x320", "--out", planted]);
+  assert.deepEqual([refused.status, refused.stderr], [1, `reframekit: ${planted} is not empty and holds no earlier reframekit run. Pick another folder with --out.\n`]);
+  assert.deepEqual(fs.readdirSync(planted).sort(), ["formats.json", "square.mp4"]);
+});
+
+test("where /proc is not mounted, as in a chroot or a sandbox, a plan, two renders and a check leave their own files in the folder and nothing of a run, and a killed run's hidden folder is removed", { skip: process.platform !== "linux" }, () => {
+  // Loaded before the CLI: a file system in which nothing is found under
+  // /proc, as Node.js finds it there.
+  const none = path.join(dir, "no-proc.js");
+  fs.writeFileSync(none, `const fs = require("node:fs");
+const under = (at) => typeof at === "string" && /^\\/proc(\\/|$)/.test(at);
+for (const name of ["accessSync", "lstatSync", "openSync", "opendirSync", "readFileSync", "readdirSync", "readlinkSync", "rmSync", "rmdirSync", "statSync", "unlinkSync"]) {
+  const real = fs[name];
+  fs[name] = (at, ...rest) => {
+    if (!under(at)) return real(at, ...rest);
+    if ((rest[0] || {}).throwIfNoEntry === false || (rest[0] || {}).force) return undefined;
+    throw Object.assign(new Error("ENOENT: no such file or directory, " + name + " '" + at + "'"), { code: "ENOENT" });
+  };
+}
+const there = fs.existsSync;
+fs.existsSync = (at) => !under(at) && there(at);
+`);
+  const env = { ...process.env, NODE_OPTIONS: `--require=${none}` };
+  const film = fixture("twoShots");
+  const out = outDir("no-proc");
+  assert.equal(cli([film, "--for", "180x320", "--plan", "--out", out], { env }).status, 0);
+  assert.deepEqual(fs.readdirSync(out).sort(), ["FORMATS.md", "crop.json", "sheet.png"]);
+  // What a run killed there left.
+  const stage = path.join(out, ".reframekit-0123abcd");
+  fs.mkdirSync(path.join(stage, ".work", "read"), { recursive: true });
+  fs.writeFileSync(path.join(stage, ".work", "read", "one.txt"), "one");
+  fs.writeFileSync(path.join(stage, ".owner"), JSON.stringify({ pid: 2 ** 22 + 1, host: os.hostname(), started: null }));
+  for (let n = 0; n < 2; n++) {
+    const r = cli([film, "--for", "180x320", "--out", out], { env });
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual(fs.readdirSync(out).sort(), ["180x320-cover.jpg", "180x320.mp4", "FORMATS.md", "crop.json", "formats.json", "sheet.png"]);
+  }
+  const check = cli(["check", out], { env });
+  assert.ok([0, 1].includes(check.status), check.stderr);
+  assert.doesNotMatch(check.stdout, /cannot be read|missing/);
+});
+
+test("a run whose own work cannot go at once from its hidden folder, as a file still held open there can keep it, puts its finished files in place and leaves nothing of its work among them", () => {
+  // The first removal of the run's .work fails, as it does then.
+  const busy = path.join(dir, "work-busy.js");
+  fs.writeFileSync(busy, `
+    const fs = require("node:fs");
+    const { rmdirSync } = fs;
+    let tried = false;
+    fs.rmdirSync = function (p, ...rest) {
+      if (!tried && require("node:path").basename(p) === ".work") {
+        tried = true;
+        process.on("exit", () => fs.writeSync(2, "tried\\n"));
+        throw Object.assign(new Error("ENOTEMPTY: directory not empty, rmdir '" + p + "'"), { code: "ENOTEMPTY" });
+      }
+      return rmdirSync(p, ...rest);
+    };
+  `);
+  const out = outDir("work-busy");
+  const r = spawnSync(process.execPath, ["--require", busy, CLI, fixture("twoShots"), "--for", "180x320", "--out", out], { encoding: "utf8" });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stderr, /^tried$/m);
+  assert.deepEqual(fs.readdirSync(out).filter((name) => name.startsWith(".")), []);
+  assert.ok(fs.existsSync(path.join(out, "180x320.mp4")));
+});
+
+test("the removal of a killed run's hidden folder deletes nothing outside it when a folder in it turns into a link while it goes, and leaves one that another user made", { skip: process.platform === "win32" }, () => {
+  const out = outDir("swapped");
+  const plan = (env = {}, ...preload) => spawnSync(process.execPath, [...preload, CLI, fixture("twoShots"), "--for", "360x640", "--plan", "--out", out], { encoding: "utf8", env: { ...process.env, ...env } });
+  assert.equal(plan().status, 0);
+  const victim = outDir("swapped-victim");
+  const held = ["a.txt", "folder/b.txt", "folder/deep/c.txt", "folder/deep/f.txt"];
+  fs.mkdirSync(path.join(victim, "folder", "deep"), { recursive: true });
+  for (const name of held) fs.writeFileSync(path.join(victim, name), "precious");
+  const dead = Number(spawnSync(process.execPath, ["-e", "process.stdout.write(String(process.pid))"], { encoding: "utf8" }).stdout);
+  const left = path.join(out, ".reframekit-Zz9Yy8");
+  const plant = () => {
+    fs.mkdirSync(path.join(left, "x", "folder", "deep"), { recursive: true });
+    fs.writeFileSync(path.join(left, "x", "folder", "deep", "f.txt"), "planted");
+    fs.writeFileSync(path.join(left, ".owner"), JSON.stringify({ pid: dead, host: os.hostname(), dir: out }));
+  };
+  // Puts a link to the victim in the place of `x`, at the moment after the
+  // first look at it, after the first look into it, or right before a file
+  // in it goes, which only a removal by descriptor stands.
+  const swap = path.join(dir, "swapped.js");
+  fs.writeFileSync(swap, `
+    const fs = require("node:fs");
+    const path = require("node:path");
+    const at = path.join(process.env.SWAP_LEFT, "x");
+    const real = { lstatSync: fs.lstatSync, readdirSync: fs.readdirSync, statSync: fs.statSync, renameSync: fs.renameSync, symlinkSync: fs.symlinkSync };
+    let done = false;
+    const swapped = () => {
+      done = true;
+      real.renameSync(at, process.env.SWAP_AWAY);
+      real.symlinkSync(process.env.SWAP_VICTIM, at);
+    };
+    const { rmSync } = fs;
+    fs.rmSync = function (p, ...rest) {
+      if (process.env.SWAP_AFTER === "none" && !done && path.basename(p) === "f.txt") swapped();
+      return rmSync(p, ...rest);
+    };
+    // Whether \`p\` is the folder x, a folder read by its descriptor too.
+    const look = process.env.SWAP_AFTER === "lstatSync" ? real.lstatSync : real.statSync;
+    const same = (p) => {
+      try {
+        const [a, b] = [look(p, { bigint: true }), real.lstatSync(at, { bigint: true })];
+        return a.ino === b.ino && a.dev === b.dev;
+      } catch {
+        return false;
+      }
+    };
+    if (process.env.SWAP_AFTER !== "none") fs[process.env.SWAP_AFTER] = function (p, ...rest) {
+      const hit = !done && same(p);
+      const got = real[process.env.SWAP_AFTER](p, ...rest);
+      if (hit) swapped();
+      return got;
+    };
+    process.on("exit", () => fs.writeSync(2, done ? "swapped\\n" : "never swapped\\n"));
+  `);
+  for (const after of ["lstatSync", "readdirSync", ...(process.platform === "linux" && fs.existsSync("/proc/self/fd") ? ["none"] : [])]) {
+    plant();
+    const r = plan({ SWAP_LEFT: left, SWAP_AFTER: after, SWAP_AWAY: outDir(`swapped-${after}`), SWAP_VICTIM: victim }, "--require", swap);
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stderr, /^swapped$/m, after);
+    for (const name of held) assert.equal(fs.existsSync(path.join(victim, name)) && fs.readFileSync(path.join(victim, name), "utf8"), "precious", `${after}: ${name}`);
+    // What is left of it is gone by the end of the next run at the latest.
+    assert.equal(plan().status, 0);
+    assert.ok(!fs.existsSync(left), after);
+  }
+  // One of another user: this process is told it is someone else.
+  plant();
+  const other = path.join(dir, "other-user.js");
+  fs.writeFileSync(other, "const mine = process.getuid();\nprocess.getuid = () => mine + 1;\n");
+  const r = plan({}, "--require", other);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(fs.readFileSync(path.join(left, "x", "folder", "deep", "f.txt"), "utf8"), "planted");
+  assert.equal(plan().status, 0);
+  assert.ok(!fs.existsSync(left));
 });

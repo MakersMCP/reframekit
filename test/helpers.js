@@ -8,6 +8,7 @@
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
+const zlib = require("node:zlib");
 const { spawnSync } = require("node:child_process");
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "reframekit-test-"));
@@ -194,4 +195,67 @@ function outDir(name) {
   return path.join(dir, name);
 }
 
-module.exports = { dir, CLI, ffmpeg, fixture, probe, loudness, frameAt, cli, outDir, knows, paramsOf, runParams, TWO_SHOTS, ENCODE, SOUND };
+// A video whose pictures carry words of their own: `n` pictures of a light
+// square on a gradient, 25 a second, the square moving unless `still`, and
+// the words `texts` gives for a picture's number, in the tEXt chunk of a
+// PNG or, with `jpeg`, in the EXIF description of a JPEG. With `sound`, a
+// tone of so many seconds under them.
+function wordedVideo(file, { n, texts = {}, still = false, jpeg = false, sound = 0 }) {
+  const [w, h] = [320, 180];
+  const chunk = (kind, data) => {
+    const body = Buffer.concat([Buffer.from(kind, "latin1"), data]);
+    const ends = Buffer.alloc(8);
+    ends.writeUInt32BE(data.length, 0);
+    ends.writeUInt32BE(zlib.crc32(body) >>> 0, 4);
+    return Buffer.concat([ends.subarray(0, 4), body, ends.subarray(4)]);
+  };
+  const head = Buffer.from([0, 0, w >> 8, w & 255, 0, 0, h >> 8, h & 255, 8, 2, 0, 0, 0]);
+  const picture = (i) => {
+    const raw = Buffer.alloc((w * 3 + 1) * h);
+    const left = 20 + ((still ? 0 : i) * 3) % (w - 60);
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const on = x >= left && x < left + 40 && y >= 60 && y < 100;
+        raw.set(on ? [240, 230, 210] : [40 + Math.floor((x * 150) / w), 60 + Math.floor((y * 120) / h), 120], y * (w * 3 + 1) + 1 + x * 3);
+      }
+    }
+    return chunk("IDAT", zlib.deflateSync(raw));
+  };
+  const first = still ? picture(0) : null;
+  const pngs = Array.from({ length: n }, (_, i) => Buffer.concat([
+    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk("IHDR", head),
+    ...(texts[i] && !jpeg ? [chunk("tEXt", Buffer.from(`Description\0${texts[i]}`, "latin1"))] : []),
+    first || picture(i), chunk("IEND", Buffer.alloc(0)),
+  ]));
+  let pictures = `${file}.pictures`;
+  fs.writeFileSync(pictures, Buffer.concat(pngs));
+  if (jpeg) {
+    ffmpeg(["-f", "image2pipe", "-framerate", "25", "-c:v", "png", "-i", pictures, "-c:v", "mjpeg", "-pix_fmt", "yuvj420p", "-q:v", "4", "-f", "mjpeg", `${file}.plain`]);
+    const plain = fs.readFileSync(`${file}.plain`);
+    const starts = [];
+    const start = Buffer.from([0xff, 0xd8, 0xff]);
+    for (let at = plain.indexOf(start); at >= 0; at = plain.indexOf(start, at + 3)) starts.push(at);
+    const described = (text) => {
+      const words = Buffer.from(`${text}\0`, "latin1");
+      const entry = Buffer.from([0x49, 0x49, 42, 0, 8, 0, 0, 0, 1, 0, 0x0e, 1, 2, 0, 0, 0, 0, 0, 26, 0, 0, 0, 0, 0, 0, 0]);
+      entry.writeUInt32LE(words.length, 14);
+      const body = Buffer.concat([Buffer.from("Exif\0\0", "latin1"), entry, words]);
+      return Buffer.concat([Buffer.from([0xff, 0xe1, (body.length + 2) >> 8, (body.length + 2) & 255]), body]);
+    };
+    fs.writeFileSync(pictures, Buffer.concat(starts.map((from, i) => {
+      const one = plain.subarray(from, starts[i + 1] ?? plain.length);
+      return texts[i] ? Buffer.concat([one.subarray(0, 2), described(texts[i]), one.subarray(2)]) : one;
+    })));
+  }
+  const tone = sound ? ["-f", "lavfi", "-i", `sine=f=330:r=48000:d=${sound}`, "-map", "0:v", "-map", "1:a", "-c:a", "aac"] : [];
+  ffmpeg(["-f", "image2pipe", "-framerate", "25", "-c:v", jpeg ? "mjpeg" : "png", "-i", pictures, ...tone, "-c:v", "copy", file]);
+  return file;
+}
+
+// What a shell script that stands in for ffprobe or ffmpeg was started
+// with, for it to match: its arguments, and the file the run passes it as
+// its descriptor 3, as it passes one that a folder's formats.json names
+// (lib/media.js hold()), where the system tells which that is.
+const GIVEN = "$* $(readlink /proc/$$/fd/3 2>/dev/null)";
+
+module.exports = { dir, CLI, ffmpeg, fixture, wordedVideo, probe, loudness, frameAt, cli, outDir, GIVEN, knows, paramsOf, runParams, TWO_SHOTS, ENCODE, SOUND };

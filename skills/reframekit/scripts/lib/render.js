@@ -11,7 +11,7 @@
 
 const fs = require("node:fs");
 const path = require("node:path");
-const { run, mustRun, unfinished, pickEncoder, probe, failure, refusal, endedBy, openVideo, fromOrigin, shownPicture } = require("./ffmpeg");
+const { run, mustRun, unfinished, SHORT_FILE, opening, pickEncoder, probe, failure, refusal, endedBy, openVideo, fromOrigin, shownPicture } = require("./ffmpeg");
 const { windowPath, windowOf } = require("./plan");
 const { shapeOf, OWNERS } = require("./places");
 
@@ -284,9 +284,10 @@ async function measureLoudness(file, info, { end, lufs, work }) {
 // level framelog names; verbose keeps them out of -loglevel info, in
 // ffmpeg 4.4 as in 8 (4.4 has no quiet level for framelog). A meter that
 // fails or prints no summary stops the run: sound it could not measure is
-// not silent. `what` names the file for the error.
-async function loudnessOf(file, work, what = path.basename(file)) {
-  const r = await run(["-hide_banner", "-nostdin", "-nostats", "-loglevel", "info", "-i", path.resolve(file), "-vn", "-sn", "-dn", "-af", "ebur128=peak=true:framelog=verbose", "-f", "null", "-"], { cwd: work });
+// not silent. `what` names the file for the error, and `info` is what
+// probe() says of one an earlier run left; the run's own are MP4s.
+async function loudnessOf(file, work, what = path.basename(file), info = { file, demuxer: "mov" }) {
+  const r = await run(["-hide_banner", "-nostdin", "-nostats", "-loglevel", "info", ...opening(info), "-vn", "-sn", "-dn", "-af", "ebur128=peak=true:framelog=verbose", "-f", "null", "-"], { cwd: work, held: info.held });
   const at = r.stderr.lastIndexOf("Integrated loudness:");
   if (r.code !== 0 || at < 0) {
     const said = failure(r.stderr);
@@ -430,10 +431,12 @@ async function encodeSound(job, ctx) {
   for (let attempt = 1; attempt <= 5; attempt++) {
     const name = `sound-${job.id}-${attempt}.m4a`;
     const graph = audioGraph(job, ctx, job.measured, ceiling, aim);
-    const r = await mustRun(["-nostats", "-loglevel", "info", ...openVideo(info), "-filter_complex", graph, "-map", "[a]", "-c:a", "aac", "-b:a", String(job.audioBitrate), "-ar", "48000", "-ac", "2", "-movflags", "+faststart+negative_cts_offsets", "-use_editlist", "0", "-t", end.toFixed(4), "-y", name], `Setting the sound of ${job.file}`, { cwd: work });
-    // loudnorm says how it went at the end of what it printed.
+    const r = await mustRun(["-nostats", "-loglevel", "info", ...openVideo(info), "-filter_complex", graph, "-map", "[a]", "-c:a", "aac", "-b:a", String(job.audioBitrate), "-ar", "48000", "-ac", "2", "-movflags", "+faststart+negative_cts_offsets", "-use_editlist", "0", "-t", end.toFixed(4), "-y", name], `Setting the sound of ${job.file}`, { cwd: work, wrote: path.join(work, name) });
+    // loudnorm says how it went at the end of what it printed, in a pass
+    // that has it: sound too quiet to set goes without it (audioGraph()),
+    // and the words there then are a title's or another tag's of the video.
     let normalization = null;
-    const at = r.stderr.lastIndexOf('"normalization_type"');
+    const at = loudnormInput(job.measured, ceiling, aim) ? r.stderr.lastIndexOf('"normalization_type"') : -1;
     if (at >= 0) {
       const m = /"normalization_type"\s*:\s*"(\w+)"/.exec(r.stderr.slice(at));
       if (m) normalization = m[1];
@@ -503,18 +506,21 @@ async function encodeJob(job, ctx) {
     const first = pass === 1;
     const io = first ? ["-filter_complex", vg.graph, "-map", "[v]", "-an"] : ["-filter_complex", graph, ...maps];
     const after = first ? ["-t", end.toFixed(4), "-f", "null", "-"] : [...tail, ...extra];
-    const inputs = [...openVideo(info), ...(sound && !first ? ["-i", sound.file] : [])];
-    const args = ["-hide_banner", "-nostdin", "-nostats", "-loglevel", "info", "-progress", "pipe:1", ...inputs, ...io, ...videoArgs({ encoder, fps: job.fps, maxrate: job.maxrate, bitrate, floor, pass, passlog: `pass-${job.id}`, width: job.width, height: job.height }), ...after];
+    const inputs = [...openVideo(info), ...(sound && !first ? ["-f", "mov", "-i", sound.file] : [])];
+    // Its errors alone, without the tags of the video it reads.
+    const args = ["-hide_banner", "-nostdin", "-nostats", "-loglevel", "error", "-progress", "pipe:1", ...inputs, ...io, ...videoArgs({ encoder, fps: job.fps, maxrate: job.maxrate, bitrate, floor, pass, passlog: `pass-${job.id}`, width: job.width, height: job.height }), ...after];
     const r = await run(args, { cwd: work, onStdout: progress(what) });
     // ffmpeg 4.4 ends well when the disk fills up as it writes the file's
     // index (unfinished()).
-    if (r.code !== 0 || unfinished(r)) {
+    const short = unfinished(r, first ? null : out);
+    if (r.code !== 0 || short) {
       // Ended by a signal, ffmpeg's last line is only a stream it was
       // reading, not why it ended.
       if (r.signal) throw new Error(`Encoding ${job.file} failed: ffmpeg ${endedBy(r.signal)}`);
-      const said = failure(r.stderr, { telling: true });
+      const said = short && !refusal(r.stderr) ? SHORT_FILE : failure(r.stderr, { telling: true });
       throw Object.assign(new Error(`Encoding ${job.file} failed: ${said || `ffmpeg exited with ${r.code}`}`), { refused: refusal(r.stderr) });
     }
+    if (!first && !fs.existsSync(out)) throw new Error(`Encoding ${job.file} failed: ffmpeg ended without writing it`);
     return r;
   };
   await encode(["-y", job.file], job.file);
@@ -583,7 +589,7 @@ async function encodeJob(job, ctx) {
   const lastFrame = made.video && made.video.duration > 0 ? made.video.startTime + made.video.duration - 1.5 / rateValue(job.fps) : Infinity;
   const coverAt = Math.max(0, Math.min(ctx.cover, end - (fades ? 0.6 : 0.1), lastFrame));
   const takeCover = async (quality) => {
-    await mustRun(["-loglevel", "error", "-ss", coverAt.toFixed(3), "-i", job.file, "-frames:v", "1", "-q:v", quality, "-y", job.cover], `Taking the cover of ${job.file}`, { cwd: work });
+    await mustRun(["-loglevel", "error", "-ss", coverAt.toFixed(3), "-f", "mov", "-i", job.file, "-frames:v", "1", "-q:v", quality, "-y", job.cover], `Taking the cover of ${job.file}`, { cwd: work, wrote: path.join(work, job.cover) });
     // ffmpeg 4.4 writes nothing, and says nothing, when no frame comes.
     if (!fs.existsSync(path.join(work, job.cover))) throw new Error(`Taking the cover of ${job.file}: ffmpeg found no frame at ${coverAt.toFixed(2)} s`);
   };

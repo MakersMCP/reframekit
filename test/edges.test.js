@@ -462,7 +462,7 @@ test("the moment written on each frame of the sheet sits on a patch of its own, 
   }
 });
 
-test("the sheet's frames of an MPEG-TS and an MPEG-PS are those of the moments they are drawn for, as an MP4's are", () => {
+test("the sheet's frames of an MPEG-TS, an MPEG-PS and Motion JPEG video in a file of its own are those of the moments they are drawn for, as an MP4's are", () => {
   // Two shots of 3 s, a key frame every second (every half second in the
   // MPEG-PS), and a white box that crosses the picture at 100 px a
   // second, at x = 20 + 100 t, so a frame's box tells its time.
@@ -471,7 +471,10 @@ test("the sheet's frames of an MPEG-TS and an MPEG-PS are those of the moments t
   ffmpeg(["-i", mp4, "-c", "copy", "-f", "mpegts", ts]);
   const ps = path.join(dir, "clock.mpg");
   ffmpeg(["-i", mp4, "-c:v", "mpeg2video", "-q:v", "3", "-g", "15", "-f", "mpeg", ps]);
-  for (const file of [mp4, ts, ps]) {
+  // Read at 25 frames a second, as a file of JPEGs says no rate.
+  const jpegs = path.join(dir, "clock.mjpeg");
+  ffmpeg(["-i", mp4, "-vf", "setpts=PTS-STARTPTS,fps=25", "-frames:v", "150", "-c:v", "mjpeg", "-q:v", "3", "-pix_fmt", "yuvj420p", "-f", "mjpeg", jpegs]);
+  for (const [file, rate] of [[mp4, 30], [ts, 30], [ps, 30], [jpegs, 25]]) {
     const name = path.basename(file);
     const out = outDir(`sheet-${name.replace(".", "-")}`);
     // youtube's window is the whole 16:9 picture, so nothing is drawn
@@ -506,7 +509,7 @@ test("the sheet's frames of an MPEG-TS and an MPEG-PS are those of the moments t
         assert.ok(n > 0, `${name}: the frame for ${t.toFixed(2)} s shows no box`);
         // The box's middle, 8 px wide at half size, at 10 + 50 t + 4.
         const shown = (sum / n - 14) / 50;
-        const frame = Math.ceil(t * 30 - 1e-6) / 30;
+        const frame = Math.ceil(t * rate - 1e-6) / rate;
         assert.ok(Math.abs(shown - frame) < 0.05, `${name}: the frame for ${t.toFixed(2)} s shows ${shown.toFixed(3)} s`);
       });
     });

@@ -521,7 +521,7 @@ function dryRunPlan(options) {
     let refused = plan.refused;
     if (!options.out && plan.shown) out = plan.shown;
     try {
-      if (!refused && plan.formats) listedFiles(plan.formats, options.places || null);
+      if (!refused && plan.formats) listedFiles(plan.formats, options.places || null, plan.formats === options.target);
       if (!refused && options.captions) require("./lib/captions").readCaptions(options.captions);
     } catch (err) {
       refused = err.message;
@@ -593,8 +593,9 @@ function shotRuns(shots, key) {
   const word = (s) => {
     const w = s.windows && s.windows[key];
     if (!w || typeof w !== "object") return "";
+    // One of the three modes, or no word of the file's own.
     const mode = String(w.mode || "follow");
-    if (mode !== "follow") return mode;
+    if (mode !== "follow") return ["pad", "full"].includes(mode) ? mode : "in a mode reframekit does not know";
     const p = Array.isArray(w.path) ? w.path.filter(Array.isArray) : [];
     const moves = p.length > 1 && p.some((k) => k[1] !== p[0][1] || k[2] !== p[0][2]);
     return moves ? "follows" : "holds";
@@ -827,10 +828,10 @@ async function main() {
     process.stdout.write(options.json ? toJson(result.plan ? result.crop : result.formats, 2) + "\n" : summary(result) + "\n");
   } catch (err) {
     // A signal that came while ffmpeg or ffprobe ran, a run spawnSync
-    // made too, is heard first (turn()), and one that stopped ffmpeg or
-    // ffprobe a moment before this process heard its own, as when the
-    // whole process group is stopped, gets a second to come: the run then
-    // says it was stopped and ends by that signal.
+    // made too, is heard first (turn()), and one that may have stopped
+    // ffmpeg or ffprobe a moment before this process heard its own, as when
+    // the whole process group is stopped, gets a second to come: the run
+    // then says it was stopped and ends by that signal.
     await turn();
     if (stoppedLately()) await new Promise((resolve) => setTimeout(resolve, 1000));
     // A --params-once file was removed once its parameters were taken,

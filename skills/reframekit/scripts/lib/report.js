@@ -8,9 +8,9 @@
 
 const { SOURCES } = require("./places");
 const { windowLabel } = require("./sheet");
-// A name an earlier run's formats.json or the folder gives, as Markdown
-// on one line (kit lessons 3.18).
-const { md } = require("./text");
+// A name an earlier run's formats.json or the folder gives, a note and what
+// a check found, as Markdown on one line (kit lessons 3.18).
+const { md, escaped, HIDES } = require("./text");
 
 const r2 = (x) => Math.round(x * 100) / 100;
 const secs = (t) => `${Number(t).toFixed(2)} s`;
@@ -115,9 +115,11 @@ const quote = (word, platform = process.platform) => {
 // Text as Markdown code: in a run of backticks one longer than the longest
 // run in it, as CommonMark reads a code span, with a space inside when it
 // starts or ends with a backtick, so a command whose names hold backticks
-// shows whole and copies as it is.
+// shows whole and copies as it is. A line break, which would end the span
+// and start a line of its own, stands as its escape, as in the path of a
+// kit installed under a folder of such a name.
 const codeSpan = (text) => {
-  const value = String(text);
+  const value = escaped(text);
   const fence = "`".repeat(Math.max(0, ...(value.match(/`+/g) || []).map((run) => run.length)) + 1);
   const pad = /^`|`$/.test(value) ? " " : "";
   return `${fence}${pad}${value}${pad}${fence}`;
@@ -157,7 +159,7 @@ function nextParams({ video, dir, places, pad = null, brand = null, seconds = nu
 // hides in text, and a backtick, as its \u escape, which JSON reads as that
 // character, so a name keeps whatever it holds and the line can be copied
 // whole from a terminal and from FORMATS.md.
-const ESCAPED = /[`\p{Cc}\u2028\u2029\u061c\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff\u{e0000}-\u{e007f}]/gu;
+const ESCAPED = new RegExp(`\`|${HIDES}`, "gu");
 const paramsLine = (object) =>
   `{${Object.entries(object)
     .map(([key, value]) => `${JSON.stringify(key)}: ${JSON.stringify(value)}`)
@@ -366,7 +368,7 @@ function formatsMarkdown(r, { modeNotes = [], next = null, program = "reframekit
     const source = f.sameAs ? r.files.find((g) => g.file === f.sameAs) : null;
     for (const c of f.checks.filter(odd)) {
       if (source && source.checks.some((d) => same(c, d))) shared = true;
-      else rows.push(`- ${md(f.file)}, ${c.name}: ${c.status}, ${c.found}${c.expected ? ` (asked for: ${c.expected})` : ""}.`);
+      else rows.push(`- ${md(f.file)}, ${c.name}: ${c.status}, ${md(c.found)}${c.expected ? ` (asked for: ${c.expected})` : ""}.`);
     }
   }
   lines.push("## Checks", "");
@@ -378,7 +380,7 @@ function formatsMarkdown(r, { modeNotes = [], next = null, program = "reframekit
 
   if (r.notes.length || modeNotes.length) {
     lines.push("## Notes", "");
-    for (const n of [...modeNotes, ...r.notes]) lines.push(`- ${n}`);
+    for (const n of [...modeNotes, ...r.notes]) lines.push(`- ${md(n)}`);
     lines.push("");
   }
 
@@ -447,7 +449,7 @@ function planMarkdown({ video, info, shots, shapes, cover, notes, mode, sheets, 
   if (rendered.length) lines.push(`The files of an earlier render are still in this folder (${names(rendered.map(md))}). They were made before this plan; rendering it replaces those of the places it renders.${before.length ? ` ${names(before.map(md))} ${before.length === 1 ? "was" : "were"} made before ${md(video)} changed.` : ""}`, "");
   if (notes.length) {
     lines.push("## Notes", "");
-    for (const n of notes) lines.push(`- ${n}`);
+    for (const n of notes) lines.push(`- ${md(n)}`);
     lines.push("");
   }
   lines.push("## Next", "");

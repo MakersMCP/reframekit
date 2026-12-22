@@ -10,6 +10,9 @@ const path = require("node:path");
 const { spawn, spawnSync } = require("node:child_process");
 const { WHY, SIGNALS } = require("./folder");
 const { layoutOf, cutText } = require("./mp4");
+const { tell } = require("./media");
+const { cut } = require("./params");
+const { escaped, terminal } = require("./text");
 // Which ffmpeg and ffprobe a run starts (FFMPEG_PATH, FFPROBE_PATH, the
 // LAUNCH_FILM_ names, PATH), found and asked their versions before any
 // work, and what a run says of one it cannot start. ASK is the longest a
@@ -72,12 +75,15 @@ function startFailed(program, err) {
 
 // With REFRAMEKIT_DEBUG set, every ffmpeg and ffprobe run is shown on
 // stderr as it starts, on one line through the kit's one writer, as a
-// path it is given can hold a name an earlier run's formats.json gave.
-function debug(tool, args) {
+// path it is given can hold a name an earlier run's formats.json gave. A
+// file it is passed as its descriptor 3 (`held`, media.js hold()) is shown
+// as a shell passes it one.
+function debug(tool, args, held = null) {
   if (!process.env.REFRAMEKIT_DEBUG) return;
-  const shown = [tool, ...args].map((a) => (/^[\w@%+=:,./-]+$/.test(a) ? a : `'${String(a).replace(/'/g, "'\\''")}'`)).join(" ");
+  const word = (a) => (/^[\w@%+=:,./-]+$/.test(a) ? a : `'${String(a).replace(/'/g, "'\\''")}'`);
+  const shown = [...[tool, ...args].map(word), ...(held && held.fds.length ? [`3< ${word(held.file)}`] : [])].join(" ");
   try {
-    process.stderr.write(`${require("./text").terminal(shown)}\n`);
+    process.stderr.write(`${terminal(shown)}\n`);
   } catch {
     // stderr is gone.
   }
@@ -105,16 +111,20 @@ const lastLine = (text) => String(text || "").trim().split("\n").filter(Boolean)
 // (folder.js SIGNALS), as Ctrl-C and whatever runs the kit send.
 const stops = (signal) => (typeof signal === "number" ? Object.values(SIGNALS).includes(signal) : Object.hasOwn(SIGNALS, String(signal || "")));
 
-// When a run of ffmpeg or ffprobe last ended by a signal that stops a run,
-// by being stopped or by one it caught and says it received ("Exiting
-// normally, received signal 15."). When a whole process group is
-// stopped, as makersmcp stops a job and Ctrl-C a terminal's, ffmpeg or
-// ffprobe can end before this process hears its own signal, and the run
-// fails over it: reframekit.js then gives that signal a moment to come
-// (stoppedLately()). A run that spawnSync makes counts as much as one
-// run() makes: while it runs, Node hears no signal at all. Any other
-// signal, as a crash or the system's kill when memory runs out, stops
-// nothing else, and nothing waits for it.
+// When a run of ffmpeg or ffprobe last ended as a signal that stops a run
+// can end it: by that signal, or by one it caught, after which ffmpeg ends
+// with 255, but, where it came as ffmpeg opened its files, with any other
+// code and the words of a file it cannot read, or, ffmpeg 8 and 9, with 0
+// and nothing written (unfinished()). It names the signal in words as well
+// ("Exiting normally, received signal 15."), but not where it gives its
+// errors alone, and a tag of the video can hold the same words, so any end
+// but a good one counts. When a whole process group is stopped, as
+// makersmcp stops a job and Ctrl-C a terminal's, ffmpeg or ffprobe can end
+// before this process hears its own signal, and the run fails over it:
+// reframekit.js then gives that signal a moment to come (stoppedLately()).
+// A run of spawnSync's that such a signal ended counts too: while it runs,
+// Node hears no signal at all. Any other signal, as a crash or the system's
+// kill when memory runs out, stops nothing else, and nothing waits for it.
 let signaled = 0;
 const stoppedLately = () => Date.now() - signaled < 5000;
 
@@ -298,13 +308,14 @@ function stopAll() {
 // Runs ffmpeg to its end and resolves { code, stdout, stderr }: stdout as
 // one Buffer (only when `collect`), stderr's last `keep` characters as
 // text. `onLine` gets every stderr line; `onStdout` gets stdout as it
-// comes, for a stream of raw frames. A run that is not done after
-// `timeout` milliseconds is killed.
-function run(args, { cwd, timeout = 0, onLine, onStdout, collect = false, keep = 200_000, tool = ffmpegPath() } = {}) {
+// comes, for a stream of raw frames. `held` is a file held open that it
+// reads (media.js hold()). A run that is not done after `timeout`
+// milliseconds is killed.
+function run(args, { cwd, timeout = 0, onLine, onStdout, collect = false, keep = 200_000, tool = ffmpegPath(), held = null } = {}) {
   return new Promise((resolve, reject) => {
     let child;
     let timer = null;
-    debug(tool, args);
+    debug(tool, args, held);
     // A tool that cannot be started now fails in the words tools.js gives
     // it, whether Node throws the error, as for a script whose #! line
     // leads back to itself, or gives it a moment later. A start that fails
@@ -316,7 +327,7 @@ function run(args, { cwd, timeout = 0, onLine, onStdout, collect = false, keep =
       reject(startFailed(tool, err));
     };
     try {
-      child = spawn(tool, args, { cwd, stdio: ["ignore", "pipe", "pipe"], env: startEnv() });
+      child = spawn(tool, args, { cwd, stdio: ["ignore", "pipe", "pipe", ...(held ? held.fds : [])], env: startEnv() });
     } catch (err) {
       failed(err);
       return;
@@ -353,40 +364,51 @@ function run(args, { cwd, timeout = 0, onLine, onStdout, collect = false, keep =
       running.delete(child);
       if (timer) clearTimeout(timer);
       if (onLine && partial) onLine(partial);
-      const caught = /received signal (\d+)/.exec(stderr.slice(-4000));
-      if (stops(signal) || (caught && stops(Number(caught[1])))) signaled = Date.now();
+      if (signal ? stops(signal) : code !== 0) signaled = Date.now();
       resolve({ code: signal ? -1 : code, signal, stdout: collect ? Buffer.concat(out) : null, stderr });
     });
   });
 }
 
-// Whether a run that ended well (0) still failed to write its file whole.
-// ffmpeg 4.4 ends well when a write fails as it writes a file's trailer,
-// where an MP4 has its index, as a disk or a quota that fills up then
-// makes it: it says so in a line of its own, Error writing trailer of
-// <file>: <why>, and only -xerror makes that fatal, which would also stop
-// it on a frame of the video it cannot decode. ffmpeg 8 ends with an
-// error. A line of ffmpeg's own that gives a full disk or quota, or a
-// file too large, as why, counts too; a title or a name that holds those
-// words does not (ownLines()).
-const UNWRITTEN = new Set(["ENOSPC", "EDQUOT", "EFBIG"]);
-const unfinished = (r) =>
-  r.code === 0 &&
-  ownLines(r.stderr).some((line) => {
-    const refused = refusedIn(line);
-    return /^Error writing trailer\b/.test(line) || Boolean(refused && UNWRITTEN.has(refused.code));
-  });
+// Whether a run that ended well (0) still failed to write its file, the
+// `wrote` it was to write, whole. ffmpeg 4.4 ends well when a write fails as
+// it writes a file's trailer, where an MP4 has its index, as a disk or a
+// quota that fills up then makes it, and when one fails as it writes a
+// picture, of which it says nothing at all; ffmpeg 8 ends with an error.
+// The file itself says it, read back: an MP4's boxes, or a JPEG's end. No
+// line of ffmpeg's does: a run's stderr gives the tags of the files it
+// reads as well, and a line break in a tag's key or in a track's language
+// puts words of the video's own there as a line of ffmpeg's, so a video
+// with "No space left on device" in one had its finished file thrown away.
+// One that is not there is for the caller to tell, and may be a signal's
+// doing (`signaled`).
+function whole(file) {
+  if (/\.jpg$/.test(file)) {
+    const bytes = fs.readFileSync(file);
+    return bytes.length > 4 && bytes.readUInt16BE(0) === 0xffd8 && bytes.readUInt16BE(bytes.length - 2) === 0xffd9;
+  }
+  const lay = layoutOf(file);
+  return Boolean(lay && lay.mp4 && !lay.cut && lay.boxes.includes("moov"));
+}
+function unfinished(r, wrote) {
+  if (r.code !== 0 || !wrote) return false;
+  if (fs.existsSync(wrote)) return !whole(wrote);
+  signaled = Date.now();
+  return false;
+}
+const SHORT_FILE = "the file it wrote stops short of its end, as when the disk or the quota is full";
 
 // run(), failing with what ffmpeg said when it does not end well, or ends
-// well with a file it did not write whole (unfinished()). The error
-// carries the code of what the system refused (`refused`), so the run
-// names a full disk with its folder (reframe.js), or the signal that
+// well with a file it did not write whole (`wrote`, unfinished()). The
+// error carries the code of what the system refused (`refused`), so the
+// run names a full disk with its folder (reframe.js), or the signal that
 // ended ffmpeg (`signal`), whose last line is then only a stream it was
 // reading (endedBy()).
-async function mustRun(args, what, options = {}) {
+async function mustRun(args, what, { wrote = null, ...options } = {}) {
   const r = await run(["-hide_banner", "-nostdin", ...args], options);
-  if (r.code !== 0 || unfinished(r)) {
-    const said = failure(r.stderr);
+  const short = unfinished(r, wrote);
+  if (r.code !== 0 || short) {
+    const said = short && !refusal(r.stderr) ? SHORT_FILE : failure(r.stderr);
     throw Object.assign(new Error(`${what}: ffmpeg ${r.signal ? endedBy(r.signal) : `failed${said ? `: ${said}` : ""}`}`), { stderr: r.stderr, refused: r.signal ? null : refusal(r.stderr), signal: r.signal || null });
   }
   return r;
@@ -423,6 +445,24 @@ const clock = (text) => {
   return m ? Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3]) : NaN;
 };
 
+// How ffprobe and ffmpeg are given a file: its demuxer named, as its own
+// first bytes tell it (media.js), so that neither the file's name nor what
+// is in it has them open another, with the bytes of its ID3v2 tags passed
+// (`info.skip`), and its whole path, so that a name like
+// take:2.mp4 is never read as a protocol, or, for a file held open
+// (`info.held`, media.js hold()), where they find it once it is passed them.
+const opening = (info, file = info.file) => [...(info.skip ? ["-skip_initial_bytes", String(info.skip)] : []), "-f", info.demuxer, "-i", info.held ? info.held.at : path.resolve(file)];
+
+// The last line a program wrote on the file it opened as one of `names`,
+// for a reason that names the file itself: without those names, wherever
+// they stand, and the colon after one, cut, as a line can hold what the
+// file says, and with its control characters written out (text.js), as it
+// goes into the JSON files and the notes too.
+const reasonIn = (stderr, names) => {
+  const bare = names.reduce((text, name) => text.split(name).join(""), String(stderr || ""));
+  return escaped(cut(lastLine(bare).replace(/^\s*:\s*/, ""), 300));
+};
+
 // What ffprobe says of an MP4 whose index it cannot read, on a line of its
 // own after what logged it, in brackets: ffprobe 4.4, 8 and 9 give the
 // demuxer there, [mov,mp4,m4a,3gp,3g2,mj2 @ 0x...], where ffmpeg 9 gives
@@ -440,13 +480,23 @@ const INDEX_UNREAD = /^\[[^\]\r\n]+\] error reading header$/m;
 // a check's row gives it, an ffprobe that crashed on it or that the
 // system killed as it read it too, and a description of it too long to
 // take in; one about ffprobe has none, as an ffprobe stopped by a signal
-// that stops a run, which says nothing of the file.
-function probe(file, name = file) {
-  const args = ["-v", "error", "-show_format", "-show_streams", "-of", "json", file];
-  const program = ffprobePath();
-  debug(program, args);
-  const r = spawnSync(program, args, { encoding: "utf8", timeout: 120_000, maxBuffer: 64 * 1024 * 1024, env: startEnv() });
+// that stops a run, which says nothing of the file. Its kind is told before
+// ffprobe opens it (`demuxer`, media.js), and one of none is refused; a file
+// held open already (`held`, media.js hold()) is read as it is held.
+function probe(file, name = file, held = null) {
   const cannot = (why) => Object.assign(new Error(`Cannot read ${name}: ${why}`), { why });
+  let kind;
+  try {
+    kind = held || tell(file);
+  } catch (err) {
+    throw err.why ? cannot(err.why) : err;
+  }
+  const { format: demuxer, skip } = kind;
+  const opened = { file, demuxer, skip, held };
+  const args = ["-v", "error", "-show_format", "-show_streams", "-of", "json", ...opening(opened)];
+  const program = ffprobePath();
+  debug(program, args, held);
+  const r = spawnSync(program, args, { encoding: "utf8", stdio: ["pipe", "pipe", "pipe", ...(held ? held.fds : [])], timeout: 120_000, maxBuffer: 64 * 1024 * 1024, env: startEnv() });
   // A description longer than the 64 MB taken in, which Node stops
   // ffprobe at: the file's own reason, as a title or a comment of many MB
   // gives it, not a run of ffprobe that failed.
@@ -457,21 +507,24 @@ function probe(file, name = file) {
   // ffprobe makes of it. Where ffprobe still reads the part of the index
   // that is there, the tracks it gives are only as far as the cut, as one
   // of no picture or a picture of 0x0, and nothing measured of them holds.
-  const lay = layoutOf(file);
+  const lay = layoutOf(held ? held.fd : file);
   if (lay && lay.cut && lay.cut.box === "moov") throw cannot(`it is ${cutText(lay.cut)}`);
   if (r.status !== 0) {
     // ffprobe's words, without the path it names the file by, so a name
     // such as "No such file here.mp4" is never read as what it says.
+    const names = [held ? held.at : path.resolve(file), file];
     const told = String(r.stderr || "");
-    const said = told.split(file).join("");
+    const said = names.reduce((text, one) => text.split(one).join(""), told);
     if (/No such file/i.test(said)) throw cannot("no such file");
+    // An ffprobe that has no such demuxer, as none before ffmpeg 9 has the
+    // one of an animated WebP.
+    if (/Unknown input format/i.test(said)) throw cannot(`this ffmpeg cannot read a file of its kind: it has no ${demuxer} demuxer${demuxer === "webp_anim" ? ", as ffmpeg 9 has" : ""}`);
     // An MP4 a copy or a recording left cut short, which ffprobe calls a
     // file it cannot read in other words wherever the cut falls: the end
     // of the file when cut in its index, data it does not know when cut
     // further in, no index when the index was to come after the media.
-    // ffprobe reads any file named .mp4 as an MP4 at last, so its words
-    // about the index count only for a file that starts as an MP4 does.
-    // One cut inside the header of its index, when the index comes last,
+    // Its words about the index count only for a file that starts as an
+    // MP4 does. One cut inside the header of its index, when the index comes last,
     // is said to have none, which tells more than where the cut is.
     if (lay && lay.cut && !lay.cut.header) throw cannot(`it is ${cutText(lay.cut)}`);
     if (lay && lay.mp4 && /moov atom not found/i.test(said)) throw cannot("it has no index (the moov box), as an MP4 whose recording or copy stopped before its end");
@@ -481,12 +534,9 @@ function probe(file, name = file) {
     // read it, as when memory runs out: said so, not by a line it wrote
     // before.
     if (r.signal) throw cannot(`ffprobe ${endedBy(r.signal)}`);
-    if (/Invalid data found|could not find codec|Unknown format/i.test(said)) throw cannot("ffmpeg does not know this format");
+    if (/Invalid data found|could not find codec/i.test(said)) throw cannot("it is cut short or damaged, or holds what ffmpeg does not read");
     if (/Permission denied/i.test(said)) throw cannot("permission denied");
-    // ffprobe's last line names the file before why; the error names it
-    // once, as it was given.
-    const last = lastLine(told);
-    throw cannot((last.startsWith(`${file}: `) ? last.slice(file.length + 2) : last).split(file).join(name) || "ffprobe failed");
+    throw cannot(reasonIn(told, names) || "ffprobe failed");
   }
   let info;
   try {
@@ -577,6 +627,9 @@ function probe(file, name = file) {
   const duration = Number(format.duration) || (video && video.duration) || 0;
   return {
     file,
+    demuxer,
+    skip,
+    held,
     bytes,
     duration,
     unstated: !(duration > 0) && Boolean(video),
@@ -629,8 +682,9 @@ async function measureLength(info, name = info.file) {
     own.end = Math.max(own.end, ends);
   };
   let rest = "";
-  const r = await run(["-v", "error", "-show_entries", "packet=stream_index,pts_time,dts_time,duration_time", "-of", "csv=p=0", info.file], {
+  const r = await run(["-v", "error", "-show_entries", "packet=stream_index,pts_time,dts_time,duration_time", "-of", "csv=p=0", ...opening(info)], {
     tool: ffprobePath(),
+    held: info.held,
     onStdout: (chunk) => {
       const lines = (rest + chunk.toString("latin1")).split("\n");
       rest = lines.pop();
@@ -644,7 +698,7 @@ async function measureLength(info, name = info.file) {
   if (stops(r.signal)) throw Object.assign(new Error(`${name} does not state its length, and ffprobe ${endedBy(r.signal, " while it measured it")}`), { stopped: r.signal });
   if (r.signal) throw cannot(`does not state its length, and ffprobe ${endedBy(r.signal, " while it measured it")}`);
   if (r.code !== 0) {
-    const last = lastLine(r.stderr).split(info.file).join(name);
+    const last = reasonIn(r.stderr, [info.held ? info.held.at : path.resolve(info.file), info.file]);
     throw cannot(`does not state its length, and ffprobe could not measure it: ${last || `ffprobe exited with ${r.code}`}`);
   }
   if (!Number.isFinite(first)) throw cannot("does not state its length, and ffprobe found no packet of its picture or its sound to measure it by");
@@ -674,7 +728,7 @@ async function measureLength(info, name = info.file) {
 // graph that reads the picture starts with shownPicture(), which turns
 // each frame to the size and the format of the first.
 const SHIFT = 1;
-const openVideo = (info, file = info.file) => ["-copyts", "-itsoffset", String(SHIFT), "-reinit_filter:v", "0", "-i", path.resolve(file)];
+const openVideo = (info, file = info.file) => ["-copyts", "-itsoffset", String(SHIFT), "-reinit_filter:v", "0", ...opening(info, file)];
 const fromOrigin = (info) => ((Number.isFinite(info.origin) ? info.origin : 0) + SHIFT).toFixed(6);
 
 // The picture at the size it is shown, in square pixels, a frame of
@@ -692,8 +746,9 @@ const shownPicture = (info, how = "") => `scale=${info.video.displayWidth}:${inf
 // gap between the starts of the picture and the sound is kept, a jump is
 // closed, and the MP4's index finds every frame. Sound an MP4 cannot hold
 // as it is, such as a Blu-ray's PCM, is turned into ALAC, which loses
-// nothing.
-const UNINDEXED = new Set(["mpegts", "mpeg"]);
+// nothing. JPEGs one after another in a file of their own are read so too:
+// ffmpeg cannot seek in them at all, so the sheet had no frame of them.
+const UNINDEXED = new Set(["mpegts", "mpeg", "jpeg_pipe"]);
 const unindexed = (info) => String(info.formatName || "").split(",").some((name) => UNINDEXED.has(name));
 
 // Makes that copy in a folder of its own in `work`, apart from the files
@@ -703,13 +758,13 @@ async function readableCopy(info, work, name = info.file) {
   fs.mkdirSync(path.join(work, "read"), { recursive: true });
   const copy = path.join("read", "video.mp4");
   const maps = ["-map", `0:${info.video.index}`, ...(info.audio ? ["-map", `0:${info.audio.index}`] : [])];
-  const args = (sound) => ["-v", "error", "-fflags", "+genpts", "-i", path.resolve(info.file), ...maps, "-c:v", "copy", "-c:a", sound, "-max_muxing_queue_size", "65536", "-f", "mp4", "-y", copy];
+  const args = (sound) => ["-v", "error", "-fflags", "+genpts", ...opening(info), ...maps, "-c:v", "copy", "-c:a", sound, "-max_muxing_queue_size", "65536", "-f", "mp4", "-y", copy];
   const what = `Copying ${name} to read it`;
   try {
-    await mustRun(args("copy"), what, { cwd: work });
+    await mustRun(args("copy"), what, { cwd: work, wrote: path.join(work, copy) });
   } catch (err) {
     if (!info.audio || err.signal || err.refused) throw err;
-    await mustRun(args("alac"), what, { cwd: work });
+    await mustRun(args("alac"), what, { cwd: work, wrote: path.join(work, copy) });
   }
   // The copy is the run's own file: one ffprobe cannot read is named so,
   // not as the video given.
@@ -747,7 +802,7 @@ async function gapsOf(info, name = info.file) {
     if (Object.hasOwn(starts, index) && pts !== "" && Number.isFinite(at)) starts[index].push(at);
   };
   let rest = "";
-  const r = await run(["-v", "error", "-show_entries", "packet=stream_index,pts_time", "-of", "csv=p=0", info.file], {
+  const r = await run(["-v", "error", "-show_entries", "packet=stream_index,pts_time", "-of", "csv=p=0", ...opening(info)], {
     tool: ffprobePath(),
     onStdout: (chunk) => {
       const lines = (rest + chunk.toString("latin1")).split("\n");
@@ -802,4 +857,4 @@ function pickEncoder() {
   return encoder;
 }
 
-module.exports = { MISSING, ffmpegPath, ffprobePath, checkTools, unanswered, run, mustRun, unfinished, probe, measureLength, pickEncoder, rational, ratesOf, lastLine, failure, refusal, endedBy, stops, stopAll, stoppedLately, openVideo, fromOrigin, shownPicture, SHIFT, unindexed, readableCopy, gapsOf };
+module.exports = { MISSING, ffmpegPath, ffprobePath, checkTools, unanswered, run, mustRun, unfinished, SHORT_FILE, opening, probe, measureLength, pickEncoder, rational, ratesOf, lastLine, failure, refusal, endedBy, stops, stopAll, stoppedLately, openVideo, fromOrigin, shownPicture, SHIFT, unindexed, readableCopy, gapsOf };

@@ -18,12 +18,13 @@ const { outputRate, rateText, rateValue, jobsFor, encodeJob, measureLoudness, lo
 const { drawSheets } = require("./sheet");
 const { checkFile, layoutOf } = require("./check");
 const { cutText } = require("./mp4");
+const { hold } = require("./media");
 const { formatsJson, formatsMarkdown, planMarkdown, nextParams, madeBefore, resizedText } = require("./report");
 const { parsePlaces, placeFor, PLACES, NAMES } = require("./places");
-const { slug, defaultOut, digestOf, handMade, claim, openStage, finishStage, drop, turn, printOf, printOfBytes, sizeOf, folded, pathFrom, fromStart, SHEET, WHY } = require("./folder");
+const { slug, defaultOut, digestOf, handMade, claim, openStage, finishStage, drop, turn, printOf, printOfBytes, sizeOf, folded, pathFrom, fromStart, SHEET, WHY, LINK } = require("./folder");
 const version = require("./version");
 const { whereItBreaks, toJson } = require("./json");
-const { md } = require("./text");
+const { escaped } = require("./text");
 
 const r3 = (x) => Math.round(x * 1000) / 1000;
 const MEDIA = /\.mp4$|-cover\.jpg$/;
@@ -300,27 +301,41 @@ async function keptEntry(f, dir, work, shown = dir) {
       place = null;
     }
   }
-  // The file named as the folder names it, on one line, and the place
-  // formats.json gives it not quoted, as anything can stand there (kit
+  // The file named on one line, as the summary writes it (text.js), and the
+  // place formats.json gives it not quoted, as anything can stand there (kit
   // lessons 3.18 and 3.25).
-  if (!place) return { file: null, place: null, name: file, note: `${md(file)}, kept from an earlier run, is left out of this report: formats.json gives it ${name ? "a place reframekit does not make" : "no place"}.` };
+  if (!place) return { file: null, place: null, name: file, note: `${escaped(file)}, kept from an earlier run, is left out of this report: formats.json gives it ${name ? "a place reframekit does not make" : "no place"}.` };
+  // Held open for the whole of it, and not through a link (media.js hold()):
+  // formats.json, which can come from someone else, only names it.
   const full = path.join(dir, file);
+  let held = null;
   let info = null;
   let why = null;
   try {
-    info = probe(full, path.join(shown, file));
+    held = hold(full);
+    info = probe(full, path.join(shown, file), held);
   } catch (err) {
     if (!err.why) throw err;
     why = String(err.why).replace(/\.$/, "");
   }
+  try {
+    return await measuredEntry(f, { file, place, full, work, info, why, held });
+  } finally {
+    if (held) held.close();
+  }
+}
+
+// The entry of such a file, from what probe() says of it (`info`), or why
+// it says nothing (`why`).
+async function measuredEntry(f, { file, place, full, work, info, why, held }) {
   const num = (x) => (typeof x === "number" && Number.isFinite(x) ? x : null);
   const text = (x) => (typeof x === "string" ? x : null);
   const measured = Boolean(info && info.video);
-  const checks = info ? checkFile(full, place, { info, layout: layoutOf(full) }) : [{ name: "file", status: "fail", expected: "the file", found: `cannot be read: ${why}`, source: null }];
+  const checks = info ? checkFile(full, place, { info, layout: layoutOf(held.fd) }) : [{ name: "file", status: "fail", expected: "the file", found: `cannot be read: ${why}`, source: null }];
   let lufs = num(f.lufs);
   let truePeak = num(f.truePeak);
   if (!(f.lufs === null && f.truePeak === null) && (lufs === null || truePeak === null)) {
-    const l = measured && info.audio ? await loudnessOf(full, work, file) : { integrated: null };
+    const l = measured && info.audio ? await loudnessOf(full, work, file, info) : { integrated: null };
     lufs = l.integrated !== null ? Math.round(l.integrated * 10) / 10 : null;
     truePeak = l.integrated !== null && l.truePeak !== null ? Math.round(l.truePeak * 10) / 10 : null;
   }
@@ -330,7 +345,7 @@ async function keptEntry(f, dir, work, shown = dir) {
   const rate = (x) => (x && typeof x === "object" && num(x.bitrate) !== null ? { bitrate: x.bitrate, ...Object.fromEntries(["rounds", "passes", "firstBytes", "limit"].filter((k) => num(x[k]) !== null).map((k) => [k, x[k]])), ...Object.fromEntries(["place", "by"].filter((k) => text(x[k]) !== null).map((k) => [k, x[k]])) } : null);
   // A file that cannot be measured as a video is said to be so, and given
   // as formats.json gave it.
-  const note = measured ? null : `${md(file)}, kept from an earlier run, could not be measured: ${why || "it has no video stream"}. It is listed as before and fails until a run measures it; give ${place.name} in --for to make it again.`;
+  const note = measured ? null : `${escaped(file)}, kept from an earlier run, could not be measured: ${why || "it has no video stream"}. It is listed as before and fails until a run measures it; give ${place.name} in --for to make it again.`;
   return {
     place,
     note,
@@ -343,7 +358,7 @@ async function keptEntry(f, dir, work, shown = dir) {
       height: measured ? info.video.displayHeight : num(f.height),
       fps: measured ? Math.round(info.video.fps * 1000) / 1000 : num(f.fps),
       seconds: measured ? r3(info.duration) : num(f.seconds),
-      bytes: info ? info.bytes : Math.max(0, sizeOf(full)),
+      bytes: info ? info.bytes : sizeOf(full) || 0,
       lufs: loud ? lufs : null,
       truePeak: loud ? truePeak : null,
       normalization: text(f.normalization),
@@ -429,7 +444,10 @@ async function reframe(video, options = {}) {
   // An absolute path, so ffprobe never reads a name like take:2.mp4 as a
   // protocol.
   const source = path.resolve(video);
-  const found = probe(source, video);
+  let found = probe(source, video);
+  // A picture's own file, whose demuxer states no length of it, is measured
+  // now, so that a still one is refused before any work.
+  if (/_pipe$/.test(found.demuxer)) found = await measureLength(found, video);
   const usable = (info) => {
     if (!info.video) throw new Error(`${video} has no video stream`);
     // A video that does not state its length is measured once the run has
@@ -476,7 +494,7 @@ async function reframe(video, options = {}) {
 
   const places = options.places || parsePlaces(NAMES.join(","));
   const shapes = shapesFor(places);
-  // An MPEG-TS or MPEG-PS is read from a copy (ffmpeg.js), and a video
+  // A video with no index is read from a copy (ffmpeg.js), and a video
   // that does not state its length is measured, a run that a signal stops
   // with the rest: the crop.json and the cuts given are checked against
   // the length that comes to, once the run has its folder. Any other video
@@ -491,6 +509,7 @@ async function reframe(video, options = {}) {
 
   // The folder, before any work.
   const { dir, folder } = pickFolder(video, options, places, claim, args);
+  if (folder.unread && !options.plan) notes.push(`check.json in the folder is ${LINK}, so this run left it and any CHECK.md beside it as they are: they say nothing of its files.`);
 
   let stage;
   try {
@@ -506,7 +525,7 @@ async function reframe(video, options = {}) {
   try {
     let info = found;
     if (copied) {
-      log(`Copying ${path.basename(video)} into an MP4 to read it, as an MPEG-TS or MPEG-PS has no index to seek in`);
+      log(`Copying ${path.basename(video)} into an MP4 to read it, as a video of its kind has no index to seek in`);
       const copy = await readableCopy(found, work, video);
       // The copy's streams, the video's own as the reports describe them:
       // its sound may be in the copy as ALAC, as a DVD's PCM is.
@@ -647,12 +666,13 @@ async function reframe(video, options = {}) {
       const stale = new Set(earlierFiles.filter((f) => madeBefore(f, { source: { bytes: sourceBytes } })).flatMap((f) => [path.basename(f.file), ...(typeof f.cover === "string" ? [path.basename(f.cover)] : [])]));
       const before = rendered.filter((n) => stale.has(n));
       fs.writeFileSync(path.join(stage.stage, "FORMATS.md"), planMarkdown({ video: path.basename(video), info, shots, shapes, cover, notes, mode, sheets, next, program, rendered, before, given: fromCrop }));
-      fs.writeFileSync(path.join(stage.stage, "crop.json"), sealed(crop, writtenOf(kept)));
+      const cropText = sealed(crop, writtenOf(kept));
+      fs.writeFileSync(path.join(stage.stage, "crop.json"), cropText);
       // A signal that came while the end's own work held the event loop is
       // heard before the files move in (folder.js turn()).
       await turn();
       finishStage(stage, removed, folder);
-      return { dir, plan: true, crop: JSON.parse(fs.readFileSync(path.join(folder.dir, "crop.json"), "utf8")), sheets: sheetFiles, sheetNote: sheets.note, next, program, kept: rendered, keptBefore: before, removed, given: Boolean(given) };
+      return { dir, plan: true, crop: JSON.parse(cropText), sheets: sheetFiles, sheetNote: sheets.note, next, program, kept: rendered, keptBefore: before, removed, given: Boolean(given) };
     }
 
     const fps = outputRate(v, options.fps);

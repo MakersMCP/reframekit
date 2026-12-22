@@ -252,3 +252,45 @@ test("a video of more shots than ten pages hold gets 120 of them on its sheets, 
   const shown = r.stdout.split(CLI).join("<cli>").split(dir).join("<tmp>");
   assert.ok(shown.length < 2000, `${shown.length} characters of summary`);
 });
+
+test("a steps.json or a timeline next to the video, or a brand.json or a _brand.yml in the folder --brand names, that is a named pipe holds no run, and one that is a link hands it nothing of the file it leads to: it is left out or refused, in words that say why, while one given itself is read through its link", { skip: process.platform === "win32" }, () => {
+  const away = path.join(dir, "linked-away");
+  const files = {
+    "steps.json": JSON.stringify({ kind: "demo", video: { file: "film.mp4", width: 640, height: 360, duration: 4 }, steps: [], pages: [{ start: 0 }, { start: 0.7 }] }),
+    "film.timeline.json": JSON.stringify({ seconds: 4, clips: [{ start: 0 }, { start: 0.6 }] }),
+    "brand.json": JSON.stringify({ colors: [{ hex: "#a1b2c3", role: "surface" }] }),
+    "_brand.yml": 'color:\n  background: "#a1b2c3"\n',
+  };
+  for (const [name, text] of Object.entries(files)) write(`linked-away/${name}`, text);
+  const why = { pipe: "it is no regular file", link: "it is a link, which reframekit follows only for a file it is given" };
+  // Waits for ever on a pipe that is opened as any file is.
+  const plan = (video, out, ...extra) => cli([video, "--for", "360x640", "--plan", "--out", outDir(out), ...extra], { timeout: 60_000, killSignal: "SIGKILL" });
+  for (const kind of ["pipe", "link"]) {
+    for (const name of Object.keys(files)) {
+      const folder = path.join(dir, `${kind} ${name}`);
+      fs.mkdirSync(folder);
+      const video = path.join(folder, "film.mp4");
+      fs.copyFileSync(fixture("twoShots"), video);
+      const planted = path.join(folder, name);
+      if (kind === "pipe") assert.equal(spawnSync("mkfifo", [planted]).status, 0);
+      else fs.symlinkSync(path.join(away, name), planted);
+      const brand = /brand/.test(name);
+      const r = plan(video, `${kind}-${name}-out`, ...(brand ? ["--brand", folder, "--pad", "brand"] : []));
+      if (brand) {
+        assert.deepEqual([r.status, r.stderr], [1, `reframekit: Cannot read ${planted}: ${why[kind]}\n`], `${kind} ${name}`);
+        continue;
+      }
+      assert.equal(r.status, 0, `${kind} ${name}: ${r.stderr}`);
+      const crop = JSON.parse(fs.readFileSync(path.join(outDir(`${kind}-${name}-out`), "crop.json"), "utf8"));
+      assert.deepEqual(crop.shots.map((s) => s.start), [0, 2], `${kind} ${name}`);
+      assert.ok(crop.notes.includes(`${name} was left out: ${why[kind]}${name === "steps.json" ? "; give it with --steps to use it" : ""}.`), crop.notes.join("\n"));
+      if (kind === "pipe") continue;
+      // The same link, given.
+      const given = plan(video, `${kind}-${name}-given`, name === "steps.json" ? "--steps" : "--cuts", planted);
+      assert.equal(given.status, 0, given.stderr);
+      const starts = JSON.parse(fs.readFileSync(path.join(outDir(`${kind}-${name}-given`), "crop.json"), "utf8")).shots.map((s) => s.start);
+      assert.ok(starts.includes(name === "steps.json" ? 0.7 : 0.6), `${name}: ${starts}`);
+    }
+  }
+  for (const name of ["brand.json", "_brand.yml"]) assert.equal(brandColor(path.join(dir, `link ${name}`, name)).hex, "#a1b2c3");
+});

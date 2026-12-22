@@ -233,11 +233,13 @@ const LISTED = 1000;
 // header that names none, as the line break, the zeros or the text an
 // upload can leave, else 0. `count` is how many top-level boxes were read,
 // and `partial` whether the walk stopped at MOST before the end of the
-// file. null when the file cannot be read as boxes at all.
+// file. null when the file cannot be read as boxes at all. `file` is its
+// path, or its descriptor for one held open (media.js hold()), which stays
+// open.
 function layoutOf(file) {
-  let fd;
+  let fd = file;
   try {
-    fd = fs.openSync(file, "r");
+    if (typeof file !== "number") fd = fs.openSync(file, "r");
   } catch {
     return null;
   }
@@ -383,7 +385,7 @@ function layoutOf(file) {
   } catch {
     return null;
   } finally {
-    fs.closeSync(fd);
+    if (fd !== file) fs.closeSync(fd);
   }
 }
 
@@ -405,4 +407,4 @@ function cutText(cut) {
 // bytes after its last box".
 const strayText = (n) => `${bytes(n)} after its last box`;
 
-module.exports = { boxesIn, layoutOf, cutText, strayText, MOST };
+module.exports = { TOP, boxesIn, layoutOf, cutText, strayText, MOST };

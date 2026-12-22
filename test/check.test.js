@@ -9,7 +9,8 @@ const fs = require("node:fs");
 const path = require("node:path");
 const test = require("node:test");
 const { spawnSync } = require("node:child_process");
-const { fixture, ffmpeg, cli, outDir, dir, ENCODE, SOUND } = require("./helpers");
+const { fixture, ffmpeg, cli, outDir, dir, GIVEN, ENCODE, SOUND } = require("./helpers");
+const { READS } = require("../skills/reframekit/scripts/lib/media");
 const { layoutOf } = require("../skills/reframekit/scripts/lib/check");
 const { readCaptions } = require("../skills/reframekit/scripts/lib/captions");
 
@@ -469,7 +470,7 @@ test("an MP4 whose index ffprobe cannot read is told by ffprobe's words alone, n
   // file and for one that does not start as an MP4, where the same words
   // could be another demuxer's. Lines that end in CR LF read the same.
   const notes = path.join(folder, "notes.mp4");
-  fs.writeFileSync(notes, "some notes\n");
+  ffmpeg(["-i", fixture("twoShots"), "-c", "copy", "-f", "matroska", notes]);
   const standIn = path.join(folder, "ffprobe");
   fs.writeFileSync(standIn, '#!/bin/sh\ncat "$(dirname "$0")/said.txt" >&2\nexit 1\n');
   fs.chmodSync(standIn, 0o755);
@@ -479,7 +480,7 @@ test("an MP4 whose index ffprobe cannot read is told by ffprobe's words alone, n
     for (const name of ["ffprobe-4.4", "ffprobe-8.0", "ffprobe-9.0", "ffmpeg-9.0"]) {
       const lines = fs.readFileSync(path.join(__dirname, "fixtures", "stderr", `damaged-index-${name}.txt`), "utf8");
       for (const end of ["\n", "\r\n"]) {
-        for (const [file, said] of [[damaged, unread], [notes, "ffmpeg does not know this format"]]) {
+        for (const [file, said] of [[damaged, unread], [notes, "it is cut short or damaged, or holds what ffmpeg does not read"]]) {
           fs.writeFileSync(path.join(folder, "said.txt"), lines.split("damaged.mp4").join(file).split("\n").join(end));
           assert.throws(() => probe(file, path.basename(file)), { message: `Cannot read ${path.basename(file)}: ${said}` }, `${name} ${JSON.stringify(end)} ${path.basename(file)}`);
         }
@@ -579,11 +580,11 @@ test("an MP4 cut inside its index, before its media or after it, is said to be c
   }
 });
 
-test("a video cut short or damaged is said to be cut short only when it is an MP4 or a MOV whose boxes show it, and even then a run can refuse it first, as the README's Limits and its check paragraph say, while any such video can be refused in words that do not say so: ffprobe's or ffmpeg's own, Input/output error, End of file or, on ffmpeg 4.4, Error marking filters as finished, a format ffmpeg does not know, a picture of 0x0, no video stream or a brief picture under the longer sound the whole video holds, which SKILL.md has the assistant ask about before any tpad; on the lines of ffprobe 4.4, 8 and 9 and of ffmpeg 4.4", { skip: process.platform === "win32" }, () => {
+test("a video cut short or damaged is said to be cut short only when it is an MP4 or a MOV whose boxes show it, and even then a run can refuse it first, as the README's Limits and its check paragraph say, while any such video can be refused in words that do not say so: ffprobe's or ffmpeg's own, Input/output error, End of file or, on ffmpeg 4.4, Error marking filters as finished, a kind of video reframekit does not read, a picture of 0x0, no video stream or a brief picture under the longer sound the whole video holds, which SKILL.md has the assistant ask about before any tpad; on the lines of ffprobe 4.4, 8 and 9 and of ffmpeg 4.4", { skip: process.platform === "win32" }, () => {
   const { probe, failure } = require("../skills/reframekit/scripts/lib/ffmpeg");
   const readme = fs.readFileSync(path.join(__dirname, "..", "README.md"), "utf8");
   const limits = readme.slice(readme.indexOf("## Limits"), readme.indexOf("## See also"));
-  assert.match(limits, /^- A video cut short or damaged, as a copy or a download that stopped early, is said to be cut short only when it is an MP4 or a MOV whose boxes show it \(see \[The check\]\(#the-check\)\), and even then a run can refuse it first for what ffprobe reads of it\. Any such video can be refused, or read as far as it goes, in words that do not say it is cut short, such as End of file, a format ffmpeg does not know, a picture of 0x0, no video stream or a brief picture under a longer sound, and the refusal, the length and the streams ffprobe gives it and what the run says of its sound can be false of the file or of the video it was cut from: check that the file plays to its end before acting on such a message, and copy or download it again when it does not\.$/m);
+  assert.match(limits, /^- A video cut short or damaged, as a copy or a download that stopped early, is said to be cut short only when it is an MP4 or a MOV whose boxes show it \(see \[The check\]\(#the-check\)\), and even then a run can refuse it first for what ffprobe reads of it\. Any such video can be refused, or read as far as it goes, in words that do not say for certain that it is cut short, such as End of file, a kind of video reframekit does not read, a picture of 0x0, no video stream or a brief picture under a longer sound, and the refusal, the length and the streams ffprobe gives it and what the run says of its sound can be false of the file or of the video it was cut from: check that the file plays to its end before acting on such a message, and copy or download it again when it does not\.$/m);
   // The check's paragraph says which refusal of a run comes first.
   const checked = readme.slice(readme.indexOf("## The check"), readme.indexOf("## How it works"));
   assert.match(checked, / A run refuses before any work a video cut short so that media it lists is not there and, unless it refuses it first for what ffprobe reads of it \(see \[Limits\]\(#limits\)\), does so in the same words, and, where ffprobe reads it and its index is whole, says what to do: /);
@@ -604,7 +605,7 @@ test("a video cut short or damaged is said to be cut short only when it is an MP
   const plan = (name) => {
     const r = cli([name, "--for", "square", "--plan", "--out", `${name}-plan`], { cwd: folder });
     assert.equal(r.status, 1, `${name}: ${r.stdout}`);
-    assert.doesNotMatch(r.stderr, /cut short/, name);
+    assert.doesNotMatch(r.stderr, /cut short(?! or damaged)/, name);
     assert.ok(!fs.existsSync(path.join(folder, `${name}-plan`)), `${name}-plan is there`);
     // The error is the last line, after what the run says it reads.
     return r.stderr.trim().split("\n").pop();
@@ -614,13 +615,15 @@ test("a video cut short or damaged is said to be cut short only when it is an MP
   // its tracks; and 1000 bytes in, inside the first frame of its picture,
   // of which ffmpeg 8 and 9 decode nothing and which ffmpeg 4.4 fails to
   // read in those words.
-  for (const [at, said] of [[20, "Cannot read cut-20\\.mkv: ffmpeg does not know this format"], [40, "Cannot read cut-40\\.mkv: End of file"], [100, "Cannot read cut-100\\.mkv: Input/output error"], [1000, "cut-1000\\.mkv has no frame ffmpeg could decode|Reading the picture failed: Error marking filters as finished"]]) {
+  const none = `it is not a kind of video reframekit reads, or it is cut short or damaged. It reads ${READS}: turn any other into an MP4 first`;
+  const damaged = "it is cut short or damaged, or holds what ffmpeg does not read";
+  for (const [at, said] of [[20, `Cannot read cut-20\\.mkv: ${none}`], [40, "Cannot read cut-40\\.mkv: End of file"], [100, "Cannot read cut-100\\.mkv: Input/output error"], [1000, "cut-1000\\.mkv has no frame ffmpeg could decode|Reading the picture failed: Error marking filters as finished"]]) {
     const name = `cut-${at}.mkv`;
     fs.writeFileSync(path.join(folder, name), bytes.subarray(0, at));
     assert.match(plan(name), new RegExp(`^reframekit: (?:${said})$`), name);
   }
   fs.writeFileSync(path.join(folder, "cut-20.webm"), fs.readFileSync(webm).subarray(0, 20));
-  assert.equal(plan("cut-20.webm"), "reframekit: Cannot read cut-20.webm: ffmpeg does not know this format");
+  assert.equal(plan("cut-20.webm"), `reframekit: Cannot read cut-20.webm: ${none}`);
   // Cut after the first frame of its picture, and after the fourth, where
   // the next packet starts, and an FLV the same way. What the file states
   // at its start still gives the length of the whole file, which the
@@ -670,12 +673,12 @@ test("a video cut short or damaged is said to be cut short only when it is an MP
   const rows = JSON.parse(fs.readFileSync(path.join(folder, "half-check", "check.json"), "utf8")).results[0].checks;
   assert.match(rows.find((c) => c.name === "file").found, /^cut short, its media \(the mdat box\) running \d+ KB past its end$/);
   // An AVI cut 2000 bytes in, inside the header of several KB that
-  // ffmpeg's muxer writes before its first frame, is refused as a format
-  // ffmpeg does not know, as a Matroska file cut in its first bytes is.
+  // ffmpeg's muxer writes before its first frame, is refused as one cut
+  // short or damaged, as ffprobe finds nothing in it that it reads.
   const avi = path.join(folder, "whole.avi");
   ffmpeg(["-f", "lavfi", "-i", "testsrc2=s=320x180:r=30:d=2", "-f", "lavfi", "-i", "sine=f=440:r=48000:d=2", "-c:v", "mpeg4", "-c:a", "pcm_s16le", "-shortest", avi]);
   fs.writeFileSync(path.join(folder, "cut-2000.avi"), fs.readFileSync(avi).subarray(0, 2000));
-  assert.equal(plan("cut-2000.avi"), "reframekit: Cannot read cut-2000.avi: ffmpeg does not know this format");
+  assert.equal(plan("cut-2000.avi"), `reframekit: Cannot read cut-2000.avi: ${damaged}`);
   // An FLV cut halfway into its first frame, of which ffprobe gives a
   // picture of 0x0.
   const listed = read(flv, "stream=index,codec_type:packet=stream_index,pos,size");
@@ -683,17 +686,16 @@ test("a video cut short or damaged is said to be cut short only when it is an MP
   fs.writeFileSync(path.join(folder, "inside.flv"), fs.readFileSync(flv).subarray(0, Number(first.pos) + Math.floor(Number(first.size) / 2)));
   assert.equal(plan("inside.flv"), "reframekit: inside.flv is 0x0, too small to reframe");
   // An FLV cut 200 bytes in, inside the tag that comes before any of its
-  // picture's, and an MPEG-TS cut 400 bytes in: ffprobe 4.4 gives no
-  // picture of either, where ffprobe 8 and 9 fail on both.
+  // picture's: ffprobe 4.4 gives no picture of it, where ffprobe 8 and 9
+  // fail on it. An MPEG-TS cut 400 bytes in is told by too few of its
+  // packets.
   const ts = path.join(folder, "whole.ts");
   ffmpeg(["-f", "lavfi", "-i", "testsrc2=s=320x180:r=30:d=2", "-f", "lavfi", "-i", "sine=f=440:r=48000:d=2", ...ENCODE, ...SOUND, "-shortest", ts]);
   fs.writeFileSync(path.join(folder, "cut-200.flv"), fs.readFileSync(flv).subarray(0, 200));
   fs.writeFileSync(path.join(folder, "cut-400.ts"), fs.readFileSync(ts).subarray(0, 400));
   const ffprobe44 = /^ffprobe version n?4\.4\./.test(spawnSync("ffprobe", ["-version"], { encoding: "utf8" }).stdout || "");
-  for (const name of ["cut-200.flv", "cut-400.ts"]) {
-    const said = plan(name);
-    if (ffprobe44) assert.equal(said, `reframekit: ${name} has no video stream`);
-  }
+  assert.equal(plan("cut-200.flv"), ffprobe44 ? "reframekit: cut-200.flv has no video stream" : `reframekit: Cannot read cut-200.flv: ${damaged}`);
+  assert.equal(plan("cut-400.ts"), `reframekit: Cannot read cut-400.ts: ${none}`);
   // Each version's lines, given back by a stand-in for ffprobe, and what
   // ffmpeg 4.4 printed as it failed to read the picture of the cut 1000
   // bytes in.
@@ -703,7 +705,7 @@ test("a video cut short or damaged is said to be cut short only when it is an MP
   const was = process.env.FFPROBE_PATH;
   process.env.FFPROBE_PATH = standIn;
   try {
-    for (const [at, said] of [[20, "ffmpeg does not know this format"], [40, "End of file"], [100, "Input/output error"]]) {
+    for (const [at, said] of [[40, "End of file"], [100, "Input/output error"]]) {
       const file = path.join(folder, `cut-${at}.mkv`);
       for (const version of ["4.4", "8.0", "9.0"]) {
         const lines = fs.readFileSync(path.join(__dirname, "fixtures", "stderr", `cut-matroska-${at}-ffprobe-${version}.txt`), "utf8");
@@ -993,8 +995,8 @@ test("a lone MP4's check writes to a folder of its own, and never replaces a rep
   assert.equal(into.status, 1);
   assert.match(into.stderr, /(CHECK\.md|check\.json) is not a report reframekit wrote/);
   assert.equal(fs.readFileSync(path.join(user, "check.json"), "utf8"), '{"mine": true}\n');
-  // A CHECK.md that is a link: the report replaces the link, not the file
-  // it points at.
+  // A CHECK.md that is a link stops the check, and the file it points at
+  // stays as it is.
   const own = path.join(user, "reframekit-check-clip");
   const outside = path.join(dir, "outside.txt");
   fs.writeFileSync(outside, "keep me\n");
@@ -1002,7 +1004,7 @@ test("a lone MP4's check writes to a folder of its own, and never replaces a rep
   fs.symlinkSync(outside, path.join(own, "CHECK.md"));
   const linked = cli(["check", path.join(user, "clip.mp4"), "--for", "youtube"]);
   assert.equal(linked.status, 1);
-  assert.match(linked.stderr, /CHECK\.md is not a report reframekit wrote/);
+  assert.match(linked.stderr, /CHECK\.md is a link, which reframekit follows only for a file it is given, and the check would replace it\. Move it, or give --out another folder\./);
   assert.equal(fs.readFileSync(outside, "utf8"), "keep me\n");
 });
 
@@ -1144,4 +1146,41 @@ test("the check's summary names CHECK.md by the folder as it was given, after ./
   assert.ok(given.stdout.endsWith(`\nRead ${path.join(out, "CHECK.md")}.\n`), given.stdout);
   const help = cli(["--help"]).stdout;
   assert.match(help, /--captions <file> {2}an ASS, SRT or WebVTT file burned into the video: its\n +timing is checked, and an ASS file's text against\n +each 9:16 place's safe area/);
+});
+
+test("a file's name, its place and its label as a formats.json gives them stand cut in CHECK.md, check.json and the summary, however long they are, a file with no place is said to be for none, and what ffprobe says of a file stands in CHECK.md as text", { skip: process.platform === "win32" ? "the stand-in is a shell script" : false }, () => {
+  const folder = outDir("long-names");
+  fs.mkdirSync(folder);
+  const long = (letters) => letters.repeat(500_000);
+  fs.copyFileSync(fixture("twoShots"), path.join(folder, "film.mp4"));
+  fs.copyFileSync(fixture("twoShots"), path.join(folder, "odd.mp4"));
+  fs.writeFileSync(path.join(folder, "formats.json"), JSON.stringify({
+    reframekit: "0.2.0",
+    files: [
+      { file: `${long("na")}.mp4`, place: "tiktok" },
+      { file: "film.mp4", place: long("pl") },
+      { file: "film.mp4", place: "own", label: long("la") },
+      { file: "film.mp4" },
+      { file: "odd.mp4", place: "tiktok" },
+    ],
+  }));
+  // ffprobe's words on odd.mp4: Markdown and HTML, and a title for the
+  // terminal.
+  const real = spawnSync("sh", ["-c", "command -v ffprobe"], { encoding: "utf8" }).stdout.trim();
+  const stand = path.join(dir, "odd-ffprobe");
+  fs.writeFileSync(stand, `#!/bin/sh\ncase "${GIVEN}" in *odd.mp4*) printf '%s: <img src=x> [go](e.vil) *em* \\033]0;zqTITLE\\007 end\\n' "$*" >&2; exit 1;; esac\nexec "${real}" "$@"\n`);
+  fs.chmodSync(stand, 0o755);
+  const r = cli(["check", folder], { env: { ...process.env, FFPROBE_PATH: stand } });
+  assert.equal(r.status, 1, r.stderr.slice(0, 500));
+  const report = fs.readFileSync(path.join(folder, "CHECK.md"), "utf8");
+  const text = fs.readFileSync(path.join(folder, "check.json"), "utf8");
+  for (const [what, said] of [["CHECK.md", report], ["check.json", text], ["the summary", r.stdout]]) assert.ok(said.length < 30_000, `${what}: ${said.length} characters`);
+  const { results } = JSON.parse(text);
+  assert.deepEqual(results.map((x) => [x.file.slice(0, 4), x.place.slice(0, 4), x.label.slice(0, 4)]), [["nana", "tikt", "TikT"], ["film", "plpl", "plpl"], ["film", "own", "lala"], ["film", "none", "no p"], ["odd.", "tikt", "TikT"]]);
+  assert.match(report, /^## film\.mp4 for no place: /m);
+  // The words of ffprobe, whole and escaped, in the one place CHECK.md has
+  // them; as they are, but for the control characters, in check.json.
+  assert.match(results[4].checks[0].found, /<img src=x> \[go\]\(e\.vil\) \*em\* \\x1b\]0;zqTITLE\\x07 end$/);
+  assert.match(report, /\\<img src=x\\> \\\[go\\\]\(e\.vil\) \\\*em\\\* \\\\x1b\\\]0;zqTITLE\\\\x07 end/);
+  assert.doesNotMatch(report, /(^|[^\\])<img|(^|[^\\])\[go/);
 });

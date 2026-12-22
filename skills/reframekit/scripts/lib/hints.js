@@ -64,17 +64,36 @@ function parseCuts(given) {
   return cuts.map((c) => ({ ...c, from: "given" }));
 }
 
+// What another kit wrote beside the video, found there by the name it
+// gives it, read as the folder's own file only: a regular file, opened
+// without waiting and without following a link (folder.js readText()), so a
+// folder of a video someone else made holds no run with a named pipe there
+// and hands it no file of another folder. Returns what it holds ({ raw }),
+// why it is left out ({ ignored }), or null for one that is not there or is
+// no JSON.
+function beside(file) {
+  const { readText } = require("./folder");
+  let text;
+  try {
+    text = readText(file);
+  } catch (err) {
+    return ["ELINK", "ENOTFILE", "EFBIG"].includes(err.code) ? { ignored: err.message } : null;
+  }
+  try {
+    return { raw: JSON.parse(text) };
+  } catch {
+    return null;
+  }
+}
+
 // The launch-film timeline written next to a film: film.mp4 has
 // film.timeline.json. Used when it describes this file (its length agrees).
 function timelineFor(video, duration) {
   const file = video.replace(/\.[^./\\]+$/, "") + ".timeline.json";
-  if (!fs.existsSync(file)) return null;
-  let raw;
-  try {
-    raw = JSON.parse(fs.readFileSync(file, "utf8"));
-  } catch {
-    return null;
-  }
+  const found = beside(file);
+  if (!found) return null;
+  if (found.ignored) return { file, ignored: found.ignored };
+  const { raw } = found;
   if (!raw || !Array.isArray(raw.clips) || !raw.clips.length) return null;
   // The length as the number it reads as, never as the file writes it, in
   // which a line break and white space can stand around the digits.
@@ -104,12 +123,10 @@ function stepsFor(video, { given = "", read = null, duration, width, height } = 
   let raw;
   if (given) raw = read || readSteps(given);
   else {
-    if (!fs.existsSync(file)) return null;
-    try {
-      raw = JSON.parse(fs.readFileSync(file, "utf8"));
-    } catch {
-      return null;
-    }
+    const found = beside(file);
+    if (!found) return null;
+    if (found.ignored) return { file, name, ignored: `${found.ignored}; give it with --steps to use it` };
+    raw = found.raw;
     if (!raw || raw.kind !== "demo" || !raw.video) return null;
   }
   const notes = [];
@@ -172,12 +189,15 @@ function normHex(value) {
 // A file of the brand kit, read, or the refusal that names it: a
 // brand.json or a _brand.yml that is a folder, or that cannot be read,
 // refused in words that name it, where the system's own words name none.
-function brandText(file) {
+// One found in the folder --brand gives is read as that folder's own file
+// (folder.js readText()); one given itself (`given`) is followed when it is
+// a link, as the person's own.
+function brandText(file, given) {
+  const { WHY, readText } = require("./folder");
   try {
-    return fs.readFileSync(file, "utf8");
+    return readText(file, { follow: given });
   } catch (err) {
-    const { WHY } = require("./folder");
-    throw new Error(`Cannot read ${file}: ${err.code === "EISDIR" ? "it is a folder" : err.code === "ENOENT" ? "no such file" : WHY[err.code] || err.code || err.message}`);
+    throw new Error(`Cannot read ${file}: ${err.code === "EISDIR" ? "it is a folder" : err.code === "ENOENT" ? "no such file" : ["ELINK", "ENOTFILE", "EFBIG"].includes(err.code) ? err.message : WHY[err.code] || err.code || err.message}`);
   }
 }
 
@@ -203,7 +223,7 @@ function brandColor(given) {
   const yml = file && /\.ya?ml$/i.test(file) ? file : path.join(dir, "_brand.yml");
   if (fs.existsSync(json) && (!file || file === json)) {
     let raw;
-    const text = brandText(json);
+    const text = brandText(json, Boolean(file));
     try {
       raw = JSON.parse(text);
     } catch {
@@ -218,7 +238,7 @@ function brandColor(given) {
     if (logo) return { hex: logo, from: `${path.basename(json)} (the ground its logo sits on)` };
   }
   if (fs.existsSync(yml) && (!file || file === yml)) {
-    const text = brandText(yml);
+    const text = brandText(yml, Boolean(file));
     // color: ... background: "#f6f5f1", at the color block's own level.
     const block = /^color:\s*\n((?:[ \t]+.*\n?|\s*\n)*)/m.exec(text);
     const m = block && /^[ \t]{2}background:\s*["']?(#?[0-9a-fA-F]{3,6})["']?\s*$/m.exec(block[1]);

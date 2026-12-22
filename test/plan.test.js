@@ -13,7 +13,7 @@ const { probe, checkTools } = require("../skills/reframekit/scripts/lib/ffmpeg")
 const { analyze } = require("../skills/reframekit/scripts/lib/analyze");
 const { shotsOf, planWindows, shapesFor, windowPath, pchip, keyframesOf, windowOf } = require("../skills/reframekit/scripts/lib/plan");
 const { parsePlaces } = require("../skills/reframekit/scripts/lib/places");
-const { fixture, dir, TWO_SHOTS } = require("./helpers");
+const { fixture, wordedVideo, cli, outDir, dir, TWO_SHOTS } = require("./helpers");
 
 async function planOf(name, places = "tiktok,feed,square") {
   checkTools();
@@ -251,4 +251,26 @@ test("a change seen through the gray copies is a dissolve when it spreads over i
   assert.deepEqual([cut.cuts.map((c) => c.at), cut.dissolves.length], [[2], 0]);
   const fade = detectDissolves(frames((t) => Math.min(1, Math.max(0, (t - 1.8) / 0.4))), 10, [], scd((t) => (t > 1.8 && t <= 2.2 ? 1.2 + (t - 1.8) : 0.02)));
   assert.deepEqual([fade.cuts.length, fade.dissolves.length], [0, 1]);
+});
+
+test("the words a video's own pictures carry, a PNG's text or a JPEG's EXIF, written as the notes ffmpeg makes of a picture, put no cut into one still picture and end no video before its end", () => {
+  // Two pictures that say, in ffmpeg's lines, that the picture changes there.
+  const cut = (n, t) => `z\nframe:${n} pts:30 pts_time:${t.toFixed(6)}\nlavfi.scd.mafd=77\nlavfi.scd.score=77\nframe:${n + 1} pts:30 pts_time:${(t + 0.002).toFixed(3)}`;
+  const texts = { 30: cut(7030, 1.2), 70: cut(7070, 2.8) };
+  // One whose last picture says it is the second, and one of which six say
+  // they are the eighth, with a line of the search for black bars.
+  const early = Object.fromEntries([64, 65, 66, 67, 68, 69].map((i) => [i, "z\nframe:7 pts:7 pts_time:0.1\nlavfi.cropdetect.x1=8\nz"]));
+  const videos = [
+    ["still in PNG", { n: 100, still: true, texts }, 4],
+    ["still in JPEG", { n: 100, still: true, jpeg: true, texts }, 4],
+    ["last picture", { n: 75, sound: 3, texts: { 74: "z\nframe:1 pts:1 pts_time:0.01" } }, 3],
+    ["six pictures", { n: 75, sound: 3, texts: early }, 3],
+  ];
+  for (const [name, made, seconds] of videos) {
+    const out = outDir(`worded ${name}`);
+    const r = cli([wordedVideo(path.join(dir, `${name}.mov`), made), "--plan", "--for", "180x320", "--out", out]);
+    assert.equal(r.status, 0, `${name}: ${r.stderr}`);
+    const { shots } = JSON.parse(fs.readFileSync(path.join(out, "crop.json"), "utf8"));
+    assert.deepEqual(shots.map((s) => [s.start, s.end, s.cut]), [[0, seconds, "start"]], name);
+  }
 });

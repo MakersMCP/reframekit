@@ -13,8 +13,9 @@ const crypto = require("node:crypto");
 const { probe, measureLength } = require("./ffmpeg");
 const { SOURCES, placeFor, parsePlaces, NAMES, PLACES, shapeOf, safeAreaFor } = require("./places");
 const { readCaptions, boxesFor } = require("./captions");
-const { slug, readJson, readText, marked, pathFrom, real, unwritable, reportWritten, firstMissing, removeCreated, turn, WHY } = require("./folder");
+const { slug, readJson, readText, marked, pathFrom, real, unwritable, reportWritten, firstMissing, removeCreated, turn, WHY, LINK, LINKED, isLink } = require("./folder");
 const { layoutOf, cutText, strayText, MOST } = require("./mp4");
+const { hold } = require("./media");
 const { whereItBreaks, toJson } = require("./json");
 const { md } = require("./text");
 const { cut } = require("./params");
@@ -26,6 +27,9 @@ const { PATH_MOST, REPORT_ROOM, pathSize } = require("./paths");
 const size = (bytes) => (bytes >= 1e9 ? `${(bytes / 1e9).toFixed(2)} GB` : bytes >= 1e6 ? `${(bytes / 1e6).toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1e3))} KB`);
 const secs = (t) => `${Number(t).toFixed(2)} s`;
 const ratio = (w, h) => shapeOf(w, h);
+// A name in a report: as long as any disk takes one, no longer, as a
+// formats.json written by hand can give one of a megabyte.
+const NAME_MOST = 255;
 
 // One file against one place. Returns [{ name, status, expected, found,
 // source }], status being pass, fail, warn or info.
@@ -184,7 +188,7 @@ function reportFolder(target, out) {
     const before = readJson(path.join(dir, "check.json"));
     if (!marked(before) || checkOf(before, dir, target)) return dir;
   }
-  throw new Error(`${base} and the 49 folders after it hold checks of other files named like ${path.basename(target)}. Give --out a folder for this one.`);
+  throw new Error(`${base} and the 49 folders after it hold checks of other files named like ${cut(path.basename(target))}. Give --out a folder for this one.`);
 }
 
 // Why a check of `target` may not write in `dir`, when the check.json
@@ -212,8 +216,9 @@ function checkOf(report, dir, target) {
 // The report in `dir` a check would replace that reframekit did not
 // write, CHECK.md or check.json, as the refusal names it, or null: either
 // is reframekit's only when check.json says so, and CHECK.md only as the
-// check.json there says it was written. `shown` names the folder as it was
-// given, or as found next to the file given.
+// check.json there says it was written. A check.json that is a link is not
+// read, so it is the one named, not the CHECK.md beside it. `shown` names
+// the folder as it was given, or as found next to the file given.
 function theirReport(dir, shown = dir) {
   const at = (name) => path.join(dir, name);
   const stat = (name) => {
@@ -226,7 +231,9 @@ function theirReport(dir, shown = dir) {
   const before = stat("check.json") && stat("check.json").isFile() ? readJson(at("check.json")) : null;
   const ours = { "check.json": marked(before), "CHECK.md": marked(before) && Boolean(stat("CHECK.md")) && stat("CHECK.md").isFile() && reportWritten(dir, before) };
   const name = ["CHECK.md", "check.json"].find((n) => stat(n) && !ours[n]);
-  return name ? `${path.join(shown, name)} is not a report reframekit wrote, and the check would replace it. Move it, or give --out another folder.` : null;
+  if (!name) return null;
+  const link = ["check.json", name].find((n) => isLink(at(n)));
+  return `${path.join(shown, link || name)} is ${link ? LINK : "not a report reframekit wrote"}, and the check would replace it. Move it, or give --out another folder.`;
 }
 
 // Before anything is measured, reading only: where a check of `target`
@@ -242,6 +249,8 @@ function checkPlan(target, out = null) {
   // PATH_MOST, is said to be so, where 0.2.0 said it held none.
   const listing = folder ? pathSize(path.resolve(formats)) : 0;
   if (listing > PATH_MOST) return { dir: null, formats, refused: `Cannot read the formats.json in ${target}: it would be ${listing} bytes as a whole path, longer than the ${PATH_MOST} bytes a path may have. Move the folder to a shorter path.` };
+  // One found in the folder is not read through a link (listedFiles()).
+  if (folder && isLink(formats)) return { dir: null, formats, refused: `Cannot read ${formats}: ${LINKED}` };
   if (formats && !fs.existsSync(formats)) return { dir: null, formats, refused: `${target} holds no formats.json: give a reframekit folder or an MP4` };
   let dir;
   try {
@@ -311,9 +320,10 @@ function writeReports(dir, report, md, target, shown = dir) {
 // or a size as WxH, read as --for reads it (parsePlaces()), as a run reads
 // the places of the files it keeps (reframe.js keptEntry()), with that
 // size; any other is checked with no size asked for, by its name and its
-// label as formats.json gives them, which the reports write escaped. No
-// width or height formats.json gives is taken: they stood in CHECK.md's
-// table as they were, line breaks and links and all.
+// label as formats.json gives them, cut as a refusal cuts a value, which the
+// reports write escaped, or as no place where it gives no name. No width or
+// height formats.json gives is taken: they stood in CHECK.md's table as they
+// were, line breaks and links and all.
 function listedPlace(name, label) {
   if (typeof name === "string" && Object.hasOwn(PLACES, name)) return placeFor(name);
   if (typeof name === "string" && /^\d{2,5}x\d{2,5}$/.test(name)) {
@@ -323,22 +333,24 @@ function listedPlace(name, label) {
       // A size reframekit does not make, checked as any other name.
     }
   }
-  return { name: String(name), label: String(label || name), width: null, height: null, limits: {}, custom: true };
+  const given = (text) => (typeof text === "string" && text ? cut(text) : null);
+  return { name: given(name) || "none", label: given(label) || given(name) || "no place", width: null, height: null, limits: {}, custom: true };
 }
 
 // The files a formats.json lists, each with the place to check it for
 // ([{ file, place }]), only those of `places` when given, or why they
 // cannot be read. Reads no video, so the dry run stops where the check
-// would.
-function listedFiles(formats, places = null) {
+// would. `given` is whether formats.json was given itself, whose link is
+// followed, as the person's own; one found in the folder given is not.
+function listedFiles(formats, places = null, given = false) {
   let raw;
   let text;
   try {
     // As a regular file, opened without waiting, so a named pipe put there
     // as formats.json holds no check.
-    text = readText(formats);
+    text = readText(formats, { follow: given });
   } catch (err) {
-    throw new Error(`Cannot read ${formats}: ${err.code === "ENOENT" || err.code === "ENOTDIR" ? "no such file" : err.code === "EISDIR" || err.code === "ENOTFILE" || err.code === "EFBIG" ? err.message : WHY[err.code] || err.message}`);
+    throw new Error(`Cannot read ${formats}: ${err.code === "ENOENT" || err.code === "ENOTDIR" ? "no such file" : ["EISDIR", "ENOTFILE", "EFBIG", "ELINK"].includes(err.code) ? err.message : WHY[err.code] || err.message}`);
   }
   // Where it breaks, and none of what it holds (kit lessons 3.25).
   try {
@@ -382,7 +394,7 @@ async function checkFormats(target, { places = null, captions = null, out = null
   const cannot = (why) => new Error(`Cannot write the check to ${shown}: ${why}; give --out a folder that takes files`);
   if (formats) {
     base = path.dirname(formats);
-    files = listedFiles(formats, places);
+    files = listedFiles(formats, places, formats === target);
   } else {
     base = path.dirname(target);
     // An absolute path, so ffprobe never reads take:2.mp4 as a protocol.
@@ -398,25 +410,31 @@ async function checkFormats(target, { places = null, captions = null, out = null
   // A file of the folder that is not there, or that ffprobe cannot read
   // (cut short by a copy that stopped, say), fails its row, and the other
   // files are measured all the same.
-  const unread = (file, place, found) => results.push({ file: path.relative(base, file) || path.basename(file), place: place.name, label: place.label, pass: false, checks: [{ name: "file", status: "fail", expected: "the file", found, source: null }], outside: [] });
+  const named = (file) => cut(path.relative(base, file) || path.basename(file), NAME_MOST);
+  const unread = (file, place, found) => results.push({ file: named(file), place: place.name, label: place.label, pass: false, checks: [{ name: "file", status: "fail", expected: "the file", found, source: null }], outside: [] });
+  // One a formats.json lists is read as the folder's own file, held open
+  // from the first look to the last and not through a link (media.js
+  // hold()): formats.json, which can come from someone else, only names it,
+  // and a link of such a name had the size, the length, the sound and the
+  // bytes of the file it led to, anywhere on the disk, in CHECK.md.
   for (const { file, place } of files) {
     await turn();
-    if (!fs.existsSync(file)) {
-      const size = pathSize(path.resolve(file));
-      unread(file, place, size > PATH_MOST ? `not to be read, as its whole path is ${size} bytes, longer than the ${PATH_MOST} a path may have` : "missing");
-      continue;
-    }
     if (!infos.has(file)) {
+      let held = null;
       try {
-        infos.set(file, { info: await measureLength(probe(path.resolve(file), file), file), layout: layoutOf(file) });
+        held = formats ? hold(file) : null;
+        infos.set(file, { info: await measureLength(probe(path.resolve(file), file, held), file), layout: layoutOf(held ? held.fd : file) });
       } catch (err) {
         if (!err.why) throw err;
         infos.set(file, { why: err.why });
+      } finally {
+        if (held) held.close();
       }
     }
     const { info, layout, why } = infos.get(file);
     if (why) {
-      unread(file, place, `cannot be read: ${why}`);
+      const size = pathSize(path.resolve(file));
+      unread(file, place, size > PATH_MOST ? `not to be read, as its whole path is ${size} bytes, longer than the ${PATH_MOST} a path may have` : why === "no such file" ? "missing" : `cannot be read: ${why}`);
       continue;
     }
     const checks = checkFile(file, place, { info, layout });
@@ -426,7 +444,7 @@ async function checkFormats(target, { places = null, captions = null, out = null
       checks.push(...c.rows);
       outside = c.outside;
     }
-    results.push({ file: path.relative(base, file) || path.basename(file), place: place.name, label: place.label, pass: !checks.some((c) => c.status === "fail"), checks, outside });
+    results.push({ file: named(file), place: place.name, label: place.label, pass: !checks.some((c) => c.status === "fail"), checks, outside });
   }
   const pass = results.every((r) => r.pass);
   const used = [...new Set(results.flatMap((r) => r.checks.map((c) => c.source)).filter((k) => typeof k === "string" && Object.hasOwn(SOURCES, k)))];
@@ -459,7 +477,7 @@ function checkMarkdown(r) {
     const warned = x.checks.filter((c) => c.status === "warn").length;
     lines.push(`## ${md(x.file)} for ${md(x.label)}: ${x.pass ? `pass${warned ? ` with ${warned} warning${warned > 1 ? "s" : ""}` : ""}` : "fail"}`, "");
     lines.push("| Check | Result | Asked for | Found | Source |", "| --- | --- | --- | --- | --- |");
-    for (const c of x.checks) lines.push(`| ${c.name} | ${c.status} | ${c.expected || ""} | ${c.found} | ${c.source && Object.hasOwn(SOURCES, c.source) ? `[${SOURCES[c.source].name}](${SOURCES[c.source].url})` : ""} |`);
+    for (const c of x.checks) lines.push(`| ${c.name} | ${c.status} | ${c.expected || ""} | ${md(c.found)} | ${c.source && Object.hasOwn(SOURCES, c.source) ? `[${SOURCES[c.source].name}](${SOURCES[c.source].url})` : ""} |`);
     if (x.outside.length) {
       lines.push("", "Captions outside the safe area:", "");
       // A caption's text as Markdown on one line, cut after 80 characters

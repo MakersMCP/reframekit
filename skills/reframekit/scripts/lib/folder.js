@@ -99,23 +99,45 @@ function slug(file) {
 
 const defaultOut = (video) => `reframekit-${slug(video)}`;
 
-// A JSON file of a folder, as a run reads its own files there (a
-// formats.json, a crop.json, a check.json, a hidden folder's .owner): read
-// only as a regular file of `most` bytes at most, opened without waiting,
-// so a named pipe or a device put there under such a name, or a link to
-// one, neither holds a run nor fills its memory, where a named pipe as an
-// .owner held every run and dry run in the folder and a link to /dev/zero
-// took one to 19.7 GB. With `follow` false a link is not followed, as for
-// an .owner, which a run writes as a file of a few hundred bytes. Gives
-// what JSON.parse makes of it, or null for anything else.
+// A file a run opens under a name it picks itself: one of its own in a
+// folder (a formats.json, a crop.json, a check.json, a hidden folder's
+// .owner), or what another kit wrote beside the video or in the folder
+// --brand gives (hints.js). It is read only as a regular file of `most`
+// bytes at most, opened without waiting, so a named pipe or a device put
+// there under such a name neither holds a run nor fills its memory, where
+// a named pipe as an .owner held every run and dry run in the folder and a
+// link to /dev/zero took one to 19.7 GB. And it is read only as the file of
+// that name itself: a link there is refused, so a folder from someone else
+// hands a run no file of another folder. `follow` is for a file the person
+// gave, whose links are theirs. readJson() gives what JSON.parse makes of
+// it, or null for anything else.
 const JSON_MOST = 64 * 1048576;
 const OWNER_MOST = 4096;
+// The words for a link a run does not follow, and whether an entry is one.
+const LINK = "a link, which reframekit follows only for a file it is given";
+const LINKED = `it is ${LINK}`;
+const isLink = (file) => {
+  try {
+    return fs.lstatSync(file).isSymbolicLink();
+  } catch {
+    return false;
+  }
+};
 // The text of such a file, or an error: the system's, or one whose code is
-// ENOTFILE for a folder, a named pipe, a socket or a device, or EFBIG for
-// a file past `most` bytes, read one byte past that at most.
-function readText(file, { follow = true, most = JSON_MOST } = {}) {
+// ENOTFILE for a folder, a named pipe, a socket or a device, ELINK for a
+// link that is not followed, or EFBIG for a file past `most` bytes, read
+// one byte past that at most.
+function readText(file, { follow = false, most = JSON_MOST } = {}) {
   const { O_RDONLY, O_NOFOLLOW = 0, O_NONBLOCK = 0 } = fs.constants;
-  const fd = fs.openSync(file, O_RDONLY | O_NONBLOCK | (follow ? 0 : O_NOFOLLOW));
+  const linked = () => Object.assign(new Error(LINKED), { code: "ELINK" });
+  // Windows opens a link all the same, so the entry is looked at first.
+  if (!follow && !O_NOFOLLOW && fs.lstatSync(file).isSymbolicLink()) throw linked();
+  let fd;
+  try {
+    fd = fs.openSync(file, O_RDONLY | O_NONBLOCK | (follow ? 0 : O_NOFOLLOW));
+  } catch (err) {
+    throw !follow && err.code === "ELOOP" ? linked() : err;
+  }
   try {
     const stat = fs.fstatSync(fd);
     if (!stat.isFile()) throw Object.assign(new Error(stat.isDirectory() ? "it is a folder" : "it is no regular file"), { code: stat.isDirectory() ? "EISDIR" : "ENOTFILE" });
@@ -135,7 +157,7 @@ function readJson(file, how = {}) {
     return null;
   }
 }
-const readOwner = (file) => readJson(file, { follow: false, most: OWNER_MOST });
+const readOwner = (file) => readJson(file, { most: OWNER_MOST });
 
 const marked = (raw) => Boolean(raw) && typeof raw === "object" && !Array.isArray(raw) && "reframekit" in raw;
 
@@ -153,12 +175,17 @@ function digestOf(raw) {
 // the new digest.
 const handMade = (raw) => marked(raw) && (raw.edited === true || !(typeof raw.digest === "string" && raw.digest === digestOf(raw)));
 
+// The size of a file, or null for what is no file, a link, a folder or
+// nothing at all: never a number, which a formats.json or a check.json
+// could give too. It was -1, so one that gave a link, or someone's folder,
+// a size of -1 had it taken for the run's own file, and the link's target
+// measured or the folder removed.
 const sizeOf = (file) => {
   try {
     const st = fs.lstatSync(file);
-    return st.isFile() ? st.size : -1;
+    return st.isFile() ? st.size : null;
   } catch {
-    return -1;
+    return null;
   }
 };
 
@@ -299,11 +326,13 @@ function realsOf(full) {
 const MIB = 1024 * 1024;
 const hashed = (hash) => hash.digest("hex").slice(0, 16);
 function printOf(file) {
+  const { O_RDONLY, O_NOFOLLOW = 0, O_NONBLOCK = 0 } = fs.constants;
   let fd = null;
   try {
-    const st = fs.lstatSync(file);
+    if (!fs.lstatSync(file).isFile()) return null;
+    fd = fs.openSync(file, O_RDONLY | O_NONBLOCK | O_NOFOLLOW);
+    const st = fs.fstatSync(fd);
     if (!st.isFile()) return null;
-    fd = fs.openSync(file, "r");
     const hash = crypto.createHash("sha256");
     const buf = Buffer.alloc(MIB);
     const read = (from, to) => {
@@ -340,8 +369,11 @@ function printOfBytes(bytes) {
 // system's files left out), the earlier run there and the files of it
 // still as it wrote them, and a check's report; and `prints`, what each of
 // its files the run may replace or remove held, to tell at the end
-// whether it changed meanwhile. `shown` names the folder in an error.
-function survey(full, shown = full) {
+// whether it changed meanwhile. `shown` names the folder in an error, and
+// `given` is the crop.json given with --crop: the one in the folder is read
+// through a link only when it is that one, as when a crop.json is kept
+// elsewhere and linked here.
+function survey(full, shown = full, given = null) {
   if (!fs.existsSync(full)) return { exists: false, names: [], run: null, own: new Set(), checks: {}, prints: {} };
   let all;
   try {
@@ -351,7 +383,7 @@ function survey(full, shown = full) {
   }
   const names = all.filter((n) => !n.startsWith(STAGE) && !SYSTEM(n, full));
   const formats = names.includes("formats.json") ? readJson(path.join(full, "formats.json")) : null;
-  const crop = names.includes("crop.json") ? readJson(path.join(full, "crop.json")) : null;
+  const crop = names.includes("crop.json") ? readJson(path.join(full, "crop.json"), { follow: Boolean(given) && idOf(given) === idOf(path.join(full, "crop.json")) }) : null;
   const listed = (raw) => marked(raw) && raw.written && typeof raw.written === "object" && !Array.isArray(raw.written);
   const own = new Set();
   const prints = {};
@@ -399,6 +431,9 @@ function survey(full, shown = full) {
       print("CHECK.md");
     }
   }
+  // One that is a link is not read, so whether the CHECK.md beside it is the
+  // check's cannot be told: a run leaves the two and says so.
+  const unread = names.includes("check.json") && isLink(path.join(full, "check.json"));
   // The check of one of the run's files, or of its formats.json, in a
   // folder of its own: when it holds that check's two reports and nothing
   // else, it is the folder's, and the file it checked is kept with it, so
@@ -413,7 +448,7 @@ function survey(full, shown = full) {
       prints[n] = { of, inside: { "check.json": printOf(path.join(full, n, "check.json")), "CHECK.md": printOf(path.join(full, n, "CHECK.md")) } };
     }
   }
-  return { exists: true, names, run, own, checks, prints };
+  return { exists: true, names, run, own, checks, prints, unread };
 }
 
 // Whether the CHECK.md in `dir` is the one the check.json there says the
@@ -435,7 +470,7 @@ function checkedIn(at) {
     if (!fs.lstatSync(at).isDirectory()) return null;
     const inside = fs.readdirSync(at).filter((n) => !SYSTEM(n, at));
     const report = readJson(path.join(at, "check.json"));
-    if (!marked(report) || typeof report.checked !== "string" || sizeOf(path.join(at, "check.json")) < 0) return null;
+    if (!marked(report) || typeof report.checked !== "string" || sizeOf(path.join(at, "check.json")) === null) return null;
     const of = /^\.\.\/([^/\\]+)$/.exec(report.checked);
     if (!of || of[1] === "." || of[1] === "..") return null;
     return inside.every((n) => n === "check.json" || (n === "CHECK.md" && reportWritten(at, report))) ? of[1] : null;
@@ -605,18 +640,33 @@ function running(folder) {
 
 // The hidden folders runs left in `folder`: those of runs still going on
 // here (with the hidden folder's name), after removing those whose run is
-// over, as after a kill that left no time to clean up.
+// over, as after a kill that left no time to clean up. Each is held open
+// from the look at it to its end, so what goes is the very folder whose
+// owner file was read (removeStage()).
 function sweep(folder) {
   const live = [];
   for (const name of stagesIn(folder)) {
     const at = path.join(folder, name);
-    const owner = readOwner(path.join(at, ".owner"));
-    // One without its owner file is a run's finished files kept after a
-    // failed move; it is left for the person to take. One of another
-    // machine, as on a shared disk, is left too.
-    if (!owner || owner.host !== os.hostname() || typeof owner.pid !== "number") continue;
-    if (going(owner, at)) live.push({ ...owner, stage: name });
-    else removeStage(at);
+    let held;
+    try {
+      held = openFolder(at);
+    } catch {
+      // Gone meanwhile, or not this user's to open: left as it is.
+      continue;
+    }
+    try {
+      // One another user made is theirs to remove.
+      if (!held.folder || (typeof process.getuid === "function" && held.uid !== process.getuid())) continue;
+      const owner = readOwner(path.join(reach(held, at), ".owner"));
+      // One without its owner file is a run's finished files kept after a
+      // failed move; it is left for the person to take. One of another
+      // machine, as on a shared disk, is left too.
+      if (!owner || owner.host !== os.hostname() || typeof owner.pid !== "number") continue;
+      if (going(owner, at)) live.push({ ...owner, stage: name });
+      else removeStage(at, held);
+    } finally {
+      letGo(held);
+    }
   }
   return live;
 }
@@ -663,7 +713,7 @@ function otherVideo(run, full, video) {
 // the name of a file the run writes that a disk ignoring letter case takes
 // `name` for, or null; `crop` is the crop.json given and `cropPrint` what
 // it held when the run read it (printOfBytes), `inputs` every file given.
-// Returns { dir, exists, run, own, checks, prints }, or throws, with code
+// Returns { dir, exists, run, own, checks, prints, unread }, or throws, with code
 // OTHER_VIDEO when the folder holds a run for another video. A run going
 // on there stops it: a run's hidden folder is always inside the folder it
 // writes in, so one going on there writes in this folder, whatever name it
@@ -674,7 +724,7 @@ function claim(dir, rules) {
   checkWritable(full, dir);
   const [owner] = sweep(full);
   if (owner) throw busy(owner, dir);
-  return judge(dir, full, survey(full, dir), rules);
+  return judge(dir, full, survey(full, dir, rules.crop), rules);
 }
 
 // The same for a dry run, writing nothing: throws what claim() throws.
@@ -683,12 +733,12 @@ function wouldClaim(dir, rules) {
   checkWritable(full, dir);
   const [owner] = running(full);
   if (owner) throw busy(owner, dir);
-  return judge(dir, full, survey(full, dir), rules);
+  return judge(dir, full, survey(full, dir, rules.crop), rules);
 }
 
 // What claim() decides from the folder's survey `s`.
 function judge(dir, full, s, { video, writes, crop = null, cropPrint = null, inputs = [] }) {
-  if (!s.exists) return { dir: full, exists: false, run: null, own: s.own, checks: s.checks, prints: s.prints };
+  if (!s.exists) return { dir: full, exists: false, run: null, own: s.own, checks: s.checks, prints: s.prints, unread: false };
   const givenCrop = crop ? idOf(crop) : null;
   const given = new Set(inputs.map(idOf).filter(Boolean));
   const isGiven = (name) => given.has(idOf(path.join(full, name)));
@@ -712,7 +762,7 @@ function judge(dir, full, s, { video, writes, crop = null, cropPrint = null, inp
     }
     const other = as === name ? "" : `: it writes ${as}, which a disk that ignores letter case takes for ${name}`;
     if (isGiven(name)) throw new Error(`${name} in ${dir} is a file you gave, and a run there would replace it${other}. Copy it elsewhere or pick another folder with --out.`);
-    if (!s.own.has(name) || as !== name) throw new Error(`${name} in ${dir} is not a file reframekit wrote, and a run there would replace it${other}. Move it, or pick another folder with --out.`);
+    if (!s.own.has(name) || as !== name) throw new Error(`${name} in ${dir} is ${isLink(path.join(full, name)) ? LINK : "not a file reframekit wrote"}, and a run there would replace it${other}. Move it, or pick another folder with --out.`);
   }
   if (s.run) {
     const ownCrop = Boolean(givenCrop) && givenCrop === idOf(path.join(full, "crop.json"));
@@ -726,7 +776,7 @@ function judge(dir, full, s, { video, writes, crop = null, cropPrint = null, inp
       throw new Error(crop ? `${file} was edited by hand, and this run would replace it with the windows of ${crop}. Render it by giving it with --crop instead, or move it out of ${dir} first.` : `${file} was edited by hand, and this run would plan over it. Render it by giving it with --crop, or move it out of ${dir} to plan again.`);
     }
   }
-  return { dir: full, exists: true, run: s.run, own: s.own, checks: s.checks, prints: s.prints };
+  return { dir: full, exists: true, run: s.run, own: s.own, checks: s.checks, prints: s.prints, unread: s.unread };
 }
 
 // ─── the hidden folder ─────────────────────────────────────────────────────
@@ -847,35 +897,40 @@ function makeStage(full) {
   }
 }
 
-// A file descriptor a run holds from when it opens its hidden folder until
-// it is done with it, and lets go of just before it removes that folder,
-// so a run that fails as the system leaves it no other one, as when ffmpeg
-// cannot be started for want of them, can still remove what it made:
-// removing a folder takes one at a time. It is the null device, or this
-// file where there is none. A run that cannot hold one, as the process or
-// the system has as many files open as it may, makes nothing.
-let reserve = null;
+// The file descriptors a run holds from when it opens its hidden folder
+// until it is done with it, and lets go of just before it removes that
+// folder, so a run that fails as the system leaves it no other one, as when
+// ffmpeg cannot be started for want of them, can still remove what it made:
+// removing takes one for the hidden folder, one for each folder it is in
+// below that, .work and .work/read, and one to read what a folder holds.
+// They are of the null device, or of this file where there is none. A run
+// that cannot hold them, as the process or the system has as many files
+// open as it may, makes nothing.
+const RESERVE = 4;
+let reserve = [];
 
 function holdReserve(shown) {
-  if (reserve !== null) return;
+  if (reserve.length) return;
   for (const file of [os.devNull, __filename]) {
     try {
-      reserve = fs.openSync(file, "r");
+      while (reserve.length < RESERVE) reserve.push(fs.openSync(file, "r"));
       return;
     } catch (err) {
+      freeReserve();
       if (err.code === "EMFILE" || err.code === "ENFILE") throw new Error(`Cannot take ${shown}: ${SHORT[err.code]}`);
     }
   }
 }
 
 function freeReserve() {
-  if (reserve === null || open.size) return;
-  try {
-    fs.closeSync(reserve);
-  } catch {
-    // Closed already.
+  if (open.size) return;
+  for (const fd of reserve.splice(0)) {
+    try {
+      fs.closeSync(fd);
+    } catch {
+      // Closed already.
+    }
   }
-  reserve = null;
 }
 
 function openStage(full, { stop = () => {}, shown = full } = {}) {
@@ -897,7 +952,7 @@ function openStage(full, { stop = () => {}, shown = full } = {}) {
     fs.writeFileSync(path.join(stage, ".owner"), JSON.stringify({ pid: process.pid, host: os.hostname(), dir: full, started: startOf(process.pid) }));
     // The hidden folder held open while the run goes on, which tells
     // another run that this one is going on (going()).
-    if (process.platform !== "win32") rec.hold = fs.openSync(stage, fs.constants.O_RDONLY | (fs.constants.O_DIRECTORY || 0));
+    if (process.platform !== "win32") rec.hold = openFolder(stage).fd;
     fs.mkdirSync(rec.work);
   } catch (err) {
     drop(rec);
@@ -943,37 +998,149 @@ function removeCreated(full, created) {
   }
 }
 
-// A failed or stopped run: its hidden folder goes, and the folders made
-// for it, while empty. Removing tries again for a second or so, as
-// Windows keeps a file a killed ffmpeg had open until ffmpeg is gone.
-// What still cannot go stays with its owner file, which goes last, and so
-// do the folders above it; the next run in that folder removes it, once
-// this process is over. A failure here never takes the place of the
-// error that stopped the run.
-const REMOVE = { recursive: true, force: true, maxRetries: 5, retryDelay: 100 };
-
-// Removes `at` and what is in it, the folders inside it first, deepest
-// first, so it never takes more than one file descriptor at a time, as the
-// reserve gives a run that has no other: Node 24's rmSync holds one for
-// each level of folders it goes down, and could not remove .work with
-// .work/read in it.
-function removeTree(at) {
-  const stat = fs.lstatSync(at, { throwIfNoEntry: false });
-  if (stat && stat.isDirectory()) for (const entry of fs.readdirSync(at, { withFileTypes: true })) if (entry.isDirectory()) removeTree(path.join(at, entry.name));
-  fs.rmSync(at, REMOVE);
+// A folder held open, so that what is done in it is done in that very
+// folder, whatever is put under its name meanwhile: opened without
+// following a link, { fd, dev, ino, uid, folder }, or an error where the
+// name is a link, a file or nothing. Windows has no such descriptor: there
+// `fd` is null and what it is comes by its name. Its ids as BigInt, as
+// idOf() reads them.
+function openFolder(at) {
+  const { O_RDONLY, O_DIRECTORY = 0, O_NOFOLLOW = 0 } = fs.constants;
+  return heldFolder(process.platform === "win32" ? null : fs.openSync(at, O_RDONLY | O_DIRECTORY | O_NOFOLLOW), at);
+}
+function heldFolder(fd, at) {
+  const st = fd === null ? fs.lstatSync(at, { bigint: true }) : fs.fstatSync(fd, { bigint: true });
+  return { fd, dev: st.dev, ino: st.ino, uid: Number(st.uid), folder: st.isDirectory() };
+}
+function letGo(held) {
+  if (held.fd === null) return;
+  try {
+    fs.closeSync(held.fd);
+  } catch {
+    // Closed already.
+  }
 }
 
-// Whether the hidden folder is gone.
-function removeStage(stage) {
+// How a folder held is reached: through its descriptor on Linux,
+// /proc/self/fd/<n>, where no name stands between the look at an entry and
+// the step after it, else by its name `at`, looked at against what is held
+// before each step (still()). Where /proc is not mounted, as in a chroot or
+// a sandbox, the descriptor leads nowhere, and its name is used there too.
+function reach(held, at) {
+  const through = `/proc/self/fd/${held.fd}`;
+  return process.platform === "linux" && held.fd !== null && still(held, `${through}/.`) ? through : at;
+}
+function still(held, at) {
   try {
-    // A folder of its own, never one a link leads to.
-    if (!fs.lstatSync(stage).isDirectory()) return true;
-    for (const name of fs.readdirSync(stage)) if (name !== ".owner") removeTree(path.join(stage, name));
-    fs.rmSync(stage, REMOVE);
-    return true;
+    const st = fs.lstatSync(at, { bigint: true });
+    return st.isDirectory() && st.dev === held.dev && st.ino === held.ino;
   } catch {
+    return false;
+  }
+}
+
+// Removes what a folder held holds, but for the entry `keep`: a folder in
+// it is opened without following a link, emptied through its own
+// descriptor and then removed by its name, which removes no folder that
+// holds anything, and anything else is unlinked, a link as the link itself.
+// A removal of a whole tree by its path (rmSync recursive) follows a link
+// put in the place of a folder between the look at it and the step into
+// it: a folder of someone else's, planted as a killed run's hidden folder,
+// had a run delete the files of any folder of the person's that way. What
+// cannot go stays, and the rest goes: the first error, or null.
+const GO = { force: true, maxRetries: 5, retryDelay: 100 };
+function clear(held, at, keep = null) {
+  const dir = reach(held, at);
+  let failed = null;
+  let names;
+  try {
+    names = fs.readdirSync(dir);
+  } catch (err) {
+    return err;
+  }
+  for (const name of names) {
+    if (name === keep) continue;
+    try {
+      if (dir === at && !still(held, at)) throw Object.assign(new Error(`${at} is another folder now`), { code: "ESTALE" });
+      const err = removeEntry(path.join(dir, name));
+      if (err) throw err;
+    } catch (err) {
+      failed = failed || err;
+    }
+  }
+  return failed;
+}
+
+// The same for one entry, whatever it is: the first error, or null.
+function removeEntry(at) {
+  try {
+    const stat = fs.lstatSync(at, { throwIfNoEntry: false });
+    if (!stat) return null;
+    let held = null;
+    if (stat.isDirectory()) {
+      try {
+        held = openFolder(at);
+      } catch (err) {
+        // A link or a file put in the folder's place since.
+        if (err.code !== "ELOOP" && err.code !== "ENOTDIR") throw err;
+      }
+    }
+    if (!held) {
+      fs.rmSync(at, GO);
+      return null;
+    }
+    try {
+      const err = clear(held, at);
+      if (err) return err;
+    } finally {
+      letGo(held);
+    }
+    fs.rmdirSync(at);
+    return null;
+  } catch (err) {
+    return err;
+  }
+}
+
+// A failed or stopped run: its hidden folder goes, and the folders made
+// for it, while empty. Removing tries again for a second or so, as
+// Windows keeps a file a killed ffmpeg had open until ffmpeg is gone, and
+// one that is ending can still write another. What still cannot go stays
+// with its owner file, which goes last, and so do the folders above it;
+// the next run in that folder removes it, once this process is over. A
+// failure here never takes the place of the error that stopped the run.
+const AGAIN = new Set(["EBUSY", "ENOTEMPTY", "EPERM", "EMFILE", "ENFILE"]);
+const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+
+// Whether the hidden folder is gone. `held` is it held open, as a run holds
+// its own (openStage()) and sweep() each it looks at.
+function removeStage(stage, held) {
+  for (let tries = 1; ; tries++) {
+    let err = clear(held, stage, ".owner");
+    // The name is a folder of its own, the one held: another put there
+    // meanwhile, or a link, stays.
+    if (!still(held, stage)) return !fs.existsSync(stage);
+    if (!err) {
+      try {
+        fs.rmSync(path.join(reach(held, stage), ".owner"), GO);
+        fs.rmdirSync(stage);
+        return true;
+      } catch (e) {
+        err = e;
+      }
+    }
     // Left for the next run.
-    return fs.existsSync(stage) === false;
+    if (!AGAIN.has(err.code) || tries > 5) return false;
+    pause(100 * tries);
+  }
+}
+
+// A run's own hidden folder, held since it was made: whether it is gone.
+function removeOwn(rec) {
+  try {
+    return removeStage(rec.stage, heldFolder(rec.hold, rec.stage));
+  } catch {
+    return !fs.existsSync(rec.stage);
   }
 }
 
@@ -983,9 +1150,9 @@ function removeStage(stage) {
 function drop(rec) {
   if (!open.has(rec)) return null;
   open.delete(rec);
-  release(rec);
   freeReserve();
-  const gone = rec.keep ? false : removeStage(rec.stage);
+  const gone = rec.keep ? false : removeOwn(rec);
+  release(rec);
   removeCreated(rec.dir, rec.created);
   const told = { shown: rec.shown, stage: rec.stage, gone };
   dropped.push(told);
@@ -1001,7 +1168,8 @@ function move(from, to) {
   } catch (err) {
     if (err.code !== "EXDEV") throw err;
     fs.cpSync(from, to, { recursive: true, errorOnExist: false, force: true });
-    fs.rmSync(from, { recursive: true, force: true });
+    const left = removeEntry(from);
+    if (left) throw left;
   }
 }
 
@@ -1046,8 +1214,11 @@ function sameFile(a, b) {
 // same file as a name it removes) stops the move.
 function finishStage(rec, remove = [], folder = null) {
   const { dir, stage } = rec;
-  fs.rmSync(rec.work, { recursive: true, force: true });
-  const names = fs.readdirSync(stage).filter((n) => n !== ".owner" && n !== ".earlier");
+  // The run's own work goes first; what of it cannot go now goes with the
+  // hidden folder, by this run or the next one here, and is no finished file.
+  const work = path.basename(rec.work);
+  removeEntry(path.join(reach(heldFolder(rec.hold, stage), stage), work));
+  const names = fs.readdirSync(stage).filter((n) => ![".owner", ".earlier", work].includes(n));
   const earlier = path.join(stage, ".earlier");
   fs.mkdirSync(earlier, { recursive: true });
   const aside = [];
@@ -1100,11 +1271,11 @@ function finishStage(rec, remove = [], folder = null) {
   }
   // The files are in their folder; what is left is the earlier files set
   // aside, which the next run here removes if they cannot go now.
-  release(rec);
-  removeStage(stage);
   open.delete(rec);
   freeReserve();
+  removeOwn(rec);
+  release(rec);
   unguard();
 }
 
-module.exports = { slug, defaultOut, digestOf, handMade, survey, claim, wouldClaim, checkWritable, unwritable, WHY, CHECKS, SYSTEM, SIGNALS, guard, turn, openStage, finishStage, drop, sweep, running, startOf, holds, going, readText, readJson, readOwner, marked, printOf, printOfBytes, sizeOf, folded, pathFrom, fromStart, real, idOf, reportWritten, firstMissing, removeCreated, SHEET, STAGE };
+module.exports = { slug, defaultOut, digestOf, handMade, survey, claim, wouldClaim, checkWritable, unwritable, WHY, CHECKS, SYSTEM, SIGNALS, guard, turn, openStage, finishStage, drop, sweep, running, startOf, holds, going, readText, readJson, readOwner, LINK, LINKED, isLink, marked, printOf, printOfBytes, sizeOf, folded, pathFrom, fromStart, real, idOf, reportWritten, firstMissing, removeCreated, SHEET, STAGE };

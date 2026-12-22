@@ -498,9 +498,13 @@ async function analyze(file, info, { work, log = () => {}, name = path.basename(
   const cells = gw * gh;
   // Every frame at the size it is shown, so a picture that changes size
   // or format part way comes to each branch as the first frames did, and
-  // cropdetect counts in shown pixels.
+  // cropdetect counts in shown pixels. And without the words it carries of
+  // its own (metadata=mode=delete), as a PNG's text or a JPEG's EXIF, which
+  // the metadata filters below would print into the notes this reads, where
+  // a line break in one made lines of its own there: cuts the picture has
+  // none of, or a video that seemed to end after 0.05 s.
   const graph = [
-    `[0:${v.index}]setpts=PTS-${fromOrigin(info)}/TB,${shownPicture(info)},split=3[a][b][c]`,
+    `[0:${v.index}]setpts=PTS-${fromOrigin(info)}/TB,${shownPicture(info)},metadata=mode=delete,split=3[a][b][c]`,
     `[a]scale=320:-2,format=gbrp,scdet=threshold=100,metadata=mode=print:file=scd.txt[ao]`,
     `[b]fps=${fps},scale=${gw}:${gh}:flags=area:out_range=full,format=yuv420p,metadata=mode=add:key=rk:value=1,metadata=mode=print:file=grid.txt[bo]`,
     `[c]fps=2,cropdetect=limit=0.07:round=2:reset=0,metadata=mode=print:file=crop.txt[co]`,

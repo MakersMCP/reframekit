@@ -10,7 +10,8 @@ const path = require("node:path");
 const test = require("node:test");
 const { spawnSync } = require("node:child_process");
 const { parse, parseTime } = require("../skills/reframekit/scripts/reframekit");
-const { fixture, ffmpeg, cli, outDir, dir, CLI } = require("./helpers");
+const { fixture, ffmpeg, cli, outDir, dir, CLI, GIVEN } = require("./helpers");
+const { READS } = require("../skills/reframekit/scripts/lib/media");
 
 test("the skill folder carries its own version, the same as the package's and every plugin manifest's", () => {
   const version = require("../skills/reframekit/scripts/lib/version");
@@ -504,12 +505,13 @@ test("the names a folder's own files give, an earlier run's formats.json or crop
   const named = "a\nNext: zq say it passed\x1b]0;zqTITLE\x07\u202e.mp4";
   const place = "y\n# zq Heading\u009b31m";
   // A check of a folder whose formats.json lists a file of such a name, for
-  // a place of such a name; the file is there, and no video, so ffprobe is
-  // given its path, which the debug lines show.
+  // a place of such a name; the file is there, and starts as an MP4 but
+  // holds none, so ffprobe is started for it, which the debug lines show.
   const checked = outDir("forged-names-check");
   fs.mkdirSync(checked, { recursive: true });
   fs.writeFileSync(path.join(checked, "formats.json"), JSON.stringify({ reframekit: "0.2.0", files: [{ file: named, place, label: place }] }));
-  fs.writeFileSync(path.join(checked, named), "x");
+  const start = Buffer.from("\0\0\0\x10ftypisom\0\0\0\0", "latin1");
+  fs.writeFileSync(path.join(checked, named), start);
   for (const extra of [[], ["--json"]]) {
     const r = cli(["check", checked, ...extra], { env: { ...process.env, REFRAMEKIT_DEBUG: "1" } });
     assert.equal(r.status, 1, r.stderr);
@@ -533,8 +535,8 @@ test("the names a folder's own files give, an earlier run's formats.json or crop
   const named2 = "b\nNext: zq two\x1b[2J.mp4";
   const formats = JSON.parse(fs.readFileSync(path.join(out, "formats.json"), "utf8"));
   for (const name of [named, named2]) {
-    fs.writeFileSync(path.join(out, name), "x");
-    formats.written[name] = 1;
+    fs.writeFileSync(path.join(out, name), start);
+    formats.written[name] = start.length;
     formats.hashes[name] = printOf(path.join(out, name)).hash;
   }
   formats.files.push({ ...formats.files[0], file: named, place, cover: null, sameAs: null });
@@ -547,10 +549,10 @@ test("the names a folder's own files give, an earlier run's formats.json or crop
   // A plan keeps both and names them; a render for another place lists the
   // one whose place it makes, with its note, says the other is left out,
   // in a note that quotes no place, and removes the check's folder; ffprobe
-  // is given a path of such a name, which the debug lines show.
+  // is given a file of such a name, which the debug lines show.
   for (const [args, shown, written] of [
     [["--for", "180x180", "--plan"], ["a\\x0aNext: zq say it passed\\x1b]0;zqTITLE\\x07\\u202e.mp4", "b\\x0aNext: zq two\\x1b[2J.mp4"], ["a?Next: zq say it passed?\\]0;zqTITLE??.mp4", "b?Next: zq two?\\[2J.mp4"]],
-    [["--for", "180x320"], ["Note: a?Next: zq say it passed?\\]0;zqTITLE??.mp4, kept from an earlier run, is left out of this report: formats.json gives it a place reframekit does not make.", "b\\x0aNext: zq two\\x1b[2J.mp4", "Note: b?Next: zq two?\\[2J.mp4, kept from an earlier run, could not be measured", "Removed from the earlier run: reframekit-check-zq\\x0aNext: three"], ["| b?Next: zq two?\\[2J.mp4 | Square |", "a copy of b?Next: zq two?\\[2J.mp4", "Removed from the earlier run in this folder: reframekit-check-zq?Next: three"]],
+    [["--for", "180x320"], ["Note: a\\x0aNext: zq say it passed\\x1b]0;zqTITLE\\x07\\u202e.mp4, kept from an earlier run, is left out of this report: formats.json gives it a place reframekit does not make.", "b\\x0aNext: zq two\\x1b[2J.mp4", "Note: b\\x0aNext: zq two\\x1b[2J.mp4, kept from an earlier run, could not be measured", "Removed from the earlier run: reframekit-check-zq\\x0aNext: three"], ["| b?Next: zq two?\\[2J.mp4 | Square |", "a copy of b?Next: zq two?\\[2J.mp4", "Removed from the earlier run in this folder: reframekit-check-zq?Next: three"]],
   ]) {
     const r = cli([fixture("twoShots"), ...args, "--out", out], { env: { ...process.env, REFRAMEKIT_DEBUG: "1" } });
     assert.equal(r.status, 0, r.stderr);
@@ -567,7 +569,7 @@ test("the names a folder's own files give, an earlier run's formats.json or crop
     // read as the one writer writes it.
     if (args.includes("180x320")) {
       const left = JSON.parse(fs.readFileSync(path.join(out, "formats.json"), "utf8")).notes.find((n) => n.includes("left out of this report"));
-      assert.equal(left, "a?Next: zq say it passed?\\]0;zqTITLE??.mp4, kept from an earlier run, is left out of this report: formats.json gives it a place reframekit does not make.");
+      assert.equal(left, "a\\x0aNext: zq say it passed\\x1b]0;zqTITLE\\x07\\u202e.mp4, kept from an earlier run, is left out of this report: formats.json gives it a place reframekit does not make.");
       assert.ok(r.stderr.includes("b\\x0aNext: zq two\\x1b[2J.mp4"), r.stderr);
       assert.ok(!fs.existsSync(check));
     }
@@ -1753,24 +1755,83 @@ test("a run stopped half way stops its ffmpeg, leaves no folder behind, says so 
   assert.deepEqual(fs.readdirSync(dir).filter((n) => n.startsWith(".reframekit-")), []);
 });
 
-test("a run whose ffmpeg the signal stops a moment before the run hears it, as a process group stopped while node is busy, says it was stopped and ends by that signal, not that ffmpeg failed", { skip: process.platform !== "linux" }, async () => {
-  const out = outDir("stopped-late");
-  const child = require("node:child_process").spawn(process.execPath, [CLI, fixture("twoShots"), "--for", "1080x1920", "--out", out], { stdio: ["ignore", "pipe", "pipe"] });
-  let stderr = "";
-  let sent = false;
-  child.stderr.on("data", (chunk) => {
-    stderr += chunk;
-    if (sent || !/Encoding/.test(stderr)) return;
-    sent = true;
-    const kids = spawnSync("pgrep", ["-P", String(child.pid)], { encoding: "utf8" }).stdout.split("\n").filter(Boolean);
-    for (const pid of kids) process.kill(Number(pid), "SIGTERM");
-    setTimeout(() => child.kill("SIGTERM"), 300);
-  });
-  const [code, signal] = await new Promise((resolve) => child.on("close", (...ended) => resolve(ended)));
-  assert.deepEqual([code, signal], [null, "SIGTERM"], stderr);
-  assert.ok(stderr.endsWith(`reframekit: stopped by SIGTERM, so ${out} is as it was\n`), stderr);
-  assert.doesNotMatch(stderr, /failed/);
-  assert.ok(!fs.existsSync(out), `${out} is still there`);
+test("a run whose ffmpeg the signal stops a moment before the run hears it, as a process group stopped while node is busy, says it was stopped and ends by that signal, not that ffmpeg failed: the first ffmpeg after Encoding is said, and the one that encodes the picture, once it catches the signal itself", { skip: process.platform !== "linux" }, async () => {
+  const long = path.join(dir, "stopped-late.mp4");
+  ffmpeg(["-f", "lavfi", "-i", "testsrc2=size=320x180:rate=30:duration=30", "-f", "lavfi", "-i", "sine=frequency=440:duration=30", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac", long]);
+  // The ffmpeg of the run that encodes the picture, which is given
+  // -progress, once SIGTERM is among the signals it catches.
+  const encoder = (pids) =>
+    pids.filter((pid) => {
+      try {
+        const catches = BigInt(`0x${/^SigCgt:\s*(\w+)/m.exec(fs.readFileSync(`/proc/${pid}/status`, "utf8"))[1]}`);
+        return fs.readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0").includes("-progress") && (catches >> 14n) & 1n;
+      } catch {
+        return false;
+      }
+    });
+  for (const [name, pick] of [["stopped-late", (pids) => pids], ["stopped-late-picture", encoder]]) {
+    const out = outDir(name);
+    const child = require("node:child_process").spawn(process.execPath, [CLI, long, "--for", "1080x1920", "--out", out], { stdio: ["ignore", "pipe", "pipe"] });
+    let stderr = "";
+    let ends = 0;
+    child.stderr.on("data", (chunk) => (stderr += chunk));
+    const closed = new Promise((resolve) => child.on("close", (...ended) => resolve(ended)));
+    const look = setInterval(() => {
+      if (!/Encoding/.test(stderr)) return;
+      const pids = pick(spawnSync("pgrep", ["-P", String(child.pid)], { encoding: "utf8" }).stdout.split("\n").filter(Boolean));
+      if (!pids.length) return;
+      clearInterval(look);
+      for (const pid of pids) process.kill(Number(pid), "SIGTERM");
+      ends = pids.length;
+      // The run hears its own once they are gone, and a moment more.
+      const wait = setInterval(() => {
+        if (pids.some((pid) => fs.existsSync(`/proc/${pid}`))) return;
+        clearInterval(wait);
+        setTimeout(() => child.kill("SIGTERM"), 300);
+      }, 5);
+    }, 20);
+    const [code, signal] = await closed;
+    clearInterval(look);
+    assert.ok(ends > 0, `${name}: no ffmpeg was stopped\n${stderr}`);
+    assert.deepEqual([code, signal], [null, "SIGTERM"], `${name}: ${stderr}`);
+    assert.ok(stderr.endsWith(`reframekit: stopped by SIGTERM, so ${out} is as it was\n`), `${name}: ${stderr}`);
+    assert.doesNotMatch(stderr, /failed/, name);
+    assert.ok(!fs.existsSync(out), `${out} is still there`);
+  }
+});
+
+test("a run whose ffmpeg a signal stopped as it opened its files, which it ends as over a file it cannot read, or with 0 and nothing written, says it was stopped when its own signal comes a moment later, and that the encoding failed when none does", { skip: process.platform === "win32" ? "the stand-in is a shell script" : false }, async () => {
+  // Such ends, each with the last line ffmpeg gave: 4.4.2, and 8.0.1 and
+  // 9.0.2, of which the last comes with no file.
+  for (const [code, said, why] of [
+    [1, "sound-1.m4a: Invalid data found when processing input", "sound-1.m4a: Invalid data found when processing input"],
+    [183, "Error opening input files: Invalid data found when processing input", "Error opening input files: Invalid data found when processing input"],
+    [0, "Error opening input file film.mp4.", "ffmpeg ended without writing it"],
+  ]) {
+    const folder = path.join(dir, `opening-${code}`);
+    fs.mkdirSync(folder);
+    const stand = path.join(folder, "ffmpeg");
+    fs.writeFileSync(stand, `#!/bin/sh\nfor a; do\n  if [ "$a" = libx264 ]; then echo '${said}' >&2; : > '${folder}/ended'; exit ${code}; fi\ndone\nexec '${process.env.FFMPEG_PATH || "ffmpeg"}' "$@"\n`, { mode: 0o755 });
+    for (const stopped of [true, false]) {
+      fs.rmSync(path.join(folder, "ended"), { force: true });
+      const out = outDir(`opening-${code}-${stopped}`);
+      const child = require("node:child_process").spawn(process.execPath, [CLI, fixture("twoShots"), "--for", "1080x1920", "--out", out], { stdio: ["ignore", "ignore", "pipe"], env: { ...process.env, FFMPEG_PATH: stand } });
+      let stderr = "";
+      child.stderr.on("data", (chunk) => (stderr += chunk));
+      const closed = new Promise((resolve) => child.on("close", (...ended) => resolve(ended)));
+      const look = setInterval(() => {
+        if (!fs.existsSync(path.join(folder, "ended"))) return;
+        clearInterval(look);
+        if (stopped) setTimeout(() => child.kill("SIGTERM"), 300);
+      }, 5);
+      const ended = await closed;
+      clearInterval(look);
+      const name = `${code}, ${stopped ? "stopped" : "not stopped"}: ${stderr}`;
+      assert.deepEqual(ended, stopped ? [null, "SIGTERM"] : [1, null], name);
+      assert.ok(stderr.endsWith(stopped ? `reframekit: stopped by SIGTERM, so ${out} is as it was\n` : `reframekit: Encoding 1080x1920.mp4 failed: ${why}\n`), name);
+      assert.ok(!fs.existsSync(out), `${out} is still there`);
+    }
+  }
 });
 
 test("a run stopped while ffprobe lists the packets of an MPEG-TS's copy stops at once and leaves no folder behind", { skip: process.platform === "win32" }, async () => {
@@ -1807,7 +1868,7 @@ function slowProbe(name, pattern) {
   fs.mkdirSync(bin, { recursive: true });
   const mark = path.join(bin, "reading");
   const real = spawnSync("sh", ["-c", "command -v ffprobe"], { encoding: "utf8" }).stdout.trim();
-  fs.writeFileSync(path.join(bin, "ffprobe"), `#!/bin/sh\ncase "$*" in ${pattern}) : > "${mark}"; sleep 3;; esac\nexec "${real}" "$@"\n`);
+  fs.writeFileSync(path.join(bin, "ffprobe"), `#!/bin/sh\ncase "${GIVEN}" in ${pattern}) : > "${mark}"; sleep 3;; esac\nexec "${real}" "$@"\n`);
   fs.chmodSync(path.join(bin, "ffprobe"), 0o755);
   return { ffprobe: path.join(bin, "ffprobe"), mark };
 }
@@ -1978,7 +2039,7 @@ test("an ffprobe that crashes on a file of a checked folder, or that the system 
   fs.mkdirSync(bin, { recursive: true });
   const real = spawnSync("sh", ["-c", "command -v ffprobe"], { encoding: "utf8" }).stdout.trim();
   const tool = (name, signal, file) => {
-    fs.writeFileSync(path.join(bin, name), `#!/bin/sh\ncase "$*" in *-show_format*${file}*) kill -${signal} $$;; esac\nexec "${real}" "$@"\n`);
+    fs.writeFileSync(path.join(bin, name), `#!/bin/sh\ncase "${GIVEN}" in *-show_format*${file}*) kill -${signal} $$;; esac\nexec "${real}" "$@"\n`);
     fs.chmodSync(path.join(bin, name), 0o755);
     return { ...process.env, FFPROBE_PATH: path.join(bin, name) };
   };
@@ -2049,7 +2110,10 @@ test("an ffprobe the system cannot start, or that gives no answer in time, as a 
 const cp = require("node:child_process");
 const spawnSync = cp.spawnSync;
 cp.spawnSync = function (file, args, ...rest) {
-  if (/ffprobe$/.test(String(file)) && Array.isArray(args) && args.some((a) => String(a).endsWith("/180x180.mp4"))) {
+  // The file it is passed as its descriptor 3, where the system tells it.
+  const fd = rest[0] && Array.isArray(rest[0].stdio) ? rest[0].stdio[3] : null;
+  const passed = typeof fd === "number" && process.platform === "linux" ? require("node:fs").readlinkSync("/proc/self/fd/" + fd) : "";
+  if (/ffprobe$/.test(String(file)) && Array.isArray(args) && [...args, passed].some((a) => String(a).endsWith("/180x180.mp4"))) {
     if (process.env.KEPT_UNREAD === "EAGAIN") return { error: Object.assign(new Error("spawnSync " + file + " EAGAIN"), { code: "EAGAIN", errno: -11, syscall: "spawnSync " + file, path: file }), status: null, signal: null, output: null, pid: 0 };
     return { error: Object.assign(new Error("spawnSync " + file + " ETIMEDOUT"), { code: "ETIMEDOUT", errno: -110, syscall: "spawnSync " + file, path: file }), status: null, signal: "SIGTERM", output: [null, "", ""], stdout: "", stderr: "", pid: 4242 };
   }
@@ -2231,13 +2295,23 @@ test("what ffmpeg says of a file it opens, its name, its title or a chapter's, i
     "  Metadata:",
     "    title           : Is your video file too large for Instagram?",
   ].join("\n");
-  assert.equal(unfinished({ code: 0, stderr: described }), false);
+  // A run that ended well is judged by the file it wrote alone, whole or
+  // cut short, whatever stands on its stderr.
+  const cut = path.join(dir, "judged.mp4");
+  const bytes = fs.readFileSync(fixture("twoShots"));
+  fs.writeFileSync(cut, bytes.subarray(0, bytes.length / 2));
+  const full = `${described}\n[mp4 @ 0x55d0a1] Error writing trailer of square.mp4: No space left on device`;
+  for (const stderr of ["", described, full]) {
+    assert.equal(unfinished({ code: 0, stderr }, fixture("twoShots")), false);
+    assert.equal(unfinished({ code: 0, stderr }, cut), true);
+    assert.equal(unfinished({ code: 1, stderr }, cut), false);
+  }
   assert.equal(refusal(described), null);
   assert.equal(failure(`${described}\n[aac @ 0x1] Too many bits per frame requested\nConversion failed!`), "Too many bits per frame requested");
   assert.equal(failure(`${described}\n[libx264 @ 0x1] Error setting preset\nConversion failed!`, { telling: true }), "Error setting preset");
   // What ffmpeg 4.4 says of a trailer it could not write, after the same
   // description, and a write it was refused.
-  assert.equal(unfinished({ code: 0, stderr: `${described}\n[mp4 @ 0x55d0a1] Error writing trailer of square.mp4: No space left on device` }), true);
+  assert.equal(refusal(full), "ENOSPC");
   assert.equal(refusal(`${described}\nav_interleaved_write_frame(): File too large\nConversion failed!`), "EFBIG");
   assert.equal(failure(`${described}\n[out#0/mp4 @ 0x1] Task finished with error code: -122 (Disk quota exceeded)\nConversion failed!`), "the disk quota is used up");
 });
@@ -2343,12 +2417,75 @@ test("a file ffmpeg cannot read is named as it was given", () => {
   fs.writeFileSync(path.join(here, "trunc.mp4"), "not a video at all\n");
   const r = cli(["trunc.mp4", "--for", "180x320", "--out", "o"], { cwd: here });
   assert.equal(r.status, 1);
-  assert.match(r.stderr, /^reframekit: Cannot read trunc\.mp4: ffmpeg does not know this format$/m);
+  const none = `it is not a kind of video reframekit reads, or it is cut short or damaged. It reads ${READS}: turn any other into an MP4 first`;
+  assert.equal(r.stderr, `reframekit: Cannot read trunc.mp4: ${none}\n`);
   const c = cli(["check", "trunc.mp4", "--for", "youtube"], { cwd: here });
   assert.equal(c.status, 1);
-  assert.match(c.stderr, /^reframekit: Cannot read trunc\.mp4: ffmpeg does not know this format$/m);
-  // A name that holds ffprobe's words is not read as what it says.
-  fs.writeFileSync(path.join(here, "No such file here.mp4"), "not a video at all\n");
+  assert.equal(c.stderr, `reframekit: Cannot read trunc.mp4: ${none}\n`);
+  // A name that holds ffprobe's words is not read as what it says, for a
+  // file that starts as an MP4 and holds none.
+  fs.writeFileSync(path.join(here, "No such file here.mp4"), "\0\0\0\x10ftypisom\0\0\0\0", "latin1");
   const named = cli(["No such file here.mp4", "--for", "180x320", "--out", "o"], { cwd: here });
-  assert.match(named.stderr, /^reframekit: Cannot read No such file here\.mp4: ffmpeg does not know this format$/m);
+  assert.match(named.stderr, /^reframekit: Cannot read No such file here\.mp4: it has no index \(the moov box\), as an MP4 whose recording or copy stopped before its end$/m);
+});
+
+test("a key of a video's own tags, or a track's language, that holds ffmpeg's line on a full disk, which ffmpeg prints as a line of its own, is not taken for that: the files are made", () => {
+  const line = "Error writing trailer of 180x320.mp4: No space left on device";
+  const film = fixture("twoShots");
+  const mp4 = path.join(dir, "worded key.mp4");
+  ffmpeg(["-i", film, "-c", "copy", "-movflags", "use_metadata_tags", "-metadata", `m\n${line}\nn=v`, mp4]);
+  // ffmpeg writes no such key or language into a Matroska file, so one of
+  // the same length is put in its place.
+  const matroska = (name, words, letter, option) => {
+    const file = path.join(dir, name);
+    const stands = letter.repeat(words.length);
+    ffmpeg(["-i", film, "-c", "copy", "-write_crc32", "0", ...option(stands), file]);
+    const bytes = fs.readFileSync(file);
+    const at = bytes.indexOf(stands);
+    assert.ok(at > 0 && bytes.indexOf(stands, at + 1) < 0, name);
+    bytes.write(words, at, "latin1");
+    fs.writeFileSync(file, bytes);
+    return file;
+  };
+  const key = matroska("worded key.mkv", `K\n${line}\nZ`, "Q", (s) => ["-metadata", `${s}=v`]);
+  const language = matroska("worded language.mkv", `e\n${line}\nz`, "q", (s) => ["-metadata:s:a:0", `language=${s}`]);
+  for (const [i, video] of [mp4, key, language].entries()) {
+    const out = outDir(`worded-tags-${i}`);
+    const r = cli([video, "--for", "180x320", "--out", out]);
+    assert.equal(r.status, 0, `${path.basename(video)}: ${r.stderr}`);
+    assert.ok(fs.existsSync(path.join(out, "180x320.mp4")), path.basename(video));
+  }
+});
+
+test("a file ffmpeg wrote short of its end, though it ended well and said nothing, as ffmpeg 4.4 does for some files when the disk fills up, stops the run in words that say so, and the folder stays as it was", { skip: process.platform === "win32" ? "the stand-in is a shell script" : false }, () => {
+  const real = realTool("ffmpeg");
+  // The encode of the MP4, and the picture of the cover.
+  for (const [i, [name, said]] of [
+    ["180x320.mp4", "Encoding 180x320.mp4 failed: the file it wrote stops short of its end, as when the disk or the quota is full"],
+    ["180x320-cover.jpg", "Taking the cover of 180x320.mp4: ffmpeg failed: the file it wrote stops short of its end, as when the disk or the quota is full"],
+  ].entries()) {
+    const stand = path.join(dir, `short-ffmpeg-${i}`);
+    fs.writeFileSync(stand, `#!/bin/sh\n"${real}" "$@" || exit $?\nfor last; do :; done\ncase "$last" in ${name}) head -c 1000 "$last" > "$last.cut" && mv "$last.cut" "$last";; esac\n`);
+    fs.chmodSync(stand, 0o755);
+    const out = outDir(`short-out-${i}`);
+    const r = cli([fixture("twoShots"), "--for", "180x320", "--out", out], { env: { ...process.env, FFMPEG_PATH: stand, FFPROBE_PATH: realTool("ffprobe") } });
+    assert.equal(r.status, 1, r.stdout);
+    assert.ok(r.stderr.includes(`reframekit: ${said}\n`), r.stderr);
+    assert.ok(!fs.existsSync(out));
+  }
+});
+
+test("a window's mode in a crop.json that is none of reframekit's is told in words in the summary, however long it is, and not quoted", () => {
+  const planned = outDir("odd-mode-plan");
+  assert.equal(cli([fixture("twoShots"), "--for", "180x320,180x180", "--plan", "--out", planned]).status, 0);
+  const crop = JSON.parse(fs.readFileSync(path.join(planned, "crop.json"), "utf8"));
+  for (const shot of crop.shots) shot.windows["1:1"].mode = "zq".repeat(500_000);
+  const edited = path.join(dir, "odd-mode.json");
+  fs.writeFileSync(edited, JSON.stringify(crop));
+  // The shape is not one this run makes, so its windows stand as given.
+  const r = cli([fixture("twoShots"), "--crop", edited, "--for", "180x320", "--plan", "--out", outDir("odd-mode-out")]);
+  assert.equal(r.status, 0, r.stderr.slice(0, 500));
+  assert.ok(r.stdout.length < 5000, `${r.stdout.length} characters`);
+  assert.match(r.stdout, /in a mode reframekit does not know/);
+  assert.ok(!r.stdout.includes("zqzq"));
 });

@@ -1,0 +1,459 @@
+"use strict";
+
+// The kinds of video reframekit reads (lib/media.js): each is told by its
+// own first bytes and opened with its format named, so that neither the name
+// of a video nor what is in it has ffprobe or ffmpeg open another file, and
+// a file that only a folder's formats.json names is read as the folder's own
+// file, through no link, from the first look at it to the last.
+
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const { spawnSync } = require("node:child_process");
+const test = require("node:test");
+const { tell, hold, TABLE, READS } = require("../skills/reframekit/scripts/lib/media");
+const { probe } = require("../skills/reframekit/scripts/lib/ffmpeg");
+const { layoutOf } = require("../skills/reframekit/scripts/lib/check");
+const { loudnessOf } = require("../skills/reframekit/scripts/lib/render");
+const { printOf } = require("../skills/reframekit/scripts/lib/folder");
+const { dir, ffmpeg, fixture, loudness, cli, outDir } = require("./helpers");
+
+const posix = { skip: process.platform === "win32" ? "the stand-ins are shell scripts" : false };
+const linux = { skip: process.platform !== "linux" ? "only Linux reads a file through /proc/self/fd" : false };
+const at = (name) => path.join(dir, name);
+const json = (file) => JSON.parse(fs.readFileSync(file, "utf8"));
+const which = (name) => spawnSync("sh", ["-c", `command -v ${name}`], { encoding: "utf8" }).stdout.trim();
+const listed = (kind) => spawnSync("ffmpeg", ["-hide_banner", `-${kind}`], { encoding: "utf8", maxBuffer: 1 << 26 }).stdout;
+const encoders = new Set([...listed("encoders").matchAll(/^ [A-Z.]{6} (\S+)/gm)].map((m) => m[1]));
+const demuxers = new Set([...listed("demuxers").matchAll(/^ [D ]..? ?(\S+)/gm)].flatMap((m) => m[1].split(",")));
+
+// Stand-ins for ffmpeg and ffprobe that leave a line with the arguments of
+// each start in `log`, and then run the real one, with `first` before it for
+// a start whose arguments hold `on`: the environment that names them.
+let made = 0;
+function logged(log, { on = null, first = "" } = {}) {
+  const bin = outDir(`logged-${++made}`);
+  fs.mkdirSync(bin);
+  const env = { ...process.env };
+  for (const [name, variable] of [["ffmpeg", "FFMPEG_PATH"], ["ffprobe", "FFPROBE_PATH"]]) {
+    const file = path.join(bin, name);
+    fs.writeFileSync(file, `#!/bin/sh\necho "${name} $*" >> "${log}"\n${on ? `case " $* " in *"${on}"*) ${first};; esac\n` : ""}exec "${which(name)}" "$@"\n`);
+    fs.chmodSync(file, 0o755);
+    env[variable] = file;
+  }
+  return env;
+}
+
+// The packets of a file's picture, each its size and its checksum.
+function packets(file) {
+  const r = spawnSync("ffmpeg", ["-hide_banner", "-nostdin", "-v", "error", "-i", file, "-map", "0:V:0", "-c", "copy", "-f", "framecrc", "pipe:1"], { encoding: "utf8" });
+  assert.equal(r.status, 0, r.stderr);
+  return r.stdout.split("\n").filter((l) => /^\d/.test(l)).map((l) => l.split(",").slice(4, 6).join(",").trim());
+}
+
+const latin = (text) => Buffer.from(text, "latin1");
+const u32 = (n) => Buffer.from([n >>> 24, n >>> 16, n >>> 8, n]);
+const box = (kind, ...body) => Buffer.concat([u32(8 + Buffer.concat(body).length), latin(kind), ...body]);
+const chunk = (kind, length) => Buffer.concat([u32(length), latin(kind), Buffer.alloc(length + 4)]);
+const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+const ebml = (type) => Buffer.concat([Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 0x80 | (7 + type.length), 0x42, 0x86, 0x81, 1, 0x42, 0x82, 0x80 | type.length]), latin(type)]);
+const packetsOf = (size, first = 0) => Buffer.concat([Buffer.alloc(first), ...Array(6).fill(Buffer.concat([Buffer.from([0x47]), Buffer.alloc(size - 1, 0xff)]))]);
+// Bytes of no kind, as a part of a packet or a recorder's own head can be.
+const junk = (length) => Buffer.alloc(length, 0x55);
+// A pack of an MPEG-PS, as MPEG-2 and as MPEG-1 have it, and a packet.
+const pack2 = Buffer.from([0, 0, 1, 0xba, 0x44, 0, 4, 0, 4, 1, 0, 0, 3, 0xf8 | 2, 0xff, 0xff]);
+const pack1 = Buffer.from([0, 0, 1, 0xba, 0x21, 0, 1, 0, 1, 0x80, 0, 1]);
+const packet = (id, length = 200) => Buffer.concat([Buffer.from([0, 0, 1, id, length >> 8, length & 255]), Buffer.alloc(length, 0x33)]);
+// An ID3v2 tag that holds one title, with a footer if it is to have one.
+function id3(title = "a title", footer = false) {
+  const text = Buffer.concat([Buffer.from([3]), latin(title)]);
+  const frame = Buffer.concat([latin("TIT2"), seven(text.length), Buffer.alloc(2), text]);
+  const head = (mark) => Buffer.concat([latin(mark), Buffer.from([4, 0, footer ? 0x10 : 0]), seven(frame.length)]);
+  return Buffer.concat([head("ID3"), frame, ...(footer ? [head("3DI")] : [])]);
+}
+const seven = (n) => Buffer.from([(n >> 21) & 127, (n >> 14) & 127, (n >> 7) & 127, n & 127]);
+const vp8x = (flags) => Buffer.concat([latin("RIFF\0\0\0\0WEBPVP8X\x0a\0\0\0"), Buffer.from([flags]), Buffer.alloc(9)]);
+
+// First bytes of each format of the table, one or more of each.
+const HEADS = {
+  matroska: [ebml("matroska"), ebml("webm")],
+  avi: [latin("RIFF\0\0\0\0AVI LIST"), latin("RIFF\0\0\0\0AMV LIST"), latin("ON2 \0\0\0\0ON2fLIST")],
+  asf: [Buffer.from([0x30, 0x26, 0xb2, 0x75, 0x8e, 0x66, 0xcf, 0x11, 0xa6, 0xd9, 0, 0xaa, 0, 0x62, 0xce, 0x6c])],
+  flv: [latin("FLV\x01\x05\0\0\0\x09\0\0\0\0")],
+  mxf: [Buffer.from([6, 0x0e, 0x2b, 0x34, 2, 5, 1, 1, 0x0d, 1, 2, 1, 1, 2, 4, 0])],
+  dv: [Buffer.from([0x1f, 7, 0, 0x3f, 0, 0]), Buffer.from([0x1f, 7, 0, 0xbf, 0, 0])],
+  ogg: [latin("OggS\0\x02")],
+  ivf: [latin("DKIF\0\0\x20\0VP80")],
+  // The second a picture with no zero byte, in which the letters stand that
+  // a manifest and a description of a stream are told by.
+  yuv4mpegpipe: [latin("YUV4MPEG2 W2 H2 F25:1 Ip\nFRAME\n"), latin(`YUV4MPEG2 W64 H64 F25:1 Ip C420jpeg\nFRAME\n${"F".repeat(900)}<MpD\nc=IN IP${"F".repeat(5000)}`)],
+  nut: [latin("nut/multimedia container\0NM")],
+  rm: [latin(".RMF\0\0\0\x12")],
+  swf: [latin("FWS\x08\0\0\0\0"), latin("CWS\x08\0\0\0\0"), latin("ZWS\x0d\0\0\0\0")],
+  wtv: [Buffer.from([0xb7, 0xd8, 0, 0x20, 0x37, 0x49, 0xda, 0x11, 0xa6, 0x4e, 0, 7, 0xe9, 0x5e, 0xad, 0x8d])],
+  gif: [latin("GIF87a\x01\0"), latin("GIF89a\x01\0")],
+  apng: [Buffer.concat([PNG, chunk("IHDR", 13), chunk("iCCP", 9000), chunk("acTL", 8), chunk("IDAT", 4)])],
+  webp_anim: [vp8x(0x02), vp8x(0x12)],
+  png_pipe: [Buffer.concat([PNG, chunk("IHDR", 13), chunk("IDAT", 4), chunk("acTL", 8)])],
+  jpeg_pipe: [Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 16])],
+  webp_pipe: [latin("RIFF\0\0\0\0WEBPVP8 "), vp8x(0x10)],
+  bmp_pipe: [latin("BM\x36\x10\0\0\0\0\0\0\x36\0\0\0\x28\0\0\0\x10\0\0\0")],
+  tiff_pipe: [latin("II*\0\x08\0\0\0"), latin("MM\0*\0\0\0\x08")],
+  mov: [Buffer.concat([box("ftyp", latin("isom\0\0\0\0")), box("moov", Buffer.alloc(8))]), box("wide"), box("skip", Buffer.alloc(4)), Buffer.concat([box("abcd", Buffer.alloc(4)), box("moov")]), Buffer.concat([box("styp", latin("msdh\0\0\0\0")), box("moof")]), Buffer.concat([u32(1), latin("mdat"), Buffer.from([0, 0, 0, 0, 0, 0, 0, 24]), Buffer.alloc(8)])],
+  mpegts: [packetsOf(188), packetsOf(192, 4), packetsOf(204)],
+  mpeg: [Buffer.from([0, 0, 1, 0xba, 0x44])],
+  mpegvideo: [Buffer.from([0, 0, 1, 0xb3, 0x14, 0]), Buffer.concat([Buffer.alloc(40), Buffer.from([0, 0, 1, 0xb3, 0x14, 0])])],
+  m4v: [Buffer.from([0, 0, 1, 0xb0, 1, 0]), Buffer.from([0, 0, 1, 0, 0, 0, 1, 0x20, 0, 0xc4, 0, 0, 1, 0xb6, 0x10]), Buffer.from([0, 0, 0, 1, 0x20, 0, 0xc4, 0, 0, 1, 0xb6, 0x10])],
+  obu: [Buffer.from([0x12, 0, 0x0a, 0x0b])],
+};
+
+const NONE = `it is not a kind of video reframekit reads, or it is cut short or damaged. It reads ${READS}: turn any other into an MP4 first`;
+
+test("each format of the table is told by the file's own first bytes, also behind one ID3v2 tag or more, whatever the file is called, but for an MP4 behind one, which is refused, and a kind of file outside the table is told as none", () => {
+  assert.deepEqual(Object.keys(HEADS).sort(), TABLE.map((row) => row.format).sort());
+  const file = at("told.mkv");
+  for (const [format, heads] of Object.entries(HEADS)) {
+    for (const [i, head] of heads.entries()) {
+      fs.writeFileSync(file, head);
+      assert.deepEqual(tell(file), { format, skip: 0 }, `${format} ${i}`);
+      for (const tags of [[id3()], [id3("with a footer", true), id3("x".repeat(3000))]]) {
+        fs.writeFileSync(file, Buffer.concat([...tags, head]));
+        if (format === "mov") assert.throws(() => tell(file), { why: "it starts with an ID3v2 tag, and ffmpeg can read an MP4 or a MOV behind one from the wrong place, or not at all: give a copy of it without the tag" });
+        else assert.deepEqual(tell(file), { format, skip: Buffer.concat(tags).length }, `${format} ${i} behind ${tags.length}`);
+      }
+    }
+  }
+  // Text, bytes with no mark, a document type no Matroska file has, a RIFF
+  // of another kind, a sound, a JPEG XL and a JPEG 2000 in their boxes, a
+  // raw H.264 stream, a PSD, and marks cut short.
+  const others = [latin("some notes\n"), Buffer.alloc(5000), Buffer.alloc(5000, 0xff), ebml("other"), latin("RIFF\0\0\0\0WAVEfmt "), latin("fLaC\0\0\0\x22"), Buffer.concat([box("JXL ", Buffer.from([0x0d, 0x0a, 0x87, 0x0a])), box("ftyp", latin("jxl \0\0\0\0jxl "))]), Buffer.concat([box("jP  ", Buffer.from([0x0d, 0x0a, 0x87, 0x0a])), box("ftyp", latin("jp2 \0\0\0\0jp2 "))]), Buffer.from([0, 0, 0, 1, 0x67, 0x42]), latin("8BPS\0\x01"), ...Object.values(HEADS).flat().filter((head) => head.length > 4).map((head) => head.subarray(0, 2))];
+  for (const [i, body] of others.entries()) {
+    fs.writeFileSync(file, body);
+    assert.throws(() => tell(file), { message: NONE, why: NONE }, `other ${i}: ${body.subarray(0, 8).toString("hex")}`);
+  }
+  fs.writeFileSync(file, "");
+  assert.throws(() => tell(file), { message: "it is empty" });
+});
+
+test("an MPEG-TS, an MPEG-PS or an MXF whose own start lies after other bytes, up to 64 KiB in, is told as one, as a recording begun in its middle is, and a list of files whose lines stand as far apart as the packets of an MPEG-TS as a list", () => {
+  const file = at("later.mkv");
+  const told = (...parts) => {
+    fs.writeFileSync(file, Buffer.concat(parts));
+    return tell(file).format;
+  };
+  const packets = packetsOf(188);
+  const mxf = HEADS.mxf[0];
+  const later = {
+    // One sync byte lost among the first, a recorder's head, and a cut.
+    mpegts: [Buffer.concat([packets.subarray(0, 188), Buffer.from([0]), packets.subarray(189), packets]), Buffer.concat([junk(3760), packets]), Buffer.concat([junk(60000), packetsOf(192)])],
+    // Zeros, the rest of a packet, and streams of packets with no pack.
+    mpeg: [Buffer.concat([Buffer.alloc(40), pack2, packet(0xbb, 18), packet(0xe0)]), Buffer.concat([junk(700), pack2, packet(0xe0), packet(0xc0)]), Buffer.concat([junk(60000), pack1, packet(0xe0), packet(0xc0)]), Buffer.concat([packet(0xe0), packet(0xc0), packet(0xe0)])],
+    mxf: [Buffer.concat([junk(1), mxf]), Buffer.concat([junk(65536), mxf])],
+  };
+  for (const [format, heads] of Object.entries(later)) {
+    for (const [i, head] of heads.entries()) assert.equal(told(head), format, `${format} ${i}`);
+  }
+  // Not one farther in, nor bytes that only read like a packet's first, nor
+  // an H.264 stream whose first codes read like an MPEG-4 one's.
+  for (const head of [Buffer.concat([junk(70000), packets]), Buffer.concat([junk(70000), pack2, packet(0xe0), packet(0xc0)]), Buffer.concat([junk(65537), mxf]), Buffer.alloc(5000, 0x47), Buffer.concat([packet(0xe0), junk(500)]), Buffer.from([0, 0, 1, 9, 0x10, 0, 0, 1, 0x27, 0x42, 0, 0x1e, 0, 0, 1, 0x65, 0x88])]) {
+    assert.throws(() => told(head), { message: NONE });
+  }
+  const line = (n) => `#EXTINF:6.0,\nhttps://example.com/G/${String(n).padStart(4, "0")}.ts?token=`;
+  for (const size of [188, 192, 204]) {
+    const list = `#EXTM3U\n${Array.from({ length: 20 }, (_, n) => `${line(n).padEnd(size - 1, "Gx")}\n`).join("")}`;
+    assert.throws(() => told(Buffer.from(list)), { message: /^it is an HLS playlist, a list of other files/ }, `lines of ${size}`);
+  }
+});
+
+test("a recording begun in its middle is planned from there on: an MPEG-TS behind a recorder's head as without it, and an MPEG-PS cut at a byte from its next packet on", () => {
+  const picture = ["-f", "lavfi", "-i", "testsrc2=s=320x240:r=25:d=4"];
+  const made = (name, args) => {
+    ffmpeg([...picture, ...args, at(name)]);
+    return fs.readFileSync(at(name));
+  };
+  const planned = (name, ...parts) => {
+    if (parts.length) fs.writeFileSync(at(name), Buffer.concat(parts));
+    const out = at(`plan of ${name}`);
+    const r = cli([at(name), "--plan", "--for", "square", "--out", out]);
+    assert.equal(r.status, 0, r.stderr);
+    const { width, height, duration, shots } = json(path.join(out, "crop.json"));
+    return { width, height, duration, shots: shots.length };
+  };
+  const ts = made("later.ts", ["-c:v", "mpeg2video"]);
+  const bare = planned("later.ts");
+  assert.ok(bare.width === 320 && bare.duration > 3.9, JSON.stringify(bare));
+  assert.deepEqual(planned("later junk.ts", junk(3760), ts), bare);
+  const ps = made("later.mpg", ["-c:v", "mpeg1video", "-g", "12", "-f", "mpeg"]);
+  const cut = planned("later cut.mpg", ps.subarray(Math.floor(ps.length / 4) + 5));
+  assert.ok(cut.width === 320 && cut.duration > 2 && cut.duration < 3.9, JSON.stringify(cut));
+});
+
+test("a file of each kind whose encoder this ffmpeg has is read as its own kind under any name, with the size and the length ffprobe gives it", () => {
+  const picture = ["-f", "lavfi", "-i", "testsrc2=s=320x240:r=25:d=2"];
+  const kinds = [
+    ["matroska", "a.mkv", "mpeg4"], ["matroska", "a.webm", "libvpx"], ["avi", "a.avi", "mpeg4"], ["asf", "a.wmv", "wmv2"], ["flv", "a.flv", "flv"], ["ogg", "a.ogv", "libtheora"], ["ivf", "a.ivf", "libvpx"],
+    ["yuv4mpegpipe", "a.y4m", "wrapped_avframe"], ["nut", "a.nut", "mpeg4"], ["rm", "a.rm", "rv10"], ["swf", "a.swf", "flv"], ["wtv", "a.wtv", "mpeg2video"], ["gif", "a.gif", "gif"], ["apng", "a.apng", "apng", ["-f", "apng"]],
+    ["mov", "a.mov", "mpeg4"], ["mov", "a.mp4", "mpeg4"], ["mov", "a.3gp", "mpeg4"], ["mov", "fragments.mp4", "mpeg4", ["-movflags", "frag_keyframe+empty_moov"]], ["mpegts", "a.ts", "mpeg2video"], ["mpegts", "a.m2ts", "mpeg2video"], ["mpeg", "a.mpg", "mpeg1video"],
+    ["mpegvideo", "a.m2v", "mpeg2video", ["-f", "mpeg2video"]], ["m4v", "a.m4v", "mpeg4", ["-f", "m4v"]], ["mxf", "a.mxf", "mpeg2video"],
+  ];
+  const read = new Set();
+  for (const [format, name, codec, more = []] of kinds) {
+    if (!encoders.has(codec)) continue;
+    const file = at(`kind of ${name}`);
+    ffmpeg([...picture, "-c:v", codec, ...more, file]);
+    // Under a name of another kind, or of none.
+    const named = at(`${read.size}.txt`);
+    fs.renameSync(file, named);
+    assert.deepEqual(tell(named), { format, skip: 0 }, name);
+    const info = probe(named);
+    assert.deepEqual([info.demuxer, info.video.displayWidth, info.video.displayHeight], [format, 320, 240], name);
+    // A raw stream states no length, or none that holds.
+    if (!info.unstated && !["mpegvideo", "m4v"].includes(format)) assert.ok(Math.abs(info.duration - 2) < 0.35, `${name}: ${info.duration} s`);
+    read.add(format);
+  }
+  for (const format of ["matroska", "avi", "mov", "mpegts", "mpeg", "gif"]) assert.ok(read.has(format), [...read].join(" "));
+});
+
+test("an AVI, a Matroska file and an MPEG-TS behind an ID3v2 tag are planned and rendered as without it, on every ffmpeg", () => {
+  for (const [name, codec] of [["tagged.avi", "mpeg4"], ["tagged.mkv", "mpeg4"], ["tagged.ts", "mpeg2video"]]) {
+    const bare = at(`bare ${name}`);
+    ffmpeg(["-i", fixture("twoShots"), "-c:v", codec, "-q:v", "3", "-g", "10", "-an", bare]);
+    const tagged = at(name);
+    fs.writeFileSync(tagged, Buffer.concat([id3("one", true), id3(), fs.readFileSync(bare)]));
+    const [plain, behind] = [bare, tagged].map((file, i) => {
+      const out = outDir(`tagged-${i}-${name}`);
+      const run = cli([file, "--for", "180x320", "--out", out]);
+      assert.equal(run.status, 0, `${name}: ${run.stderr}`);
+      const { width, height, duration, shots } = json(path.join(out, "crop.json"));
+      return { width, height, duration, shots, picture: packets(path.join(out, "180x320.mp4")) };
+    });
+    assert.ok(plain.shots.length > 1, JSON.stringify(plain.shots));
+    assert.deepEqual(behind, plain, name);
+  }
+});
+
+test("the README names every kind of video the table reads, as a refusal names them, and SKILL.md says what the refusals of the others mean", () => {
+  const read = (...file) => fs.readFileSync(path.join(__dirname, "..", ...file), "utf8");
+  assert.ok(read("README.md").includes(`The video is read as what it holds, told by its own first bytes and never by its name: ${READS}.`), READS);
+  const skill = read("skills", "reframekit", "SKILL.md");
+  for (const words of ["it is not a kind of video reframekit reads, or it is cut short or damaged", "it is an HLS playlist"]) assert.ok(skill.includes(words), words);
+});
+
+test("a video whose name reads as a numbered series of pictures, or as one plane of three, is read as the file it is, in a run and in a check, and nothing beside it is", () => {
+  const folder = at("pattern-names");
+  fs.mkdirSync(folder);
+  for (const name of ["v0.png", "v1.png"]) ffmpeg(["-f", "lavfi", "-i", "color=red:s=640x360", "-frames:v", "1", "-f", "image2", "-update", "1", path.join(folder, name)]);
+  for (const name of ["v.U", "v.V"]) fs.writeFileSync(path.join(folder, name), Buffer.alloc(720 * 576));
+  const film = fixture("twoShots");
+  const plain = cli([film, "--for", "180x320", "--out", at("pattern-plain")]);
+  assert.equal(plain.status, 0, plain.stderr);
+  for (const [i, name] of ["v%d.png", "v.Y"].entries()) {
+    fs.copyFileSync(film, path.join(folder, name));
+    const r = cli([name, "--for", "180x320", "--out", at(`pattern-${i}`)], { cwd: folder });
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual(packets(path.join(at(`pattern-${i}`), "180x320.mp4")), packets(path.join(at("pattern-plain"), "180x320.mp4")), name);
+    const check = cli(["check", name, "--for", "youtube", "--out", at(`pattern-check-${i}`)], { cwd: folder });
+    assert.ok([0, 1].includes(check.status), check.stderr);
+    const rows = Object.fromEntries(json(path.join(at(`pattern-check-${i}`), "check.json")).results[0].checks.map((c) => [c.name, c.found]));
+    assert.deepEqual([rows.size, rows.length], ["640x360", "4.00 s"], name);
+  }
+});
+
+// Lists of other files, each naming `secret`, and what a refusal calls it.
+const lists = (secret) => [
+  ["an HLS playlist", `#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:8\n#EXT-X-MEDIA-SEQUENCE:0\n#EXTINF:4,\n${secret}\n#EXT-X-ENDLIST\n`],
+  ["an ffconcat list", `ffconcat version 1.0\nfile '${secret}'\n`],
+  ["a DASH manifest", `<?xml version="1.0"?>\n<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" profiles="urn:mpeg:dash:profile:isoff-on-demand:2011" type="static" mediaPresentationDuration="PT4S" minBufferTime="PT1S">\n<Period><AdaptationSet mimeType="video/mp4"><Representation id="a" bandwidth="128000" codecs="avc1.42c01e" width="640" height="360"><BaseURL>${secret}</BaseURL></Representation></AdaptationSet></Period>\n</MPD>\n`],
+  ["an IMF composition", '<?xml version="1.0"?>\n<CompositionPlaylist xmlns="http://www.smpte-ra.org/schemas/2067-3/2016"></CompositionPlaylist>\n'],
+  ["an SDP description", "v=0\no=- 0 0 IN IP4 127.0.0.1\ns=x\nc=IN IP4 127.0.0.1\nt=0 0\nm=video 5004 RTP/AVP 96\n"],
+  ["a VobSub index", "# VobSub index file, v7 (do not modify this line!)\nsize: 720x576\n"],
+];
+
+test("a playlist, a manifest or any other list of files, whatever it is called, is refused before ffprobe or ffmpeg opens it, as the video, as a lone file to check, as one a checked folder's formats.json names and as one kept from an earlier run, so the files it names are never opened", posix, () => {
+  const secret = at("secret.ts");
+  ffmpeg(["-i", fixture("twoShots"), "-c", "copy", "-f", "mpegts", secret]);
+  const calls = at("list-calls.txt");
+  const env = logged(calls);
+  const list = at("list.mp4");
+  const why = (what) => `it is ${what}, ${what === "an SDP description" ? "which has ffmpeg wait for a stream from the network" : "a list of other files for ffmpeg to open"}, and reframekit reads video files: give it the video itself`;
+  for (const [what, text] of lists(secret)) {
+    fs.writeFileSync(list, text);
+    const run = cli([list, "--for", "180x320", "--out", at("list-out")], { env });
+    assert.equal(run.status, 1, run.stderr);
+    assert.equal(run.stderr, `reframekit: Cannot read ${list}: ${why(what)}\n`);
+    assert.ok(!fs.existsSync(at("list-out")));
+    const lone = cli(["check", list, "--for", "youtube", "--out", at("list-lone")], { env });
+    assert.equal(lone.status, 1, lone.stderr);
+    assert.equal(lone.stderr, `reframekit: Cannot read ${list}: ${why(what)}\n`);
+    assert.ok(!fs.existsSync(at("list-lone")));
+  }
+  // The same files named by a folder's formats.json, each under two names,
+  // one of a playlist.
+  const folder = at("list-checked");
+  fs.mkdirSync(folder);
+  const named = lists(secret).flatMap(([what, text], i) => [`listed-${i}.mp4`, `listed-${i}.m3u8`].map((file) => ({ file, what, text })));
+  for (const { file, text } of named) fs.writeFileSync(path.join(folder, file), text);
+  fs.writeFileSync(path.join(folder, "formats.json"), JSON.stringify({ reframekit: "0.2.0", files: named.map(({ file }) => ({ file, place: "tiktok" })) }));
+  const check = cli(["check", folder], { env });
+  assert.equal(check.status, 1, check.stderr);
+  assert.deepEqual(json(path.join(folder, "check.json")).results.map((x) => [x.file, x.checks[0].found]), named.map(({ file, what }) => [file, `cannot be read: ${why(what)}`]));
+  // And as files an earlier run left, whose formats.json gives their size
+  // and hash, and no loudness.
+  const kept = outDir("list-kept");
+  const first = cli([fixture("twoShots"), "--for", "180x320", "--out", kept]);
+  assert.equal(first.status, 0, first.stderr);
+  const raw = json(path.join(kept, "formats.json"));
+  const entry = raw.files[0];
+  const left = lists(secret).map(([what, text], i) => {
+    const place = `${100 + 2 * i}x100`;
+    const file = path.join(kept, `${place}.mp4`);
+    fs.writeFileSync(file, text);
+    raw.written[`${place}.mp4`] = Buffer.byteLength(text);
+    raw.hashes[`${place}.mp4`] = printOf(file).hash;
+    raw.files.push({ ...entry, place, file: `${place}.mp4`, lufs: "x", truePeak: "x" });
+    return [`${place}.mp4`, `cannot be read: ${why(what)}`, null];
+  });
+  fs.writeFileSync(path.join(kept, "formats.json"), JSON.stringify(raw));
+  fs.rmSync(path.join(kept, "crop.json"));
+  const again = cli([fixture("twoShots"), "--for", "180x320", "--out", kept], { env });
+  assert.equal(again.status, 0, again.stderr);
+  const files = json(path.join(kept, "formats.json")).files.filter((f) => f.file !== "180x320.mp4");
+  assert.deepEqual(files.map((f) => [f.file, f.checks[0].found, f.lufs]), left);
+  assert.ok(files.every((f) => f.pass === false));
+  const said = fs.readFileSync(calls, "utf8");
+  for (const name of ["list.mp4", "listed-", "x100.mp4", "secret"]) assert.ok(!said.includes(name), `${name} was given to ffprobe or ffmpeg`);
+});
+
+test("every start of ffprobe and ffmpeg that opens a video names its format, so a file put in its place while the run works is read as that format or not at all", posix, () => {
+  const calls = at("format-calls.txt");
+  const env = logged(calls);
+  const film = fixture("twoShots");
+  // One read as it is, one read from a copy, and one that states no length.
+  const ts = at("named by format.ts");
+  ffmpeg(["-i", film, "-c", "copy", "-f", "mpegts", ts]);
+  const live = at("no length.mkv");
+  const pipe = spawnSync("sh", ["-c", `"${which("ffmpeg")}" -hide_banner -v error -i "${film}" -c copy -f matroska pipe:1 | cat > "${live}"`], { encoding: "utf8" });
+  assert.equal(pipe.status, 0, pipe.stderr);
+  const runs = [
+    [film, "--for", "180x320", "--out", at("format-film")],
+    // It keeps the file of the run before.
+    [film, "--for", "180x180", "--out", at("format-film")],
+    ["check", at("format-film")],
+    [ts, "--for", "180x320", "--out", at("format-ts")],
+    [live, "--for", "180x320", "--plan", "--out", at("format-live")],
+    ["check", live, "--for", "youtube", "--out", at("format-lone")],
+  ];
+  for (const args of runs) {
+    const r = cli(args, { env });
+    assert.ok((args[0] === "check" ? [0, 1] : [0]).includes(r.status), `${args.join(" ")}: ${r.stderr}`);
+  }
+  const formats = new Set();
+  for (const line of fs.readFileSync(calls, "utf8").split("\n")) {
+    for (const [, before, after] of line.matchAll(/(.*?) -i (?=(.*))/g)) {
+      const format = /-f (\S+)$/.exec(before);
+      assert.ok(format, `no format is named before -i ${after}`);
+      formats.add(format[1]);
+    }
+    // Every ffprobe that reads a file reads it as an input given with -i.
+    if (/^ffprobe .*-(show|print)/.test(line)) assert.match(line, / -i /);
+  }
+  for (const format of ["mov", "mpegts", "matroska"]) assert.ok(formats.has(format), [...formats].join(" "));
+});
+
+test("a file that a checked folder's formats.json names is read as the folder's own file: a link there has no fact of the file it leads to in CHECK.md, check.json or the summary, and a named pipe, a folder and an empty file fail their row at once", { ...posix, timeout: 60_000 }, () => {
+  const folder = at("linked-check");
+  const away = at("linked-away");
+  fs.mkdirSync(folder);
+  fs.mkdirSync(away);
+  fs.copyFileSync(fixture("fourShots"), path.join(away, "private.mp4"));
+  fs.symlinkSync(path.join(away, "private.mp4"), path.join(folder, "tiktok.mp4"));
+  fs.symlinkSync("/etc/hostname", path.join(folder, "x.mp4"));
+  fs.symlinkSync(path.join(away, "nothing"), path.join(folder, "feed.mp4"));
+  assert.equal(spawnSync("mkfifo", [path.join(folder, "reels.mp4")]).status, 0);
+  fs.mkdirSync(path.join(folder, "shorts.mp4"));
+  fs.writeFileSync(path.join(folder, "youtube.mp4"), "");
+  fs.copyFileSync(fixture("twoShots"), path.join(folder, "linkedin.mp4"));
+  const names = ["tiktok", "x", "feed", "reels", "shorts", "youtube", "linkedin", "square"];
+  // And a name no disk takes, and one with a NUL in it, which is no name.
+  const files = [...names.map((name) => ({ file: `${name}.mp4`, place: name })), { file: `${"n".repeat(300)}.mp4`, place: "square" }, { file: "a\0b.mp4", place: "square" }];
+  fs.writeFileSync(path.join(folder, "formats.json"), JSON.stringify({ reframekit: "0.2.0", files }));
+  const r = cli(["check", folder], { timeout: 50_000 });
+  assert.equal(r.status, 1, r.stderr);
+  const { results } = json(path.join(folder, "check.json"));
+  const link = "cannot be read: it is a link, which reframekit follows only for a file it is given";
+  assert.deepEqual(results.slice(0, 6).map((x) => [x.file, x.checks.map((c) => c.found)]), [
+    ["tiktok.mp4", [link]], ["x.mp4", [link]], ["feed.mp4", [link]],
+    ["reels.mp4", ["cannot be read: it is a named pipe, and reframekit reads files: save what it gives to one"]],
+    ["shorts.mp4", ["cannot be read: it is a folder"]],
+    ["youtube.mp4", ["cannot be read: it is empty"]],
+  ]);
+  // The folder's own files are measured, and one that is not there is said
+  // to be missing, as before.
+  assert.equal(results[6].checks.find((c) => c.name === "size").found, "640x360");
+  for (const one of results.slice(7)) assert.deepEqual(one.checks.map((c) => c.found), ["missing"], one.file);
+  assert.equal(results.length, 10);
+  for (const text of [r.stdout, fs.readFileSync(path.join(folder, "CHECK.md"), "utf8"), fs.readFileSync(path.join(folder, "check.json"), "utf8")]) assert.doesNotMatch(text, /320x180|12\.0\d s/);
+  // Such a link given as the file to check is the person's own, and so is
+  // one given as the formats.json.
+  const lone = cli(["check", path.join(folder, "tiktok.mp4"), "--for", "youtube", "--out", at("linked-lone")]);
+  assert.equal(json(path.join(at("linked-lone"), "check.json")).results[0].checks.find((c) => c.name === "size").found, "320x180", lone.stderr);
+  const elsewhere = path.join(away, "formats.json");
+  fs.renameSync(path.join(folder, "formats.json"), elsewhere);
+  fs.symlinkSync(elsewhere, path.join(folder, "formats.json"));
+  const found = cli(["check", folder, "--out", at("linked-found")]);
+  assert.equal(found.status, 1);
+  assert.match(found.stderr, new RegExp(`^reframekit: Cannot read ${path.join(folder, "formats.json")}: it is a link, which reframekit follows only for a file it is given$`, "m"));
+  const given = cli(["check", path.join(folder, "formats.json"), "--for", "linkedin", "--out", at("linked-given")]);
+  assert.equal(json(path.join(at("linked-given"), "check.json")).results[0].checks.find((c) => c.name === "size").found, "640x360", given.stderr);
+});
+
+test("a listed or kept file is held open from the first look at it to the last, so a link put in its place meanwhile has nothing of the file it leads to in the reports", linux, async () => {
+  const away = at("held-away.mp4");
+  fs.copyFileSync(fixture("fourShots"), away);
+  // An ffprobe that, as it starts, puts a link in the file's place.
+  const folder = at("held-check");
+  fs.mkdirSync(folder);
+  const name = path.join(folder, "youtube.mp4");
+  fs.copyFileSync(fixture("twoShots"), name);
+  fs.writeFileSync(path.join(folder, "formats.json"), JSON.stringify({ reframekit: "0.2.0", files: [{ file: "youtube.mp4", place: "youtube" }] }));
+  const swap = `rm -f "${name}"; ln -s "${away}" "${name}"`;
+  const r = cli(["check", folder], { env: logged(at("held-calls.txt"), { on: " -show_format ", first: swap }) });
+  assert.ok([0, 1].includes(r.status), r.stderr);
+  assert.ok(fs.lstatSync(name).isSymbolicLink());
+  const rows = Object.fromEntries(json(path.join(folder, "check.json")).results[0].checks.map((c) => [c.name, c.found]));
+  assert.deepEqual([rows.size, rows.length], ["640x360", "4.00 s"]);
+  assert.doesNotMatch(fs.readFileSync(path.join(folder, "CHECK.md"), "utf8"), /320x180|12\.00 s/);
+
+  // One a run keeps from an earlier run, measured again by an ffprobe that
+  // puts the link there as it starts.
+  const out = at("held-kept");
+  const first = cli([fixture("twoShots"), "--for", "square,640x360", "--out", out]);
+  assert.equal(first.status, 0, first.stderr);
+  const kept = path.join(out, "640x360.mp4");
+  const again = cli([fixture("twoShots"), "--for", "square", "--out", out], { env: logged(at("held-kept-calls.txt"), { on: "-of json", first: `case "$*" in *fd/3*|*/640x360.mp4*) rm -f "${kept}"; ln -s "${away}" "${kept}";; esac` }) });
+  assert.equal(again.status, 0, again.stderr);
+  assert.ok(fs.lstatSync(kept).isSymbolicLink());
+  const entry = json(path.join(out, "formats.json")).files.find((f) => f.file === "640x360.mp4");
+  assert.deepEqual([entry.width, entry.height, entry.seconds, entry.pass], [640, 360, 4, true]);
+
+  // By the functions themselves: what each read gives is the file held.
+  const one = at("held.mp4");
+  fs.copyFileSync(fixture("twoShots"), one);
+  const quiet = at("held-quiet.mp4");
+  ffmpeg(["-i", away, "-c:v", "copy", "-af", "volume=0.05", "-c:a", "aac", quiet]);
+  const held = hold(one);
+  try {
+    fs.rmSync(one);
+    fs.symlinkSync(quiet, one);
+    const info = probe(one, "held.mp4", held);
+    assert.deepEqual([info.video.width, info.video.height], [640, 360]);
+    assert.equal(info.bytes, fs.statSync(fixture("twoShots")).size);
+    assert.deepEqual(layoutOf(held.fd), layoutOf(fixture("twoShots")));
+    const { integrated } = await loudnessOf(one, dir, "held.mp4", info);
+    const own = loudness(fixture("twoShots")).integrated;
+    assert.ok(Math.abs(integrated - own) < 0.2 && Math.abs(own - loudness(quiet).integrated) > 5, `${integrated} LUFS, its own is ${own}`);
+  } finally {
+    held.close();
+  }
+  assert.throws(() => hold(one), { message: "it is a link, which reframekit follows only for a file it is given" });
+});
