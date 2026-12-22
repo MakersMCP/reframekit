@@ -13,7 +13,7 @@ const crypto = require("node:crypto");
 const { probe, measureLength, sameGiven, withGiven } = require("./ffmpeg");
 const { SOURCES, placeFor, parsePlaces, NAMES, PLACES, shapeOf, safeAreaFor } = require("./places");
 const { readCaptions, boxesFor } = require("./captions");
-const { slug, readJson, readText, marked, pathFrom, real, unwritable, linked, reportWritten, firstMissing, removeCreated, halfChanged, turn, WHY, LINK, LINKED, isLink } = require("./folder");
+const { slug, readJson, readText, marked, pathFrom, real, unwritable, wayTo, reportWritten, makeMissing, removeMade, hold: holdFolder, letGo, into, through, reach, halfChanged, turn, WHY, LINK, LINKED, isLink } = require("./folder");
 const { layoutOf, cutText, strayText, MOST } = require("./mp4");
 const { hold } = require("./media");
 const { parsed, whereItBreaks, toJson } = require("./json");
@@ -236,10 +236,11 @@ function theirReport(dir, shown = dir) {
   return `${path.join(shown, link || name)} is ${link ? LINK : "not a report reframekit wrote"}, and the check would replace it. Move it, or give --out another folder.`;
 }
 
-// Why a check of `target` may not write in the folder `shown`, as a link
-// could lead its reports elsewhere, or null.
-function linkedCheck(shown, target) {
-  const why = linked(shown, [target]);
+// Why a check may not write in the folder `shown` now, as a link could lead its
+// reports elsewhere or it is no longer the folder it was, by the way there
+// (`way`, folder.js wayTo()), or null.
+function wrongWay(shown, way) {
+  const why = way.wrong();
   return why && `Cannot write the check to ${shown}: ${why}`;
 }
 
@@ -247,7 +248,8 @@ function linkedCheck(shown, target) {
 // writes its reports (`dir`, and `shown`, the folder as given or as found
 // next to the file given, as the summary names it), and why it may not,
 // or null (`refused`), so that the check and its dry run stop on the same
-// things. `out` is the folder given with --out.
+// things. `way` is the way to that folder, held from here on. `out` is the
+// folder given with --out.
 function checkPlan(target, out = null) {
   const there = fs.existsSync(target);
   const folder = there && fs.statSync(target).isDirectory();
@@ -280,15 +282,16 @@ function checkPlan(target, out = null) {
   // would write them and the check failed as it did.
   const reports = pathSize(dir) + REPORT_ROOM;
   if (reports > PATH_MOST) return { dir, shown, formats, refused: `Cannot write the check to ${shown}: its reports would be up to ${reports} bytes as whole paths, longer than the ${PATH_MOST} bytes a path may have; give --out a folder of a shorter path` };
+  const way = wayTo(shown, [target]);
   // A camera card or a share that takes no files is told so.
   const why = unwritable(dir);
   if (why) return { dir, shown, formats, refused: `Cannot write the check to ${shown}: ${why}; give --out a folder that takes files` };
-  const link = linkedCheck(shown, target);
-  if (link) return { dir, shown, formats, refused: link };
+  const wrong = wrongWay(shown, way);
+  if (wrong) return { dir, shown, formats, refused: wrong };
   // A folder that holds the check of another file is never written over,
   // as with --out a folder of another video's run is not: the check of
   // clip.mov stops instead of replacing that of clip.mp4.
-  return { dir, shown, formats, refused: otherCheck(dir, formats || target, out) || theirReport(dir, shown) };
+  return { dir, shown, formats, way, refused: otherCheck(dir, formats || target, out) || theirReport(dir, shown) };
 }
 
 // Writes the reports in `dir`: check.json, which says reframekit wrote it,
@@ -299,28 +302,39 @@ function checkPlan(target, out = null) {
 // names first and only then renamed over the old ones, which replaces a
 // link of that name rather than the file it points at: a disk that fills
 // up while they are written leaves neither, nor the folders the check
-// made for them, while they are empty. Returns what check.json holds.
-function writeReports(dir, report, md, target, shown = dir) {
-  const at = (name) => path.join(dir, name);
+// made for them, while they are empty. The folder is held open once it is
+// there, each step is one in that very folder, and none is made where the way
+// there leads elsewhere by then (`way`, folder.js wayTo()). Returns what
+// check.json holds.
+function writeReports(dir, report, md, target, shown, way) {
   const hash = crypto.createHash("sha256").update(md).digest("hex").slice(0, 16);
   const json = { ...report, checked: pathFrom(dir, target), written: { "CHECK.md": Buffer.byteLength(md) }, hashes: { "CHECK.md": hash } };
   // check.json through toJson(), as every JSON the kit writes: a place, a
   // file or a label a checked folder's formats.json gives, and a caption's
   // text, keep no character that acts on a terminal (ESCAPE-RULE).
   const reports = { "CHECK.md": md, "check.json": toJson(json, 2) + "\n" };
-  // Looked at again, as the files were measured since.
-  const link = linkedCheck(shown, target);
-  if (link) throw new Error(link);
-  const created = firstMissing(dir);
+  // Looked at again before each step, as the files were measured since.
+  const sure = () => {
+    const wrong = wrongWay(shown, way);
+    if (wrong) throw new Error(wrong);
+  };
+  let home = null;
+  const inside = (name) => {
+    sure();
+    return path.join(into(home, dir, shown), name);
+  };
+  const made = [];
   const passing = [];
   try {
-    fs.mkdirSync(dir, { recursive: true });
-    const theirs = theirReport(dir, shown);
+    sure();
+    makeMissing(dir, way, made);
+    home = holdFolder(dir, shown);
+    const theirs = theirReport(inside(""), shown);
     if (theirs) throw new Error(theirs);
     for (const [name, text] of Object.entries(reports)) {
-      const file = at(`.${name}-${crypto.randomBytes(4).toString("hex")}`);
+      const file = `.${name}-${crypto.randomBytes(4).toString("hex")}`;
       // Noted once it is made, before the write, which can fail after.
-      const fd = fs.openSync(file, "wx");
+      const fd = fs.openSync(inside(file), "wx");
       passing.push([file, name]);
       try {
         fs.writeFileSync(fd, text);
@@ -328,11 +342,24 @@ function writeReports(dir, report, md, target, shown = dir) {
         fs.closeSync(fd);
       }
     }
-    for (const [file, name] of passing) fs.renameSync(file, at(name));
+    for (const [file, name] of passing) fs.renameSync(inside(file), inside(name));
   } catch (err) {
-    for (const [file] of passing) fs.rmSync(file, { force: true });
-    removeCreated(dir, created);
+    for (const [file] of passing) {
+      try {
+        fs.rmSync(path.join(through(home, dir, shown), file), { force: true });
+      } catch {
+        // It cannot go, or something else has the folder's name now: what
+        // stopped the check is what it says.
+      }
+    }
+    removeMade(made);
+    // The way there where that leads elsewhere by now, else what the system
+    // refused, by the folder's name.
+    sure();
+    if (home) err.message = err.message.split(reach(home, dir) + path.sep).join(dir + path.sep);
     throw err;
+  } finally {
+    if (home) letGo(home);
   }
   return json;
 }
@@ -411,7 +438,7 @@ async function checked(target, { places = null, captions = null, out = null, ver
   let base;
   // Where the reports go, and that they can go there, before anything is
   // measured.
-  const { dir, shown, formats, refused } = checkPlan(target, out);
+  const { dir, shown, formats, way, refused } = checkPlan(target, out);
   if (refused) throw new Error(refused);
   const cannot = (why) => new Error(`Cannot write the check to ${shown}: ${why}; give --out a folder that takes files`);
   if (formats) {
@@ -476,8 +503,9 @@ async function checked(target, { places = null, captions = null, out = null, ver
   if (!formats) sameGiven(target);
   let written;
   try {
-    written = writeReports(dir, report, checkMarkdown(report), formats || target, shown);
+    written = writeReports(dir, report, checkMarkdown(report), formats || target, shown, way);
   } catch (err) {
+    if (err.code === "TAKEN") throw new Error(`Cannot write the check to ${shown}: ${err.message}`);
     throw Object.hasOwn(WHY, err.code || "") ? cannot(WHY[err.code]) : err;
   }
   return { ...written, dir, shown };

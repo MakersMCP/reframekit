@@ -15,7 +15,7 @@ const path = require("node:path");
 const test = require("node:test");
 const { spawn, spawnSync } = require("node:child_process");
 const { fixture, cli, outDir, dir, CLI } = require("./helpers");
-const { claim, wouldClaim, sweep, openStage, finishStage, drop, startOf, digestOf, undoneNotes } = require("../skills/reframekit/scripts/lib/folder");
+const { claim, wouldClaim, sweep, openStage, sure, finishStage, drop, startOf, digestOf, undoneNotes } = require("../skills/reframekit/scripts/lib/folder");
 const { checkPlan } = require("../skills/reframekit/scripts/lib/check");
 const { NAMES } = require("../skills/reframekit/scripts/lib/places");
 
@@ -570,7 +570,7 @@ test("the finished files are read for the record of the moves before the last lo
     return real.openSync(at, ...rest);
   };
   fs.readdirSync = (at, ...rest) => {
-    if (at === out) did.push("look");
+    if (byName(at) === out) did.push("look");
     return real.readdirSync(at, ...rest);
   };
   fs.renameSync = (...args) => {
@@ -803,6 +803,178 @@ test("what takes the name of a killed run's hidden folder, or of the folder it i
   }
 });
 
+// Two folders of the person's, `project`, which a run is started in, and
+// `other`, each with an out folder in it that a killed run left half changed;
+// with `files` {}, project has none yet, and the one in other is empty; with
+// null, neither has one.
+const CHANGED = { ...EARLIER, "square.mp4": "square two", "FORMATS.md": "# two" };
+function projects(name, files = CHANGED) {
+  const top = outDir(name);
+  fs.rmSync(top, { recursive: true, force: true });
+  const [project, other] = ["project", "other"].map((which) => {
+    const out = folderOf(path.join(name, which, "out"), files || {});
+    if (files === CHANGED) leftIn(out, { inside: { "tiktok.mp4": "tiktok two" }, aside: { "square.mp4": "square one", "FORMATS.md": "# one" }, record: { "FORMATS.md": moved(out, "FORMATS.md", true), "square.mp4": moved(out, "square.mp4", true), "tiktok.mp4": { ...print("tiktok two"), mtime: Date.now(), over: false } } });
+    else fs.rmSync(which === "project" || !files ? out : path.join(out, "notes.txt"), { recursive: true });
+    return path.dirname(out);
+  });
+  return { project, other, aside: path.join(top, "aside"), theirs: tree(other) };
+}
+// Does `work` in the folder `at`, and goes back.
+function startedIn(at, work) {
+  const start = process.cwd();
+  process.chdir(at);
+  try {
+    return work();
+  } finally {
+    process.chdir(start);
+  }
+}
+const LED = "the folder reframekit runs in was moved or removed, or another came in its place, while the run worked";
+// A run in the folder `out`, which it is given so, from the look at it to the
+// last move, that ends with an error as a run says it (reframe.js
+// refusedWrite()).
+function wholeRun(out) {
+  const folder = claim(out, rules);
+  let rec = null;
+  try {
+    rec = openStage(folder.dir, { shown: out, way: folder.way });
+    for (const [name, text] of Object.entries(LATER)) fs.writeFileSync(path.join(sure(rec), name), text, { flag: "wx" });
+    finishStage(rec, REMOVED, folder);
+  } catch (err) {
+    const told = rec && drop(rec);
+    throw told && told.wrong ? new Error(`Cannot write to ${out}: ${told.wrong}`) : err;
+  }
+}
+
+test("a run goes on in no other folder once the one it was started in is moved away and a link or another folder has its name, at whatever step that is: it writes, moves and removes nothing there, says so, and each earlier file is where it was or set aside in the folder it left", { ...posix, timeout: 300_000 }, () => {
+  const says = [`Cannot write to out: ${LED}$`, `Moving the finished files into out failed \\(${LED}\\)\\. `, "Cannot put out back as it was before a reframekit run that was killed while its files moved in: something else took the place of that folder$", "FORMATS\\.md in out is not a file reframekit wrote, "];
+  // Each step, and each folder opened for one, but not each file read.
+  const counts = (name, [, flags]) => isStep(name) && (name !== "openSync" || Boolean(flags & fs.constants.O_DIRECTORY));
+  const { writeFileSync } = fs;
+  const changed = (at) => (fs.existsSync(at) ? fs.statSync(at, { bigint: true }).mtimeNs : null);
+  for (const { by, after: later, skip } of TAKES) {
+    if (skip) continue;
+    for (const [kind, files] of [["link", CHANGED], ["folder", CHANGED], ["link", {}], ["folder", {}], ["link", null]]) {
+      const put = (other) => (at) => (kind === "link" ? fs.symlinkSync(other, at) : fs.renameSync(other, at));
+      for (let n = 1; ; n++) {
+        const label = `a ${kind} at the name of the folder it was started in, ${files === CHANGED ? "half changed" : `with no out folder yet${files ? "" : ", nor the other"}`}, by ${by} at call ${n}`;
+        const { project, other, aside, theirs } = projects("led-away", files);
+        const last = changed(path.join(other, "out"));
+        const wrote = [];
+        fs.writeFileSync = (at, ...rest) => {
+          if (fs.existsSync(aside) && fs.existsSync(path.dirname(at)) && fs.realpathSync(path.dirname(at)).startsWith(fs.realpathSync(project) + path.sep)) wrote.push(byName(at));
+          return writeFileSync(at, ...rest);
+        };
+        let said = null;
+        let took;
+        try {
+          took = startedIn(project, () =>
+            going(by, () =>
+              takenAt(n, { part: project, aside, counts, after: later, put: put(other) }, () => {
+                try {
+                  wholeRun("out");
+                } catch (err) {
+                  said = err.message;
+                }
+              }),
+            ),
+          );
+        } finally {
+          fs.writeFileSync = writeFileSync;
+        }
+        if (!took) {
+          assert.deepEqual([said, visible(path.join(project, "out"))], [null, files === CHANGED ? sorted(LATER) : tree(path.join(project, "out"))], label);
+          assert.ok(n > (files === CHANGED ? 50 : 20), `${label}: the run ended before anything took the name`);
+          break;
+        }
+        const theirOut = path.join(took, "out");
+        assert.deepEqual([tree(kind === "link" ? other : took), wrote], [theirs, []], `${label}: ${said}`);
+        if (changed(theirOut) !== null) assert.deepEqual(hidden(theirOut), files === CHANGED ? [".reframekit-0123abcd"] : [], `${label}: ${said}`);
+        // Where the name is met by the look before a step, nothing was made
+        // there for a moment either.
+        if (later) assert.equal(changed(theirOut), last, `${label}: ${said}`);
+        const now = fs.existsSync(path.join(aside, "out")) ? tree(path.join(aside, "out")) : {};
+        if (said === null) {
+          for (const [name, text] of Object.entries(LATER)) assert.equal(now[name], text, `${label}: ${name}`);
+          continue;
+        }
+        assert.match(said, new RegExp(`^(${says.join("|")})`), label);
+        if (files === CHANGED) for (const [name, text] of Object.entries(EARLIER)) assert.ok(Object.keys(now).some((at) => at.replace(/^\.reframekit-[0-9a-f]{8}\/\.earlier\//, "") === name && now[at] === text), `${label}: ${name}: ${said}`);
+      }
+    }
+  }
+});
+
+test("the README and SKILL.md say that a run and a check go on in no other folder than the one they looked at first, in the words of the refusals", () => {
+  const root = path.join(__dirname, "..");
+  const skill = fs.readFileSync(path.join(root, "skills", "reframekit", "SKILL.md"), "utf8");
+  assert.ok(skill.includes(`- "${LED}", or the same of "the folder <file> is in", or "it was moved or removed" or "another folder came in its place" of the folder in \`out\`: `));
+  assert.ok(fs.readFileSync(path.join(root, "README.md"), "utf8").includes("A run or a check goes on only in the folder it looked at first."));
+});
+
+test("a run puts nothing back in a folder that had the name of its own only for the moment it was opened in", posix, () => {
+  const { project, other, aside, theirs } = projects("led-once");
+  const [out, before] = [path.join(project, "out"), tree(project)];
+  const { openSync, renameSync } = fs;
+  let times = 0;
+  fs.openSync = (at, ...rest) => {
+    if (String(at) !== fs.realpathSync(project) + path.sep + "out") return openSync(at, ...rest);
+    times++;
+    renameSync(project, aside);
+    renameSync(other, project);
+    try {
+      return openSync(at, ...rest);
+    } finally {
+      renameSync(project, other);
+      renameSync(aside, project);
+    }
+  };
+  try {
+    assert.throws(() => claim(out, rules), { message: `Cannot write to ${out}: another folder came in its place while the run worked` });
+  } finally {
+    fs.openSync = openSync;
+  }
+  assert.ok(times > 0);
+  assert.deepEqual([tree(project), tree(other)], [before, theirs]);
+});
+
+test("a run whose folder comes to lie behind a link that leads out of the folder it was started in, as its files move in, puts back what it moved and says which link that is", posix, () => {
+  const top = outDir("led-below");
+  const out = folderOf(path.join("led-below", "project", "sub", "out"));
+  const { renameSync } = fs;
+  let moves = 0;
+  fs.renameSync = (from, to) => {
+    if (++moves === 3) {
+      renameSync(path.join(top, "project", "sub"), path.join(top, "sub"));
+      fs.symlinkSync("../sub", path.join(top, "project", "sub"));
+    }
+    return renameSync(from, to);
+  };
+  try {
+    assert.throws(() => startedIn(path.join(top, "project"), () => wholeRun(path.join("sub", "out"))), (err) => {
+      const [name] = hidden(out);
+      assert.equal(err.message, `Moving the finished files into sub/out failed (sub, on its way, is a link that leads out of the folder reframekit runs in: give the folder by its real path as --out). The folder is as it was; the finished files are in its hidden folder ${name}, which stays until you remove it.`);
+      return true;
+    });
+  } finally {
+    fs.renameSync = renameSync;
+  }
+  assert.deepEqual(visible(path.join(top, "sub", "out")), sorted(EARLIER));
+});
+
+test("the folders a run made for its files go again only while they are the ones it made: one of the person's that has the name of one by then stays, empty as it is", () => {
+  const top = outDir("made-again");
+  fs.mkdirSync(top);
+  const out = path.join(top, "new", "out");
+  drop(openStage(out));
+  assert.deepEqual(fs.readdirSync(top), []);
+  const rec = openStage(out);
+  fs.renameSync(path.join(top, "new"), path.join(top, "aside"));
+  fs.mkdirSync(out, { recursive: true });
+  drop(rec);
+  assert.deepEqual(fs.readdirSync(top, { recursive: true }).filter((name) => !name.startsWith("aside")).sort(), ["new", path.join("new", "out")]);
+});
+
 // Loaded before a run: kills it right before the move whose two ends read as
 // KILL_BEFORE; and where the run writes the file whose name ends as STOP_AT,
 // has the disk be full or the run get the signal STOP_BY.
@@ -978,14 +1150,14 @@ test("a run that puts a folder back and then fails or is stopped says that it di
 });
 
 // Loaded before a run: right before the step that reads as TAKE_BEFORE, as
-// "writeFileSync a to b" or "spawn ffmpeg -y a", the run's hidden folder goes
-// to TAKE_ASIDE and a link to TAKE_TO takes its name; with STOP_BY the run
-// then gets that signal.
+// "writeFileSync a to b" or "spawn ffmpeg -y a", the run's hidden folder, or
+// the folder TAKE_OF, goes to TAKE_ASIDE and a link to TAKE_TO takes its name;
+// with STOP_BY the run then gets that signal.
 const TAKE = path.join(dir, "take-before.js");
 fs.writeFileSync(TAKE, `const fs = require("node:fs");
 const child = require("node:child_process");
 const path = require("node:path");
-const { TAKE_BEFORE, TAKE_TO, TAKE_ASIDE, STOP_BY } = process.env;
+const { TAKE_BEFORE, TAKE_OF, TAKE_TO, TAKE_ASIDE, STOP_BY } = process.env;
 const { existsSync, mkdirSync, renameSync, symlinkSync } = fs;
 let part = null;
 fs.mkdirSync = (at, ...rest) => {
@@ -997,8 +1169,8 @@ for (const [of, name] of [[fs, "renameSync"], [fs, "writeFileSync"], [child, "sp
   of[name] = (first, second, ...rest) => {
     const step = name === "spawn" ? \`spawn \${path.basename(first)} \${second.join(" ")}\` : \`\${name} \${first} to \${name === "renameSync" ? second : ""}\`;
     if (part && new RegExp(TAKE_BEFORE).test(step) && !existsSync(TAKE_ASIDE)) {
-      renameSync(part, TAKE_ASIDE);
-      symlinkSync(TAKE_TO, part);
+      renameSync(TAKE_OF || part, TAKE_ASIDE);
+      symlinkSync(TAKE_TO, TAKE_OF || part);
       if (STOP_BY) process.kill(process.pid, STOP_BY);
     }
     return real(first, second, ...rest);
@@ -1036,6 +1208,71 @@ test("on the command line, a run whose hidden folder's name something else takes
     fs.unlinkSync(path.join(out, name));
     assert.deepEqual(brief(tree(out)), brief(tree(first)), step);
   }
+});
+
+test("on the command line, a run whose start folder is moved away with a link at its name, before ffmpeg starts or a file is written, fails and says so, writes nothing there, and leaves the folder it wrote in as it was", posix, () => {
+  const film = fixture("twoShots");
+  for (const step of ["^spawn .* 180x320\\.mp4$", "^writeFileSync .*/FORMATS\\.md "]) {
+    const { project, other, aside, theirs } = projects("led-cli", {});
+    const r = spawnSync(process.execPath, ["--require", TAKE, CLI, film, "--for", "180x320", "--out", "new"], { cwd: project, encoding: "utf8", env: { ...process.env, TAKE_BEFORE: step, TAKE_OF: project, TAKE_TO: other, TAKE_ASIDE: aside } });
+    assert.ok(fs.existsSync(aside), `${step}: nothing took the name: ${r.stderr}`);
+    assert.deepEqual([r.status, r.stderr.trimEnd().split("\n").pop()], [1, `reframekit: Cannot write to new: ${LED}`], step);
+    assert.deepEqual(tree(other), theirs, step);
+    // Its hidden folder, empty but for its owner file, goes with the next run
+    // there.
+    const left = fs.readdirSync(path.join(aside, "new"), { recursive: true });
+    assert.equal(left.length, 2, left.join(", "));
+    sweep(path.join(aside, "new"));
+    assert.deepEqual(fs.readdirSync(path.join(aside, "new")), [], step);
+  }
+});
+
+test("a crop.json that a killed run set aside in a folder behind a link that leads out is not put back, as nothing is written there, and is said not to be there", posix, () => {
+  const { project, other } = projects("led-crop");
+  const stage = path.join(other, "out", ".reframekit-0123abcd");
+  fs.renameSync(path.join(other, "out", "crop.json"), path.join(stage, ".earlier", "crop.json"));
+  const theirs = tree(other);
+  fs.symlinkSync("../other/out", path.join(project, "led"));
+  const r = cli([fixture("twoShots"), "--for", "180x320", "--plan", "--crop", path.join("led", "crop.json"), "--out", "new"], { cwd: project });
+  assert.deepEqual([r.status, r.stderr], [1, "reframekit: Cannot read led/crop.json: no such file\n"]);
+  assert.deepEqual(tree(other), theirs);
+});
+
+test("on the command line, a run whose folder another folder takes the place of, after the run looked at it and before it makes anything there, writes in neither and says so", posix, () => {
+  const { project } = projects("led-between", {});
+  const at = (name) => path.join(project, name);
+  fs.mkdirSync(at("out"));
+  fs.mkdirSync(at("photos"));
+  fs.writeFileSync(at("photos/holiday.jpg"), "a holiday");
+  // The first thing a run opens once it has looked at its folder is the null
+  // device (folder.js holdReserve()): a first run says how many looks at the
+  // folder come before that, and in the second the other folder comes right
+  // after the last of them.
+  const late = path.join(dir, "late-folder.js");
+  fs.writeFileSync(late, `const fs = require("node:fs");
+const { openSync, readdirSync, renameSync } = fs;
+const last = Number(process.env.LAST);
+let looks = 0;
+fs.readdirSync = (at, ...rest) => {
+  const names = readdirSync(at, ...rest);
+  if (fs.realpathSync(at) === fs.realpathSync("out") && ++looks === last) {
+    renameSync("out", "away");
+    renameSync("photos", "out");
+  }
+  return names;
+};
+fs.openSync = (at, ...rest) => {
+  if (at === require("node:os").devNull && !last) process.exit(100 + looks);
+  return openSync(at, ...rest);
+};
+`);
+  const plan = (last) => spawnSync(process.execPath, ["--require", late, CLI, fixture("twoShots"), "--for", "180x320", "--plan", "--out", "out"], { cwd: project, encoding: "utf8", env: { ...process.env, LAST: String(last) } });
+  const looks = plan(0).status - 100;
+  assert.ok(looks > 0, String(looks));
+  const r = plan(looks);
+  assert.deepEqual([r.status, r.stderr], [1, "reframekit: Cannot write to out: another folder came in its place while the run worked\n"]);
+  assert.deepEqual(tree(project), { "out/holiday.jpg": "a holiday" });
+  assert.deepEqual(fs.readdirSync(project).sort(), ["away", "out"]);
 });
 
 test("the files a run has under way are its user's alone, while the finished files kept in its hidden folder open as the folder's own do", posix, () => {

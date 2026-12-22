@@ -1257,3 +1257,89 @@ try {
   assert.equal(started.signal, null, started.stderr);
   assert.match(started.stdout, /did not run as ffmpeg: the system could not start it, as an interpreter or a loader it needs is not there\. /);
 });
+
+test("a check goes on in no other folder once the one it was started in is moved away and a link has its name, at whatever step of its reports that is: what is there stays as it is, no report is left half written, and it says so", { skip: process.platform === "win32" }, async () => {
+  const { checkFormats } = require("../skills/reframekit/scripts/lib/check");
+  const top = outDir("check-led");
+  const film = fixture("twoShots");
+  const [project, other, aside] = ["project", "other", "aside"].map((name) => path.join(top, name));
+  const mine = { "CHECK.md": "# mine", "check.json": '{"mine":true}' };
+  const start = process.cwd();
+  const real = { mkdirSync: fs.mkdirSync, openSync: fs.openSync, renameSync: fs.renameSync };
+  // Each look at the film, and each step in or around the folder for the
+  // reports or look a step goes by.
+  const isStep = (name, at, flags) => at === film || ((name !== "openSync" || flags === "wx" || flags & fs.constants.O_DIRECTORY) && /reports|\.(CHECK\.md|check\.json)-/.test(String(at)));
+  // Where the reports go into a folder that was there, one of its name is in
+  // the other folder too, with files of the person's.
+  for (const there of [true, false]) {
+    for (let n = 1; ; n++) {
+      const label = `${there ? "a folder that was there" : "one the check makes"}, at step ${n}`;
+      fs.rmSync(top, { recursive: true, force: true });
+      for (const at of [project, other]) fs.mkdirSync(there ? path.join(at, "reports") : at, { recursive: true });
+      if (there) for (const [name, text] of Object.entries(mine)) fs.writeFileSync(path.join(other, "reports", name), text);
+      let seen = 0;
+      let made = false;
+      for (const name of Object.keys(real)) {
+        fs[name] = (at, ...rest) => {
+          if (isStep(name, at, rest[0]) && ++seen === n) {
+            real.renameSync(project, aside);
+            fs.symlinkSync("other", project);
+            made = name === "mkdirSync";
+          }
+          return real[name](at, ...rest);
+        };
+      }
+      process.chdir(project);
+      let said;
+      try {
+        said = await checkFormats(film, { out: "reports", version: "0" }).then(() => null, (err) => err.message);
+      } finally {
+        process.chdir(start);
+        Object.assign(fs, real);
+      }
+      if (seen < n) {
+        assert.equal(said, null, label);
+        assert.deepEqual(fs.readdirSync(path.join(project, "reports")).sort(), ["CHECK.md", "check.json"], label);
+        assert.ok(n > 5, `${label}: the check ended before anything took the name`);
+        break;
+      }
+      // A folder the check was about to make as the name changed is made there,
+      // and stays empty.
+      const now = (at) => Object.fromEntries(fs.readdirSync(at, { recursive: true }).filter((name) => fs.statSync(path.join(at, name)).isFile()).map((name) => [path.basename(name), fs.readFileSync(path.join(at, name), "utf8")]));
+      assert.deepEqual([fs.readdirSync(other), now(other)], [there || made ? ["reports"] : [], there ? mine : {}], `${label}: ${said}`);
+      const left = fs.existsSync(path.join(aside, "reports")) ? fs.readdirSync(path.join(aside, "reports")) : [];
+      assert.deepEqual(left.filter((name) => name.startsWith(".")), [], `${label}: ${said}`);
+      if (said !== null) assert.equal(said, "Cannot write the check to reports: the folder reframekit runs in was moved or removed, or another came in its place, while the run worked", label);
+      else assert.deepEqual(left.sort(), ["CHECK.md", "check.json"], label);
+    }
+  }
+});
+
+test("a check writes its reports into a folder that takes files and gives its user no look at what it holds, as one others drop files in", { skip: process.platform === "win32" || process.getuid() === 0 }, () => {
+  const top = outDir("check-drop");
+  const drop = path.join(top, "drop");
+  fs.mkdirSync(drop, { recursive: true });
+  fs.chmodSync(drop, 0o333);
+  const r = cli(["check", fixture("twoShots"), "--out", drop]);
+  fs.chmodSync(drop, 0o755);
+  assert.doesNotMatch(r.stderr, /Cannot/);
+  assert.deepEqual(fs.readdirSync(drop).sort(), ["CHECK.md", "check.json"]);
+});
+
+test("a report the system refuses to put in place is told by the folder's name, and what was written of it is gone", async () => {
+  const { checkFormats } = require("../skills/reframekit/scripts/lib/check");
+  const out = path.join(outDir("check-refused"), "reports");
+  const { renameSync } = fs;
+  fs.renameSync = (from, to) => {
+    throw Object.assign(new Error(`EIO: i/o error, rename '${from}' -> '${to}'`), { code: "EIO" });
+  };
+  try {
+    await assert.rejects(checkFormats(fixture("twoShots"), { out, version: "0" }), (err) => {
+      assert.equal(err.message.replace(/-[0-9a-f]{8}'/, "-0'"), `EIO: i/o error, rename '${path.join(out, ".CHECK.md-0")}' -> '${path.join(out, "CHECK.md")}'`);
+      return true;
+    });
+  } finally {
+    fs.renameSync = renameSync;
+  }
+  assert.equal(fs.existsSync(path.dirname(out)), false);
+});

@@ -21,7 +21,7 @@ const { cutText } = require("./mp4");
 const { hold } = require("./media");
 const { formatsJson, formatsMarkdown, planMarkdown, nextParams, madeBefore, resizedText } = require("./report");
 const { parsePlaces, placeFor, PLACES, NAMES } = require("./places");
-const { slug, defaultOut, digestOf, handMade, claim, linked, sweep, undoneNotes, openStage, wayIn, sure, NEW, finishStage, drop, turn, printOf, printOfBytes, readGiven, sizeOf, folded, pathFrom, fromStart, SHEET, WHY, LINK } = require("./folder");
+const { slug, defaultOut, digestOf, handMade, claim, wayTo, sweep, undoneNotes, openStage, wayIn, sure, NEW, finishStage, drop, turn, printOf, printOfBytes, readGiven, sizeOf, folded, pathFrom, fromStart, SHEET, WHY, LINK } = require("./folder");
 const version = require("./version");
 const { parsed, whereItBreaks, toJson } = require("./json");
 const { escaped } = require("./text");
@@ -410,10 +410,12 @@ function folderRules(video, options, places, args = null) {
 // folder, so a full disk or quota an ffmpeg run met (`refused`, from
 // ffmpeg.js) is that folder's too. So is something else at the name of that
 // hidden folder, met by the run (TAKEN) or as it was dropped (`told`, what
-// folder.js drop() says), which any step of the run can have failed for. Any
+// folder.js drop() says), and a way to the folder that leads elsewhere by then
+// (`told.wrong`), either of which any step of the run can have failed for. Any
 // other error as it is.
 const WRITES = ["ENAMETOOLONG", "ENOSPC", "EDQUOT"];
 const refusedWrite = (err, dir, told = null) => {
+  if (told && told.wrong) return new Error(`Cannot write to ${dir}: ${told.wrong}`);
   if (told && told.taken) return new Error(`Cannot write to ${dir}: something else took the place of its hidden folder ${path.basename(told.stage)}. The run moved and removed nothing there, and the rest of the folder is as it was.`);
   if (err && err.code === "TAKEN") return new Error(`Cannot write to ${dir}: ${err.message}`);
   const code = err ? (err.syscall ? err.code : err.refused) : null;
@@ -431,7 +433,7 @@ function pickFolder(video, options, places, take, args = null, undid = () => {})
   let dir = options.out || defaultOut(video);
   for (let n = 2; ; n++) {
     try {
-      return { dir, folder: take(dir, rules), inputs: rules.inputs };
+      return { dir, folder: take(dir, rules) };
     } catch (err) {
       if (err.code !== "OTHER_VIDEO" || options.out || n > 50) throw Object.assign(err, { dir });
       undid(err.undone || [], dir);
@@ -460,9 +462,10 @@ async function reframed(video, options) {
   };
   // A crop.json given that a killed run had set aside, in the moment before
   // its own took the name, is put back before it is read.
-  if (options.crop && !fs.existsSync(options.crop) && !linked(path.dirname(options.crop), [video])) {
+  if (options.crop && !fs.existsSync(options.crop)) {
     const at = path.dirname(options.crop);
-    undid(sweep(path.resolve(at), video, at).undone, "the folder of the crop.json given");
+    const way = wayTo(at, [video]);
+    if (!way.wrong()) undid(sweep(path.resolve(at), video, at, way).undone, "the folder of the crop.json given");
   }
   const args = readArguments(video, options);
   // An absolute path, so ffprobe never reads a name like take:2.mp4 as a
@@ -532,13 +535,13 @@ async function reframed(video, options) {
   if (fitted) notes.push(...fitted.notes);
 
   // The folder, before any work.
-  const { dir, folder, inputs } = pickFolder(video, options, places, claim, args, undid);
+  const { dir, folder } = pickFolder(video, options, places, claim, args, undid);
   undid(folder.undone, dir, "this folder");
   if (folder.unread && !options.plan) notes.push(`check.json in the folder is ${LINK}, so this run left it and any CHECK.md beside it as they are: they say nothing of its files.`);
 
   let stage;
   try {
-    stage = openStage(folder.dir, { stop: stopAll, shown: dir, files: inputs });
+    stage = openStage(folder.dir, { stop: stopAll, shown: dir, way: folder.way });
   } catch (err) {
     throw refusedWrite(err, dir);
   }
