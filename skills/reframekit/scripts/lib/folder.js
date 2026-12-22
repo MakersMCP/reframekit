@@ -52,6 +52,7 @@ const { cut } = require("./params");
 // PATH's absolute folders alone (tools.js startEnv()), as ffmpeg is.
 const { findProgram } = require("./program");
 const { throughLink } = require("./links");
+const { parsed } = require("./json");
 
 const STAGE = ".reframekit-";
 // In it, the folder the files a run replaces or removes are set aside in
@@ -169,7 +170,7 @@ function readText(file, { follow = false, most = JSON_MOST } = {}) {
 }
 function readJson(file, how = {}) {
   try {
-    return JSON.parse(readText(file, how));
+    return parsed(readText(file, how));
   } catch {
     return null;
   }

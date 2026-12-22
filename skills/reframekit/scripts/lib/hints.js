@@ -16,7 +16,7 @@
 
 const fs = require("node:fs");
 const path = require("node:path");
-const { whereItBreaks } = require("./json");
+const { parsed, whereItBreaks } = require("./json");
 
 // launch-film joins its clips with a crossfade this long (src/film.js).
 const LAUNCH_FILM_FADE = 0.4;
@@ -35,7 +35,7 @@ function readJson(file, what) {
   // Where it breaks, and none of what it holds: JSON.parse's own words
   // quote the text around the fault (kit lessons 3.25).
   try {
-    return JSON.parse(text);
+    return parsed(text);
   } catch {
     throw new Error(`${file} is not ${what}: ${whereItBreaks(text)}`);
   }
@@ -80,7 +80,7 @@ function beside(file) {
     return ["ELINK", "ENOTFILE", "EFBIG"].includes(err.code) ? { ignored: err.message } : null;
   }
   try {
-    return { raw: JSON.parse(text) };
+    return { raw: parsed(text) };
   } catch {
     return null;
   }
@@ -225,7 +225,7 @@ function brandColor(given) {
     let raw;
     const text = brandText(json, Boolean(file));
     try {
-      raw = JSON.parse(text);
+      raw = parsed(text);
     } catch {
       throw new Error(`${json} is not easybrandkit's brand.json: ${whereItBreaks(text)}`);
     }

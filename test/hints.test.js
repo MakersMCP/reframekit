@@ -49,6 +49,17 @@ test("cuts given at or past the video's end are named in a note, and cuts none o
   assert.ok(!fs.existsSync(outDir("cuts-frames")));
 });
 
+test("a timeline and a steps.json beside the video that nest their lists thousands deep are left out, and stop no run", () => {
+  const dir = outDir("deep-beside");
+  fs.mkdirSync(dir, { recursive: true });
+  const video = path.join(dir, "film.mp4");
+  const nest = "[".repeat(100_000) + "]".repeat(100_000);
+  fs.writeFileSync(path.join(dir, "film.timeline.json"), `{"seconds":${nest},"clips":[{"start":${nest}}]}`);
+  fs.writeFileSync(path.join(dir, "steps.json"), `{"kind":"demo","video":{"file":"film.mp4","duration":${nest}},"pages":[{"start":${nest}}]}`);
+  assert.equal(timelineFor(video, 4), null);
+  assert.equal(stepsFor(video, { duration: 4, width: 640, height: 360 }), null);
+});
+
 test("launch-film's timeline next to its film gives the shots, with the crossfade, in place of the cuts found in the picture", () => {
   const film = path.join(dir, "lf", "film.mp4");
   fs.mkdirSync(path.dirname(film), { recursive: true });

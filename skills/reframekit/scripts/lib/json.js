@@ -120,15 +120,43 @@ function jsonBreak(text) {
   }
 }
 
-// Where a text JSON.parse refused breaks, in words: "it is empty", "it
+// The files the kit reads nest their lists and objects a few deep. One nested
+// thousands deep, as a file someone else made can be, is JSON all the same, and
+// String(), Number() and JSON.stringify of a value in it end in "Maximum call
+// stack size exceeded", so it is refused as a text that is no JSON is.
+const DEEPEST = 64;
+function nestsDeep(text) {
+  let depth = 0;
+  let quoted = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i);
+    if (quoted) {
+      if (c === 0x5c) i++;
+      else if (c === 0x22) quoted = false;
+    } else if (c === 0x22) quoted = true;
+    else if (c === 0x5b || c === 0x7b) {
+      if (++depth > DEEPEST) return true;
+    } else if (c === 0x5d || c === 0x7d) depth--;
+  }
+  return false;
+}
+
+// What the text of a file holds, as JSON.parse gives it.
+function parsed(text) {
+  if (nestsDeep(text)) throw new SyntaxError("nested too deep");
+  return JSON.parse(text);
+}
+
+// Where a text parsed() refused breaks, in words: "it is empty", "it
 // ends before its JSON does" or "it breaks at line 2, column 3", lines
-// and columns counted from 1 as an editor counts them, and "it is not
-// JSON" where no such place is found.
+// and columns counted from 1 as an editor counts them, "it nests lists and
+// objects more than 64 deep", and "it is not JSON" where no such place is
+// found.
 function whereItBreaks(text) {
   const s = String(text);
   if (!s.trim()) return "it is empty";
   const fault = jsonBreak(s);
-  if (!fault) return "it is not JSON";
+  if (!fault) return nestsDeep(s) ? `it nests lists and objects more than ${DEEPEST} deep` : "it is not JSON";
   if (fault.end) return "it ends before its JSON does";
   let line = 1;
   let start = 0;
@@ -149,4 +177,4 @@ function whereItBreaks(text) {
 const UNSEEN = new RegExp(`(?!\\n)${HIDES}`, "gu");
 const toJson = (value, space) => JSON.stringify(value, null, space).replace(UNSEEN, (c) => Array.from({ length: c.length }, (_, i) => `\\u${c.charCodeAt(i).toString(16).padStart(4, "0")}`).join(""));
 
-module.exports = { jsonBreak, whereItBreaks, toJson };
+module.exports = { jsonBreak, parsed, whereItBreaks, toJson };

@@ -478,6 +478,20 @@ test("a refusal of a file that is no JSON, a crop.json, a formats.json, a file o
       assert.doesNotMatch(r.stdout + r.stderr, /SECRET|hunter2/, `${args.join(" ")} ${extra.join(" ")}`);
     }
   }
+  // One nested thousands of lists deep, which JSON.parse takes and String() and
+  // Number() end in "Maximum call stack size exceeded".
+  const nest = "[".repeat(100_000) + "]".repeat(100_000);
+  for (const [name, text] of [["crop.json", `{"reframekit":"0.2.2","width":${nest},"mode":${nest}}`], ["cuts.json", nest], ["steps.json", `{"kind":"demo","video":{"width":${nest}}}`], [path.join("kit", "brand.json"), `{"colors":[{"role":${nest}}]}`], [path.join("made", "formats.json"), `{"reframekit":"0.2.2","files":[{"file":"a.mp4","width":${nest}}]}`]]) fs.writeFileSync(path.join(here, name), text);
+  for (const [args, said] of [
+    [["film.mp4", "--crop", "crop.json", "--for", "180x180"], "crop.json is not JSON"],
+    [["film.mp4", "--cuts", "cuts.json", "--for", "180x180"], "cuts.json is not a list of cuts"],
+    [["film.mp4", "--steps", "steps.json", "--for", "180x180"], "steps.json is not easyscreenshotkit's steps.json"],
+    [["film.mp4", "--brand", "kit", "--for", "180x180"], "kit/brand.json is not easybrandkit's brand.json"],
+    [["check", "made"], "made/formats.json is not reframekit's formats.json"],
+  ]) {
+    const r = cli(args, { cwd: here });
+    assert.deepEqual([r.status, r.stderr.trim().split("\n").pop()], [1, `reframekit: ${said}: it nests lists and objects more than 64 deep`], args.join(" "));
+  }
   // An empty one, and one that ends before its JSON does.
   fs.writeFileSync(path.join(here, "crop.json"), "");
   assert.equal(JSON.parse(cli(["film.mp4", "--crop", "crop.json", "--for", "180x180", "--dry-run", "--json"], { cwd: here }).stdout).refused, "crop.json is not JSON: it is empty");

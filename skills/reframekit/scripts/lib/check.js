@@ -16,7 +16,7 @@ const { readCaptions, boxesFor } = require("./captions");
 const { slug, readJson, readText, marked, pathFrom, real, unwritable, linked, reportWritten, firstMissing, removeCreated, unfinished, turn, WHY, LINK, LINKED, isLink } = require("./folder");
 const { layoutOf, cutText, strayText, MOST } = require("./mp4");
 const { hold } = require("./media");
-const { whereItBreaks, toJson } = require("./json");
+const { parsed, whereItBreaks, toJson } = require("./json");
 const { md } = require("./text");
 const { cut } = require("./params");
 const { PATH_MOST, REPORT_ROOM, pathSize } = require("./paths");
@@ -371,7 +371,7 @@ function listedFiles(formats, places = null, given = false) {
   }
   // Where it breaks, and none of what it holds (kit lessons 3.25).
   try {
-    raw = JSON.parse(text);
+    raw = parsed(text);
   } catch {
     throw new Error(`${formats} is not reframekit's formats.json: ${whereItBreaks(text)}`);
   }

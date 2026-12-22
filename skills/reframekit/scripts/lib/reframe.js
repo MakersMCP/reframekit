@@ -23,7 +23,7 @@ const { formatsJson, formatsMarkdown, planMarkdown, nextParams, madeBefore, resi
 const { parsePlaces, placeFor, PLACES, NAMES } = require("./places");
 const { slug, defaultOut, digestOf, handMade, claim, linked, sweep, undoneNotes, openStage, finishStage, drop, turn, printOf, printOfBytes, sizeOf, folded, pathFrom, fromStart, SHEET, WHY, LINK } = require("./folder");
 const version = require("./version");
-const { whereItBreaks, toJson } = require("./json");
+const { parsed, whereItBreaks, toJson } = require("./json");
 const { escaped } = require("./text");
 
 const r3 = (x) => Math.round(x * 1000) / 1000;
@@ -83,7 +83,7 @@ function cropFile(file) {
   // Where it breaks, and none of what it holds (kit lessons 3.25).
   const text = bytes.toString("utf8");
   try {
-    raw = JSON.parse(text);
+    raw = parsed(text);
   } catch {
     throw new Error(`${file} is not JSON: ${whereItBreaks(text)}`);
   }
