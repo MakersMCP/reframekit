@@ -686,15 +686,18 @@ test("a video cut short or damaged is said to be cut short only when it is an MP
   fs.writeFileSync(path.join(folder, "inside.flv"), fs.readFileSync(flv).subarray(0, Number(first.pos) + Math.floor(Number(first.size) / 2)));
   assert.equal(plan("inside.flv"), "reframekit: inside.flv is 0x0, too small to reframe");
   // An FLV cut 200 bytes in, inside the tag that comes before any of its
-  // picture's: ffprobe 4.4 gives no picture of it, where ffprobe 8 and 9
-  // fail on it. An MPEG-TS cut 400 bytes in is told by too few of its
+  // picture's: ffprobe 4.4 and 6.1 give no picture of it, where ffprobe 8
+  // and 9 fail on it. An MPEG-TS cut 400 bytes in is told by too few of its
   // packets.
   const ts = path.join(folder, "whole.ts");
   ffmpeg(["-f", "lavfi", "-i", "testsrc2=s=320x180:r=30:d=2", "-f", "lavfi", "-i", "sine=f=440:r=48000:d=2", ...ENCODE, ...SOUND, "-shortest", ts]);
   fs.writeFileSync(path.join(folder, "cut-200.flv"), fs.readFileSync(flv).subarray(0, 200));
   fs.writeFileSync(path.join(folder, "cut-400.ts"), fs.readFileSync(ts).subarray(0, 400));
-  const ffprobe44 = /^ffprobe version n?4\.4\./.test(spawnSync("ffprobe", ["-version"], { encoding: "utf8" }).stdout || "");
-  assert.equal(plan("cut-200.flv"), ffprobe44 ? "reframekit: cut-200.flv has no video stream" : `reframekit: Cannot read cut-200.flv: ${damaged}`);
+  const [, release] = /^ffprobe version n?(\d+)\./.exec(spawnSync(process.env.FFPROBE_PATH || "ffprobe", ["-version"], { encoding: "utf8" }).stdout) || [];
+  const [none200, damaged200] = ["reframekit: cut-200.flv has no video stream", `reframekit: Cannot read cut-200.flv: ${damaged}`];
+  const by = { 4: [none200], 6: [none200], 8: [damaged200], 9: [damaged200] };
+  const said = plan("cut-200.flv");
+  assert.ok((by[release] || [none200, damaged200]).includes(said), `ffprobe ${release}: ${said}`);
   assert.equal(plan("cut-400.ts"), `reframekit: Cannot read cut-400.ts: ${none}`);
   // Each version's lines, given back by a stand-in for ffprobe, and what
   // ffmpeg 4.4 printed as it failed to read the picture of the cut 1000

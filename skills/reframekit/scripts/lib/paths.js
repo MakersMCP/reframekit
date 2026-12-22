@@ -89,8 +89,12 @@ function nameRefused(what, given, fix, { folder = false } = {}) {
 // any work and in a dry run too: lstat answers ENAMETOOLONG where making the
 // file would, and makes nothing. A name past a folder that is not there is
 // not looked at, so each is asked for right under the nearest one that is.
-// The system answers the same for a whole path, so one as long, but of names
-// of one letter, is asked first.
+// Of a folder to write in (`folder`) every name is, as a run makes all of
+// them on that folder's disk; of a file to read the first alone, as a folder
+// that is not there can be a disk's that is not mounted, which may take a
+// name that this one does not: such a file is one that is not there. The
+// system answers the same for a whole path, so one as long, but of names of
+// one letter, is asked first.
 function diskRefused(what, given, { own = 0, fix, nameFix, folder = false }) {
   const past = (file) => {
     try {
@@ -116,7 +120,7 @@ function diskRefused(what, given, { own = 0, fix, nameFix, folder = false }) {
   const size = pathSize(whole);
   const rest = size + own - pathSize(at);
   if (past(`${at}${`${path.sep}a`.repeat(rest >> 1)}${"a".repeat(rest % 2)}`)) return new Error(`${what} is ${size} bytes as a whole path${own ? `, ${size + own} with what reframekit makes in it` : ""}, longer than the system takes: ${cut(given)}. ${fix}`);
-  const name = names.find((each) => past(path.join(at, each)));
+  const name = (folder ? names : names.slice(0, 1)).find((each) => past(path.join(at, each)));
   return name === undefined ? null : new Error(`${what} holds a name of ${pathSize(name)} bytes, longer than its disk takes: ${cut(name)}. ${nameFix}`);
 }
 

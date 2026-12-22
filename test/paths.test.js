@@ -262,6 +262,31 @@ console.log(JSON.stringify([long, long.slice(0, 970), long.slice(0, 971), deep +
   assert.deepEqual(JSON.parse(r.stdout), [past(1128, `/${"p".repeat(140)}`), null, past(971, `/${"p".repeat(140)}`), past(1023, deep), null, past(971, deep)]);
 });
 
+test("a file to read under a folder that is not there is said not to be there, whatever its name, as that folder can be a disk's that is not mounted, which may take the name, while each folder an --out is still to make is held to the disk it would be on", { skip: posix }, (t) => {
+  if (takes(os.tmpdir(), "é".repeat(140))) return t.skip("the disk of the temp folder takes a name of 280 bytes");
+  const video = fixture("twoShots");
+  const root = outDir("not-mounted");
+  fs.mkdirSync(root, { recursive: true });
+  const far = (end) => path.join("disk", `${"é".repeat(140)}${end}`);
+  const plan = ["--for", "180x320", "--plan"];
+  for (const [args, name] of [
+    [[...plan, "--", far(".mp4")], far(".mp4")],
+    ...["steps", "cuts", "crop", "brand"].map((option) => [[...plan, `--${option}`, far(".json"), "--", video], far(".json")]),
+    [["check", "--", far(".mp4")], far(".mp4")],
+    [["check", "--captions", far(".srt"), "--", video], far(".srt")],
+  ]) {
+    const r = cli(args, { cwd: root });
+    assert.equal(first(r.stderr), `reframekit: Cannot read ${name}: no such file`, args.join(" "));
+    assert.notEqual(r.status, 0);
+    const dry = cli([...args.slice(0, args.indexOf("--")), "--dry-run", "--json", ...args.slice(args.indexOf("--"))], { cwd: root });
+    const { refused, error } = JSON.parse(dry.stdout);
+    assert.equal(refused || error, `Cannot read ${name}: no such file`, args.join(" "));
+  }
+  const r = cli([...plan, "--out", far(""), "--", video], { cwd: root });
+  assert.equal(first(r.stderr), `reframekit: --out holds a name of 280 bytes, longer than its disk takes: ${cut("é".repeat(140))}. Pick another folder with --out.`);
+  assert.deepEqual(fs.readdirSync(root), []);
+});
+
 test("on an NTFS disk, which takes 255 characters in a name on Linux too, a video in a folder named in 99 Japanese letters is planned into a folder of 255 letters of two bytes, as with 0.2.0", { skip: ["mkntfs", "ntfs-3g", "fusermount"].some((tool) => spawnSync("sh", ["-c", `command -v ${tool}`]).status !== 0) && "mkntfs, ntfs-3g or fusermount is not on this system" }, (t) => {
   const root = outDir("ntfs-names");
   const image = path.join(root, "names.img");
@@ -575,6 +600,60 @@ test("a run, a dry run or a check started in a folder that is not there any more
   assert.deepEqual(JSON.parse(r.stdout), { ok: false, error: `${said}, and ${cut(job)} was left as it was` });
   assert.equal(fs.readFileSync(job, "utf8"), text);
   assert.deepEqual(fs.readdirSync(root), ["job.json"]);
+});
+
+test("a run, a dry run or a check started in a folder whose path is past what the system gives, 4095 bytes, or that the system does not name to it, as macOS one the terminal has no permission for, says so in reframekit's words before any work, whole paths or not, and a --params-once file is left as it was", { skip: posix }, () => {
+  const video = fixture("twoShots");
+  const root = outDir("start-unnamed");
+  fs.mkdirSync(root, { recursive: true });
+  const job = path.join(root, "job.json");
+  const text = JSON.stringify({ video, for: "180x320", plan: true, out: path.join(root, "out"), json: true });
+  fs.writeFileSync(job, text);
+  const refusedThere = (said, before = []) => {
+    const kit = (args) => spawnSync(process.execPath, [...before, CLI, ...args], { encoding: "utf8" });
+    for (const args of [[video, "--for", "180x320", "--plan", "--out", path.join(root, "out")], ["film.mp4", "--for", "180x320", "--dry-run"], ["check", video, "--out", path.join(root, "out")]]) {
+      const r = kit(args);
+      assert.equal(r.stderr, `reframekit: ${said}\n`);
+      assert.equal(r.status, 1);
+    }
+    const r = kit(["--params-once", job]);
+    assert.equal(r.status, 1, r.stderr);
+    assert.deepEqual(JSON.parse(r.stdout), { ok: false, error: `${said}, and ${cut(job)} was left as it was` });
+    assert.equal(fs.readFileSync(job, "utf8"), text);
+  };
+  // Made and entered one folder at a time, as no path names the last one,
+  // and removed by rm, which walks down the same way: the first of 4096
+  // bytes, of which the system says ENOBUFS, and one past it.
+  const here = process.cwd();
+  const deep = path.join(root, "deep");
+  fs.mkdirSync(deep);
+  const into = (letters) => {
+    fs.mkdirSync("d".repeat(letters));
+    process.chdir("d".repeat(letters));
+  };
+  try {
+    process.chdir(deep);
+    for (let rest = 4096 - bytes(process.cwd()); rest; ) {
+      const letters = rest <= 251 ? rest - 1 : rest < 260 ? 200 : 250;
+      into(letters);
+      rest -= letters + 1;
+    }
+    const said = "The folder reframekit was started in has a path longer than the system takes: run it from a folder nearer the root";
+    refusedThere(said);
+    into(250);
+    refusedThere(said);
+  } finally {
+    process.chdir(here);
+    spawnSync("rm", ["-rf", deep]);
+  }
+  // A system that keeps the folder's name from the run, stood in for here.
+  const kept = path.join(root, "kept.js");
+  fs.writeFileSync(kept, `process.cwd = () => {
+  throw Object.assign(new Error("EPERM: operation not permitted, uv_cwd"), { code: "EPERM", syscall: "uv_cwd" });
+};
+`);
+  refusedThere("The system does not give the path of the folder reframekit was started in (EPERM): run it from another folder", ["--require", kept]);
+  assert.deepEqual(fs.readdirSync(root).sort(), ["job.json", "kept.js"]);
 });
 
 test("build() alone, as makersmcp and MakersMCP-Api judge a call with it before any job, refuses a name past 255 characters and a whole path past its bound as it is written, in the run's words, and leaves a relative path to the run, which puts the folder it runs in before it, and a name of more bytes to its disk", () => {

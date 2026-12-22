@@ -270,12 +270,20 @@ function takeChecks(options) {
   if (options.help || options.version) return options;
   // The folder the run was started in, which a relative path is read from
   // and the words name paths from, can have been removed since, as by
-  // another shell: Node's own words for it, "uv_cwd", reached the user.
+  // another shell, can have a path longer than the system gives, past 4095
+  // bytes, or can be one the system does not name to this run, as macOS one
+  // the terminal has no permission for (EPERM): Node's own words for it,
+  // "uv_cwd", reached the user.
   try {
     process.cwd();
   } catch (err) {
-    if (err.code !== "ENOENT") throw err;
-    throw Object.assign(new Error("The folder reframekit was started in is not there any more: run it from one that is there"), { unstarted: true });
+    const why =
+      err.code === "ENOENT"
+        ? "The folder reframekit was started in is not there any more: run it from one that is there"
+        : ["ENOBUFS", "ERANGE", "ENAMETOOLONG"].includes(err.code)
+          ? "The folder reframekit was started in has a path longer than the system takes: run it from a folder nearer the root"
+          : `The system does not give the path of the folder reframekit was started in (${err.code}): run it from another folder`;
+    throw Object.assign(new Error(why), { unstarted: true });
   }
   for (const { what, given, room, fix } of boundedPaths(options)) {
     const long = pathRefused(what, given, path.resolve(given), { room, fix, relative: !path.isAbsolute(given) });
