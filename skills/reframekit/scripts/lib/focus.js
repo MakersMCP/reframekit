@@ -60,6 +60,11 @@ const POINTS_MOST = 40;
 const LOOKS_MOST = 8;
 const MEMBERS = ["at", "x", "y", "w", "h", "hold", "close"];
 const EXAMPLE = '{"at": 2, "x": 1400, "y": 620}';
+// The same point as a text: its second and its place, then its size, hold
+// and close, those it has.
+const AS_TEXT = "2 1400,620";
+const TEXT = /^([\d.:]+s?)\s+(-?[\d.]+)\s?,\s?(-?[\d.]+)(?:\s+([\d.]+)x([\d.]+))?(\s+hold)?(?:\s+(wide|medium|near|[\d.]+))?$/i;
+const TEXT_MOST = 200;
 const NEEDED = { at: "the second of the video to look at", x: "the pixels from the left edge", y: "the pixels from the top" };
 // Two points closer than this are on one frame, or as good as.
 const APART = 0.04;
@@ -107,7 +112,27 @@ function readLook(value, time) {
   return [...new Set(read)].sort((a, b) => a - b);
 }
 
+// A point given as a text, as the object it stands for: a tool that takes
+// texts and lists of them alone, as makersmcp's do, gives its points so. The
+// text can also be the JSON of a point, which is what a run prints.
+function pointOf(text, name) {
+  const fail = () => new Error(`${name} takes a second and a place, such as "${AS_TEXT}", then the thing's size, hold and close where it has them, as in "10.7 689,314 54x104 near" or "0 640,360 hold wide", not ${shown(text)}`);
+  if (text.length > TEXT_MOST) throw fail();
+  if (/^\s*\{/.test(text)) {
+    try {
+      return JSON.parse(text);
+    } catch {
+      throw fail();
+    }
+  }
+  const read = TEXT.exec(text.trim());
+  if (!read) throw fail();
+  const [, at, x, y, w, h, hold, close] = read;
+  return { at, x, y, ...(w === undefined ? {} : { w, h }), ...(hold ? { hold: true } : {}), ...(close === undefined ? {} : { close }) };
+}
+
 function readPoint(raw, i, name, time) {
+  if (typeof raw === "string") return readPoint(pointOf(raw, name), i, name, time);
   if (raw === null || typeof raw !== "object" || Array.isArray(raw)) throw new Error(`${name} takes a point such as ${EXAMPLE}, not ${shown(raw)}`);
   for (const member of Object.keys(raw)) if (!MEMBERS.includes(member)) throw new Error(`${name} has ${cutJson(member, 60)}, which it does not take; it takes ${names(MEMBERS)}`);
   // A member given as null is one left out.
@@ -130,11 +155,11 @@ function readPoint(raw, i, name, time) {
   return { i, name, at, x, y, w, h, hold: raw.hold === true, close: given("close") ? readClose(raw.close, `${name}'s close`) : null };
 }
 
-// The points, as given: one object, or a list of up to 40. Each keeps its
+// The points, as given: one object or text, or a list of up to 40. Each keeps its
 // place in the list from 1 (`i`), which the words and the refusals name it
 // by.
 function readFocus(raw, time) {
-  if (!Array.isArray(raw) && (raw === null || typeof raw !== "object")) throw new Error(`focus takes a point such as ${EXAMPLE}, or a list of them, not ${shown(raw)}`);
+  if (typeof raw !== "string" && !Array.isArray(raw) && (raw === null || typeof raw !== "object")) throw new Error(`focus takes a point such as ${EXAMPLE}, or a list of them, not ${shown(raw)}`);
   const list = Array.isArray(raw) ? raw : [raw];
   if (!list.length) throw new Error("focus is an empty list; give at least one point");
   if (list.length > POINTS_MOST) throw new Error(`focus takes at most ${POINTS_MOST} points, and was given ${list.length}`);

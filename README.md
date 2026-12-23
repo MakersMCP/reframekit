@@ -245,6 +245,8 @@ A point says what to look at from its second on, within its shot. The first one 
 - `close` sets how large the window is for that point, and as an option of its own for all of them: `medium` (the default) lets the thing fill about a third of the window, `near` about 60%, `wide` takes the largest window of the shape, and a number is the window's height in lines of the video, 16 at least, such as 480. The window holds the whole thing with some room around it wherever a window of the shape can, and is not made smaller than what is drawn 4 times as large as filmed. In a small video the largest window can be drawn larger than that already, and then it is the one taken. The run says where that changed what you asked for.
 - `steady` says how calmly the window moves: the seconds it smooths over, 0.2 to 3 (default 0.6).
 
+A point can also be one text, for a tool that takes no objects: its second and its place, then its size, `hold` and `close` where it has them. `"focus": ["3 670,511", "7.3 1420,560 90x210", "12 960,300 hold wide"]` is the list above.
+
 A shot without a point is planned as without `focus`, and nothing is looked for again after a cut, so give a point for each shot the thing is in.
 
 ## Move a window

@@ -89,7 +89,7 @@ test("focus takes a point or a list of up to 40, and each refusal says what to g
   const other = (more) => [P, { ...P, at: 3, ...more }];
   const without = (member) => [P, Object.fromEntries(Object.entries({ ...P, at: 3 }).filter(([name]) => name !== member))];
   for (const [focus, said] of [
-    ["ball", 'focus takes a point such as {"at": 2, "x": 1400, "y": 620}, or a list of them, not "ball"'],
+    [7, 'focus takes a point such as {"at": 2, "x": 1400, "y": 620}, or a list of them, not 7'],
     [null, 'focus takes a point such as {"at": 2, "x": 1400, "y": 620}, or a list of them, not null'],
     [[7], 'focus 1 takes a point such as {"at": 2, "x": 1400, "y": 620}, not 7'],
     [[], "focus is an empty list; give at least one point"],
@@ -130,6 +130,41 @@ test("focus takes a point or a list of up to 40, and each refusal says what to g
   assert.deepEqual([".5", "0.5", " 2 s ", "1.25S", 3].map((steady) => build(readObject({ video: "film.mp4", focus: P, steady })).steady), [0.5, 0.5, 2, 1.25, 3]);
   const taken = build(readObject({ video: "film.mp4", focus: P, close: "480", steady: "0.8s", look: ["1:05", 3] }));
   assert.deepEqual([taken.close, taken.steady, taken.look], [480, 0.8, [3, 65]]);
+});
+
+test("a point can be one text, as a tool gives it that takes no objects: its second and place, then its size, hold and close, or the JSON a run prints", () => {
+  const same = (text, object) => assert.deepEqual(points([text, { at: 11, x: 9, y: 9 }]), points([object, { at: 11, x: 9, y: 9 }]), JSON.stringify(text));
+  same("2 1400,620", P);
+  same("  2s 1400 , 620 ", P);
+  same("1:05.5 14.25,6", { at: 65.5, x: 14.3, y: 6 });
+  same("7.3 1420,560 90x210", { at: 7.3, x: 1420, y: 560, w: 90, h: 210 });
+  same("0 640,360 hold wide", { at: 0, x: 640, y: 360, hold: true, close: "wide" });
+  same("10.7 689,314 54x104 HOLD Near", { at: 10.7, x: 689, y: 314, w: 54, h: 104, hold: true, close: "near" });
+  same("3 670,511 480", { at: 3, x: 670, y: 511, close: 480 });
+  same('{"at": 3, "x": 670, "y": 511, "hold": true}', { at: 3, x: 670, y: 511, hold: true });
+  assert.deepEqual(points("2 1400,620"), points(P), "alone as in a list");
+  // The README's list in both ways.
+  assert.deepEqual(points(["3 670,511", "7.3 1420,560 90x210", "12 960,300 hold wide"]), points([{ at: 3, x: 670, y: 511 }, { at: 7.3, x: 1420, y: 560, w: 90, h: 210 }, { at: 12, x: 960, y: 300, hold: true, close: "wide" }]));
+  const how = 'takes a second and a place, such as "2 1400,620", then the thing\'s size, hold and close where it has them, as in "10.7 689,314 54x104 near" or "0 640,360 hold wide", not ';
+  for (const text of ["ball", "", "3", "3 670 511", "3,670,511", "3 670,511 10x", "3 670,511 near hold", "3 670,511 hold hold", "3 670,511 follow", "{", '{"at": 3', "3 670,511\0"]) {
+    assert.throws(() => points([P, text]), { message: `focus 2 ${how}${JSON.stringify(text)}` }, text);
+  }
+  // What the text holds is judged as the same point given as an object is.
+  for (const [text, said] of [
+    ["3 0.5,0.4", "focus is at 0.5, 0.4, which looks like shares of the picture; give pixels, as look.png's ruler shows them"],
+    ["3 1..2,4", 'focus\'s x takes a number, not "1..2"'],
+    ["1:2:3:4 5,6", "focus's at takes a time such as 30, 30.5s or 1:05, not 1:2:3:4"],
+    ["3 670,511 90x3", "focus's w and h are at least 4 pixels"],
+    ["3 670,511 8", "focus's close takes wide, medium, near or the window's height in lines, 16 at least, such as 480, not \"8\""],
+    ['{"at": 3, "x": 670}', 'focus has no "y": the pixels from the top'],
+    ['{"at": 3, "x": 670, "y": 5, "zoom": 2}', 'focus has "zoom", which it does not take; it takes at, x, y, w, h, hold and close'],
+  ]) assert.throws(() => points(text), { message: said }, text);
+  // A long one is refused at once, cut, and never read as JSON.
+  for (const long of [`3 670,511${" ".repeat(1e6)}x`, `{"at": 3, "x": ${"9".repeat(1e6)}}`, `${"1".repeat(1e6)} 5,6`]) {
+    const before = process.cpuUsage().user;
+    assert.throws(() => points([long]), (err) => /^focus 1 takes a second and a place/.test(err.message) && err.message.length < 400);
+    assert.ok(process.cpuUsage().user - before < 1e6, "a long text takes no time");
+  }
 });
 
 test("the command line takes --look, and says of --focus that points go in the parameters", () => {

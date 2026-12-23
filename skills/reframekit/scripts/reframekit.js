@@ -103,6 +103,8 @@ its picture, in pixels as look.png's ruler counts them. What is there is
 followed from that second on, back to the start of its shot too, to the
 shot's end or the next point. "w" and "h" give its size, x and y its
 middle; "hold": true stays on the place; "close" is that point's own.
+A point can be one text too, "2 1400,620", with its size, hold and close
+after it where it has them: "7.3 1420,560 90x210 near", "0 640,360 hold".
 followed.png shows what was followed: where it went wrong, give one more
 point there and look again.
 
