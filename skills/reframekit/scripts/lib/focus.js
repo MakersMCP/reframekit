@@ -20,10 +20,12 @@
 //              false), and how many smaller ones were left out
 //
 //   scene      one shot: { info, name, work, shot: { n, start, end },
-//              picture, times, rate, log }. The shot starts where the fade
-//              into it is over, `picture` is what is inside black bars,
-//              `times` holds every frame's second, or is null where no
-//              frame has one, and `rate` comes from looksFor().
+//              picture, times, keyTimes, rate, log }. The shot starts where
+//              the fade into it is over, `picture` is what is inside black
+//              bars, `times` holds every frame's second, or is null where
+//              no frame has one, await keyTimes() gives those of the key
+//              frames, or null where they are not known, and `rate` comes
+//              from looksFor().
 //   points     [{ i, at, x, y, w, h, hold }] of that shot by second, i as
 //              given from 1, w and h both null where none were given
 //   still      whether the camera stood still, null where no frame was read
@@ -561,9 +563,9 @@ function windowOver({ shot, turns, widths, geo, picture, steady, times }) {
 
 // What the eyes get of a shot: it starts once the fade from the shot before
 // is over.
-function sceneOf(shot, { info, name, work, picture, times = null, rate = null, log = () => {} }) {
+function sceneOf(shot, { info, name, work, picture, times = null, keyTimes = null, rate = null, log = () => {} }) {
   const fade = Math.min(shot.fade || 0, Math.max(0, shot.end - shot.start - 0.2));
-  return { info, name, work, shot: { n: shot.n, start: r3(shot.start + fade), end: shot.end }, picture, times, rate, log };
+  return { info, name, work, shot: { n: shot.n, start: r3(shot.start + fade), end: shot.end }, picture, times, keyTimes, rate, log };
 }
 
 // The shot a point is in: the last one that starts by its second. One read
@@ -587,7 +589,7 @@ function onFrames(points, scene, times) {
 // Every shot that holds a point gets windows on what its points name; the
 // others keep those they have. `eyes` is what follows and finds things, the
 // kit's own two modules but in a test.
-async function focusShots({ points, close = "medium", steady = 0.6, info, name, work, picture, shots, shapes, places, times = null, log = () => {}, eyes = null }) {
+async function focusShots({ points, close = "medium", steady = 0.6, info, name, work, picture, shots, shapes, places, times = null, keyTimes = null, log = () => {}, eyes = null }) {
   for (const p of points) {
     if (p.x < picture.x || p.y < picture.y || p.x > picture.x + picture.w || p.y > picture.y + picture.h) throw new Error(`${p.name} is at ${p.x}, ${p.y}, in the black bars; the picture goes from ${picture.x}, ${picture.y} to ${picture.x + picture.w}, ${picture.y + picture.h}`);
   }
@@ -607,7 +609,7 @@ async function focusShots({ points, close = "medium", steady = 0.6, info, name, 
       out.push(shot);
       continue;
     }
-    const scene = sceneOf(shot, { info, name, work, picture, times, rate, log });
+    const scene = sceneOf(shot, { info, name, work, picture, times, keyTimes, rate, log });
     const { kept, left } = onFrames(own[n], scene, times);
     const followed = kept.filter((p) => !p.hold);
     if (followed.length) log(`Following focus ${names(followed.map((p) => p.i))} in shot ${shot.n} (${shot.start.toFixed(2)} to ${shot.end.toFixed(2)} s)`);
@@ -829,12 +831,12 @@ const isApart = (shot) => Object.values(shot.windows).some((w) => w && w.apart);
 // and on from page to page. Whether the camera stands still there is for the
 // eyes to say: the reading's own flag for a camera that moves (analyze.js) is
 // set in a flat picture that one thing crosses, and not in a slow pan.
-async function lookAt(pages, { info, name, work, picture, times = null, log = () => {}, eyes = null }) {
+async function lookAt(pages, { info, name, work, picture, times = null, keyTimes = null, log = () => {}, eyes = null }) {
   const { thingsAt } = eyes || require("./things");
   let n = 0;
   const out = [];
   for (const page of pages) {
-    const scene = sceneOf(page.shot, { info, name, work, picture, times, log });
+    const scene = sceneOf(page.shot, { info, name, work, picture, times, keyTimes, log });
     const find = () => thingsAt(scene, page.at);
     // What the system killed, as when memory runs out, is done once more, as
     // a frame of the sheet is (sheet.js grabAll()).

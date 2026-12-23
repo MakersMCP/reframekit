@@ -10,7 +10,7 @@
 
 const fs = require("node:fs");
 const path = require("node:path");
-const { checkTools, probe, measureLength, pickEncoder, stopAll, sameGiven, withGiven, unindexed, readableCopy, gapsOf, frameTimes, ratesOf } = require("./ffmpeg");
+const { checkTools, probe, measureLength, pickEncoder, stopAll, sameGiven, withGiven, unindexed, readableCopy, gapsOf, packetTimes, frameTimes, ratesOf } = require("./ffmpeg");
 const { analyze } = require("./analyze");
 const { shotsOf, planWindows, coverTime, cropJson, readCrop, changes, shapesFor } = require("./plan");
 const { parseCuts, timelineFor, stepsFor, readSteps, brandColor, normHex } = require("./hints");
@@ -610,6 +610,19 @@ async function reframed(video, options) {
     let focus = null;
     let seen = [];
     let times = null;
+    // The list of the picture's packets, made once, where something first asks
+    // for it. The key frames in it spare a long shot readings (things.js
+    // sampled()), and a list that fails leaves only them unknown.
+    let listed = null;
+    const packets = () => (listed = listed || packetTimes(info, video));
+    const keyTimes = async () => {
+      try {
+        return (await packets()).keys;
+      } catch (err) {
+        if (!err.unlisted) throw err;
+        return null;
+      }
+    };
     if (given) {
       ({ picture, shots, cover } = given);
       if (options.cover !== undefined) cover = r3(Math.min(info.duration, options.cover));
@@ -640,8 +653,8 @@ async function reframed(video, options) {
       log(`${shots.length} ${shots.length === 1 ? "shot" : "shots"}`);
       shots = planWindows(data, shots, shapes, { mode: mode === "fit" ? "follow" : mode, presses: steps && !steps.ignored ? steps.presses : [], box: steps && !steps.ignored ? steps.box : null });
       if (options.focus) {
-        times = await frameTimes(info, video);
-        ({ shots, focus, seen } = await focusShots({ points: options.focus, close: options.close, steady: options.steady, info, name: video, work, picture, shots, shapes, places, times, log, eyes: options.eyes }));
+        times = await frameTimes(info, video, await packets());
+        ({ shots, focus, seen } = await focusShots({ points: options.focus, close: options.close, steady: options.steady, info, name: video, work, picture, shots, shapes, places, times, keyTimes, log, eyes: options.eyes }));
       }
       cover = options.cover !== undefined ? r3(Math.min(info.duration, options.cover)) : coverTime(data, shots, info.duration);
     }
@@ -669,7 +682,7 @@ async function reframed(video, options) {
     const looking = options.look || (!given && mode === "follow") ? pagesFor({ shots, look: options.look, plan: Boolean(options.plan), seen, held, fps: v.fps }) : { pages: [], rest: 0 };
     if (looking.pages.length) {
       log(`Drawing ${looking.pages.map((p) => p.file).join(", ")}`);
-      looks = await lookAt(looking.pages, { info, name: video, work, picture, times, log, eyes: options.eyes });
+      looks = await lookAt(looking.pages, { info, name: video, work, picture, times, keyTimes, log, eyes: options.eyes });
       for (const page of await drawLooks({ info, pages: looks, work, held: held ? held.from : null })) fs.writeFileSync(path.join(sure(stage), page.file), page.png, NEW);
     }
     if (!given && mode === "follow") notes.push(...apartWords(shots, looks, focus ? focus.shots.map((s) => s.shot) : []));
@@ -751,7 +764,7 @@ async function reframed(video, options) {
     const fps = outputRate(v, options.fps);
     const lufs = options.lufs === undefined ? -14 : options.lufs;
     // When each frame of the video is shown, where a window has to know.
-    if (!times && mode !== "fit" && Object.keys(shapes).some((key) => changes(shots, key))) times = await frameTimes(info, video);
+    if (!times && mode !== "fit" && Object.keys(shapes).some((key) => changes(shots, key))) times = await frameTimes(info, video, await packets());
     const ctx = { info, picture, shots, mode, pad, seconds: options.seconds, trim: options.trim !== false, lufs, fps, cover, work, log, version, held, times };
     const jobs = jobsFor(places, ctx);
     const holding = held ? heldNote(path.basename(video), held, jobs) : null;

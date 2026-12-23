@@ -13,7 +13,7 @@
 
 const fs = require("node:fs");
 const path = require("node:path");
-const { mustRun, openVideo, fromOrigin, seekTo, shownPicture } = require("./ffmpeg");
+const { mustRun, openVideo, fromOrigin, seekTo, together, shownPicture } = require("./ffmpeg");
 const { wayIn, turn } = require("./folder");
 
 const clamp = (x, lo, hi) => (x < lo ? lo : x > hi ? hi : x);
@@ -142,6 +142,23 @@ async function piped(args, size, take, what, work) {
   return n;
 }
 
+// The end of a graph that writes down when each frame that came through it is
+// shown, `noted`, and what it wrote once ffmpeg has ended, `seconds()`, which
+// takes the file away: in microseconds, as the graph counts (counted()), since
+// the seconds beside them have six digits in some versions, so not a frame's
+// length past the ten thousandth.
+let readings = 0;
+function notes(work) {
+  const note = `looks-${++readings}.txt`;
+  const seconds = () => {
+    const file = path.join(wayIn(work), note);
+    const list = fs.existsSync(file) ? [...fs.readFileSync(file, "latin1").matchAll(/^frame:\d+ +pts:(-?\d+)/gm)].map((m) => Number(m[1])) : [];
+    fs.rmSync(file, { force: true });
+    return list;
+  };
+  return { noted: `metadata=mode=delete,metadata=mode=add:key=rk:value=1,metadata=mode=print:file=${note}`, seconds };
+}
+
 // The frames of one stretch, shown at or after `from` and before `to`, each
 // given to take(bytes, n), of one part of the picture at one pixel for k.
 // Returns the seconds they are shown at, as ffmpeg noted them. Without `take`
@@ -149,22 +166,16 @@ async function piped(args, size, take, what, work) {
 // that would else be given some of a varying rate twice and others not at
 // all: a thousand seconds apart, so that none is on for longer than its turn,
 // which has it given twice as well.
-let readings = 0;
 async function readFrames({ info, work, name }, { from, to, part = wholeOf(info), k = 1 }, take = null) {
-  const note = `looks-${++readings}.txt`;
+  const { noted, seconds } = notes(work);
   const what = `Reading ${name} from ${Math.max(0, from).toFixed(2)} to ${to.toFixed(2)} s`;
-  const noted = `metadata=mode=delete,metadata=mode=add:key=rk:value=1,metadata=mode=print:file=${note}`;
   const size = sizeAt(part, k);
   let n = 0;
   if (take) n = await piped([...reading(info, from), `${counted(info)},${within(from, to)},${shrunk(info, part, size)},${noted},setpts=1000*N/TB`, "-r", "1/1000"], size, take, what, work);
   else await mustRun(["-nostats", ...reading(info, from), `${counted(info)},${within(from, to)},${noted}`, "-f", "null", "-"], what, { cwd: work });
-  const file = path.join(wayIn(work), note);
-  // In microseconds (counted()): the seconds beside them have six digits in
-  // some versions, so not a frame's length past the ten thousandth.
-  const notes = fs.existsSync(file) ? [...fs.readFileSync(file, "latin1").matchAll(/^frame:\d+ +pts:(-?\d+)/gm)].map((m) => Number(m[1])) : [];
-  fs.rmSync(file, { force: true });
-  if (take && notes.length !== n) throw new Error(`${what} failed: it gave ${n} frames and noted ${notes.length}, as when the disk or the quota is full`);
-  return Float64Array.from(notes, (n) => n / 1e6);
+  const at = seconds();
+  if (take && at.length !== n) throw new Error(`${what} failed: it gave ${n} frames and noted ${at.length}, as when the disk or the quota is full`);
+  return Float64Array.from(at, (n) => n / 1e6);
 }
 
 // One frame, the first at or after `at`, or null when there is none.
@@ -176,6 +187,28 @@ async function readFrame({ info, work, name }, at, { part = wholeOf(info), k = 1
   return picture;
 }
 
+// The first frame at or after each of the seconds `ats`, rising, [{ t, picture
+// }] without those there is none for: in one reading, from the key frame before
+// the first of them (ffmpeg.js together()). A frame comes through where one of
+// them has come and no frame from it on has yet, and past the last of them each
+// does, as one that is on for long can be the first for several: so many frames
+// as there are seconds have then come soon after it, and the reading ends.
+async function readFirsts({ info, work, name }, ats, { k }) {
+  const whole = wholeOf(info);
+  const size = sizeAt(whole, k);
+  const starts = ats.map((at) => Number(Math.max(0, at).toFixed(6).replace(".", "")));
+  const last = starts.length - 1;
+  const turns = starts.map((from, i) => `gte(pts,${from})${i < last ? `*not(gte(prev_selected_pts,${from}))` : ""}`).join("+");
+  const { noted, seconds } = notes(work);
+  const what = `Taking the frames from ${ats[0].toFixed(2)} to ${ats[last].toFixed(2)} s of ${name}`;
+  const pictures = [];
+  const take = (bytes) => void pictures.push(placed(Uint8Array.from(bytes), whole, size));
+  await piped(["-threads", "2", ...reading(info, ats[0]), `${counted(info)},select='${turns}',${shrunk(info, whole, size)},${noted},setpts=1000*N/TB`, "-r", "1/1000", "-frames:v", String(ats.length)], size, take, what, work);
+  const shown = seconds();
+  if (shown.length < pictures.length) throw new Error(`${what} failed: it gave ${pictures.length} frames and noted ${shown.length}, as when the disk or the quota is full`);
+  return ats.map((t, i) => ({ t, picture: pictures[shown.findIndex((at) => at >= starts[i])] })).filter((s) => s.picture);
+}
+
 // ─── the empty picture ─────────────────────────────────────────────────────
 
 const SAMPLES = 15;
@@ -184,8 +217,9 @@ const SAMPLES = 15;
 const SAMPLE_BYTES = 64e6;
 
 // Frames spread evenly over the shot, [{ t, picture }]. One reading of a shot
-// of up to 20 s, and one short one for each frame of a longer shot, four at
-// once, or two where a frame is over 8 megapixels.
+// of up to 20 s. Of a longer one, one short one for each frame, or for those in
+// a row with no key frame between them (ffmpeg.js together()), four at once, or
+// two where a frame is over 8 megapixels.
 async function sampled(scene) {
   const { info, shot, name, work } = scene;
   const whole = wholeOf(info);
@@ -195,13 +229,16 @@ async function sampled(scene) {
   const at = Array.from({ length: SAMPLES }, (_, i) => shot.start + ((i + 0.5) * long) / SAMPLES);
   const list = [];
   if (long > 20) {
-    const rest = [...at];
+    const rest = together(at, scene.keyTimes ? await scene.keyTimes() : null);
     let failed = null;
     const grab = async () => {
       while (rest.length) {
-        const t = rest.shift();
-        const picture = await readFrame(scene, t, { k });
-        if (picture) list.push({ t, picture });
+        const ats = rest.shift();
+        if (ats.length > 1) list.push(...(await readFirsts(scene, ats, { k })));
+        else {
+          const picture = await readFrame(scene, ats[0], { k });
+          if (picture) list.push({ t: ats[0], picture });
+        }
       }
     };
     // Once one fails no other starts, and it is thrown when all have ended.
@@ -651,4 +688,4 @@ async function thingsAt(scene, at) {
   return { still: true, more: Math.max(0, things.length - LISTED), things: things.slice(0, LISTED).map(({ box: [x1, y1, x2, y2] }) => ({ x: Math.round((x1 + x2) / 2), y: Math.round((y1 + y2) / 2), w: Math.round(x2 - x1), h: Math.round(y2 - y1) })) };
 }
 
-module.exports = { clamp, pictureOf, differs, lightOf, wholeOf, sizeAt, placed, fpsOf, early, framesOf, readFrames, readFrame, eachPart, emptyPicture, partsAt, thingsAt };
+module.exports = { clamp, pictureOf, differs, lightOf, wholeOf, sizeAt, placed, fpsOf, early, framesOf, readFrames, readFrame, eachPart, sampled, emptyPicture, partsAt, thingsAt };

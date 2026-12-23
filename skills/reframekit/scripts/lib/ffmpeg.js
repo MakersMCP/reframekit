@@ -818,6 +818,25 @@ function seekTo(info, at) {
   return seek < SEEK_LEAST ? [] : ["-noaccurate_seek", "-ss", seek.toFixed(3)];
 }
 
+// Which of the seconds `list`, rising, one reading takes: [[at, ...], ...].
+// Those in a row with no key frame between them go together, as each would
+// start at the same key frame and decode all that the one before did. A video
+// with one key frame, as a browser records it, was decoded from its start for
+// each of them. By itself goes each where the key frames are not known: no
+// `keys` (packetTimes()), or none in it.
+function together(list, keys) {
+  if (!keys || !keys.length) return list.map((at) => [at]);
+  const out = [];
+  let k = 0;
+  for (const at of list) {
+    const before = k;
+    while (k < keys.length && keys[k] <= at) k++;
+    if (out.length && k === before) out[out.length - 1].push(at);
+    else out.push([at]);
+  }
+  return out;
+}
+
 // The picture at the size it is shown, in square pixels, a frame of
 // another size scaled to it; `how` adds scale's own options.
 const shownPicture = (info, how = "") => `scale=${info.video.displayWidth}:${info.video.displayHeight}${how},setsar=1`;
@@ -927,31 +946,35 @@ async function gapsOf(info, name = info.file) {
   return { picture: picture.found, sound, fps: total > 0 && picture.most > 0 ? { avg: kept.length / total, base: 1 / picture.most } : null };
 }
 
-// When each frame of the picture is shown, in seconds from the video's
-// origin, rising: what a window that moves is asked for by, since a file at
-// 30 frames a second made of a video at 20 shows most frames at another
-// moment than their own. The times are those the filter graph counts by:
+// What ffprobe's list of the picture's packets says, in seconds from the
+// video's origin, rising: `times`, when each frame is shown, and `keys`, when
+// each key frame is, those before the origin too: in a part cut out of a
+// longer video without encoding it again the first one lies there, often the
+// only one. The times are those the filter graph counts by:
 // setpts takes the origin off and drops what is left under a tick of the
 // file's own clock, so they are counted in ticks here too, not in the six
 // digits ffprobe prints, which put every second frame one place off in a
-// video whose start is no whole number of microseconds. Where a packet states
-// no time, as in an AVI or an MPEG-PS with B-frames, the frames are read
-// instead (notedTimes()). null when none has a time there either. ffprobe
-// lists the packets through run(), as in gapsOf(), and a list that fails
-// stops the run with how ffprobe ended.
-async function frameTimes(info, name = info.file) {
+// video whose start is no whole number of microseconds. Both are null where a
+// packet states no time, as in an AVI or an MPEG-PS with B-frames, or where
+// there is none. ffprobe lists the packets through run(), as in gapsOf(), and
+// a list that fails stops the run with how ffprobe ended; the error of one
+// that no signal stopped is `unlisted`, for who can do without the list.
+async function packetTimes(info, name = info.file) {
   const ticks = [];
+  const keyTicks = [];
   let timeless = 0;
   let clockRate = null;
   const take = (line) => {
     const text = line.trim();
     const rate = /^(\d+)\/(\d+)/.exec(text);
     if (rate) clockRate = Number(rate[1]) / Number(rate[2]);
-    else if (/^-?\d+/.test(text)) ticks.push(Number.parseInt(text, 10));
-    else if (text) timeless++;
+    else if (/^-?\d+/.test(text)) {
+      ticks.push(Number.parseInt(text, 10));
+      if (text.includes(",K")) keyTicks.push(ticks[ticks.length - 1]);
+    } else if (text) timeless++;
   };
   let rest = "";
-  const r = await run(["-v", "error", "-select_streams", String(info.video.index), "-show_entries", "packet=pts:stream=time_base", "-of", "csv=p=0", ...opening(info)], {
+  const r = await run(["-v", "error", "-select_streams", String(info.video.index), "-show_entries", "packet=pts,flags:stream=time_base", "-of", "csv=p=0", ...opening(info)], {
     tool: ffprobePath(),
     held: info.held,
     onStdout: (chunk) => {
@@ -965,13 +988,33 @@ async function frameTimes(info, name = info.file) {
     const what = `Reading when the frames of ${name} are shown: ffprobe`;
     if (stops(r.signal)) throw Object.assign(new Error(`${what} ${endedBy(r.signal)}`), { stopped: r.signal });
     const said = r.signal ? "" : reasonIn(r.stderr, [info.held ? info.held.at : path.resolve(info.file), info.file]);
-    throw new Error(`${what} ${r.signal ? endedBy(r.signal) : `failed${said ? `: ${said}` : ""}`}`);
+    throw Object.assign(new Error(`${what} ${r.signal ? endedBy(r.signal) : `failed${said ? `: ${said}` : ""}`}`), { unlisted: true });
   }
+  if (timeless || !ticks.length || !(clockRate > 0)) return { times: null, keys: null };
   const off = Math.round(SHIFT / clockRate) - Number(fromOrigin(info)) / clockRate;
-  const times = (timeless || !ticks.length || !(clockRate > 0) ? Float64Array.from(await notedTimes(info, name)) : Float64Array.from(ticks, (n) => Math.trunc(n + off) * clockRate)).sort();
+  const seconds = (list) => Float64Array.from(list, (n) => Math.trunc(n + off) * clockRate);
+  return { times: rising(seconds(ticks)), keys: seconds(keyTicks).sort() };
+}
+
+// A list of seconds in order, each once, from the video's origin on.
+function rising(list) {
+  const times = list.sort();
   let kept = 0;
   for (const t of times) if (t >= 0 && (kept === 0 || t > times[kept - 1])) times[kept++] = t;
-  return kept ? times.slice(0, kept) : null;
+  return times.slice(0, kept);
+}
+
+// When each frame of the picture is shown, in seconds from the video's
+// origin, rising: what a window that moves is asked for by, since a file at
+// 30 frames a second made of a video at 20 shows most frames at another
+// moment than their own. They come from the list of its packets, `listed`
+// where the run has it already (packetTimes()). Where that states none the
+// frames are read instead (notedTimes()). null when none has a time there
+// either.
+async function frameTimes(info, name = info.file, listed = null) {
+  const { times } = listed || (await packetTimes(info, name));
+  const own = times || rising(Float64Array.from(await notedTimes(info, name)));
+  return own.length ? own : null;
 }
 
 // The same from the frames themselves, each read once, as ffmpeg's metadata
@@ -1013,4 +1056,4 @@ function pickEncoder() {
   return encoder;
 }
 
-module.exports = { MISSING, ffmpegPath, ffprobePath, checkTools, unanswered, run, mustRun, unfinished, SHORT_FILE, sameGiven, withGiven, opening, probe, measureLength, pickEncoder, rational, ratesOf, lastLine, ownLines, saidBy, unsaid, failure, refusal, endedBy, stops, stopAll, stoppedLately, openVideo, fromOrigin, seekTo, shownPicture, SHIFT, unindexed, readableCopy, gapsOf, frameTimes };
+module.exports = { MISSING, ffmpegPath, ffprobePath, checkTools, unanswered, run, mustRun, unfinished, SHORT_FILE, sameGiven, withGiven, opening, probe, measureLength, pickEncoder, rational, ratesOf, lastLine, ownLines, saidBy, unsaid, failure, refusal, endedBy, stops, stopAll, stoppedLately, openVideo, fromOrigin, seekTo, shownPicture, SHIFT, unindexed, readableCopy, gapsOf, packetTimes, together, frameTimes };

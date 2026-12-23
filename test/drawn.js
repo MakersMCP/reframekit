@@ -11,7 +11,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { spawn } = require("node:child_process");
-const { probe, frameTimes } = require("../skills/reframekit/scripts/lib/ffmpeg");
+const { probe, packetTimes, frameTimes } = require("../skills/reframekit/scripts/lib/ffmpeg");
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "reframekit-drawn-"));
 process.on("exit", () => fs.rmSync(dir, { recursive: true, force: true }));
@@ -397,7 +397,9 @@ async function film(file, scene, how = []) {
 async function sceneOf(file, more = {}) {
   const info = more.info || probe(file);
   const { displayWidth: w, displayHeight: h, fps } = info.video;
-  return { info, name: path.basename(file), work: fs.mkdtempSync(path.join(dir, "work-")), shot: { n: 1, start: 0, end: info.duration }, picture: { x: 0, y: 0, w, h }, times: await frameTimes(info), rate: Math.min(30, fps), log: () => {}, ...more };
+  const name = path.basename(file);
+  const listed = await packetTimes(info, name);
+  return { info, name, work: fs.mkdtempSync(path.join(dir, "work-")), shot: { n: 1, start: 0, end: info.duration }, picture: { x: 0, y: 0, w, h }, times: await frameTimes(info, name, listed), keyTimes: async () => listed.keys, rate: Math.min(30, fps), log: () => {}, ...more };
 }
 
 module.exports = { dir, shoot, film, dice, way, walks, sceneOf };

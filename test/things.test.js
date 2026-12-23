@@ -8,11 +8,12 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const test = require("node:test");
+const { spawn, spawnSync } = require("node:child_process");
 const { probe, readableCopy } = require("../skills/reframekit/scripts/lib/ffmpeg");
-const { emptyPicture, thingsAt, readFrames, readFrame, placed, sizeAt } = require("../skills/reframekit/scripts/lib/things");
+const { emptyPicture, thingsAt, sampled, readFrames, readFrame, placed, sizeAt } = require("../skills/reframekit/scripts/lib/things");
 const { follow } = require("../skills/reframekit/scripts/lib/track");
 const { dir, film, way, walks, sceneOf } = require("./drawn");
-const { ffmpeg, knows } = require("./helpers");
+const { CLI, ffmpeg, knows, cli, runParams, outDir } = require("./helpers");
 
 const grass = { kind: "grass", seed: 4 };
 const wide = { kind: "street", seed: 6, width: 1100, height: 520 };
@@ -223,4 +224,192 @@ test("the empty picture of a shot is made once for the pages and the follower, a
   assert.equal(first.times.length, 15);
   assert.ok(first.times.every((t, i) => t > (first.times[i - 1] || 0) && t < 2));
   assert.ok(next.times.every((t) => t > 2 && t < 4));
+});
+
+// ─── the readings of a long shot ───────────────────────────────────────────
+
+// A video of 60 s, 10 frames a second, with a square that moves and some
+// grain, and key frames where `how` puts them.
+const ONE_KEY = ["-g", "100000", "-keyint_min", "100000", "-sc_threshold", "0"];
+const X264 = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p"];
+function long(name, how, { size = "160x90", rate = 10, seconds = 60, shown = "null" } = {}) {
+  const file = path.join(dir, name);
+  if (!fs.existsSync(file)) ffmpeg(["-f", "lavfi", "-i", `color=c=0x406080:s=${size}:r=${rate}:d=${seconds}`, "-f", "lavfi", "-i", `color=c=white:s=20x30:r=${rate}:d=${seconds}`, "-filter_complex", `[0]noise=alls=4:allf=t:all_seed=5[g];[g][1]overlay=x='60+50*sin(t/3)':y='30+20*cos(t/2)',${shown}[v]`, "-map", "[v]", ...how, file]);
+  return file;
+}
+const one = () => long("one-key.mp4", [...X264, ...ONE_KEY]);
+const each = () => long("key-a-second.mp4", [...X264, "-bf", "0", "-g", "10", "-keyint_min", "10", "-sc_threshold", "0"]);
+
+// The seconds of the 15 samples of a shot.
+const samplesOf = ({ start, end }) => Array.from({ length: 15 }, (_, i) => start + ((i + 0.5) * (end - start)) / 15);
+
+// The system's ffmpeg and ffprobe, but each start is written down first: the
+// arguments, one line a run, in `log`. `act` is shell put before the start.
+function standIns(name, { ffmpeg: act = "", ffprobe: look = "" } = {}) {
+  const bin = path.join(dir, `bin-${name}`);
+  fs.mkdirSync(bin);
+  const log = path.join(bin, "log");
+  fs.writeFileSync(log, "");
+  for (const [tool, own] of [["ffmpeg", act], ["ffprobe", look]]) {
+    const real = spawnSync("sh", ["-c", `command -v "\${${tool.toUpperCase()}_PATH:-${tool}}"`], { encoding: "utf8" }).stdout.trim();
+    fs.writeFileSync(path.join(bin, tool), `#!/bin/sh\nLOG="${log}"\nREAL="${real}"\nprintf '%s\\n' "${tool} $*" >> "$LOG"\n${own}\nexec "$REAL" "$@"\n`, { mode: 0o755 });
+  }
+  const runs = () => fs.readFileSync(log, "utf8").trim().split("\n");
+  return {
+    env: { FFMPEG_PATH: path.join(bin, "ffmpeg"), FFPROBE_PATH: path.join(bin, "ffprobe") },
+    runs,
+    // The readings of pictures things.js starts, by the second each starts
+    // at; 0 is the video's start.
+    readings: () => runs().filter((line) => /^ffmpeg .* -threads 2 .*format=yuv420p.* pipe:1$/.test(line)).map((line) => Number((/ -ss ([\d.]+) /.exec(line) || [0, 0])[1])).sort((a, b) => a - b),
+    listings: () => runs().filter((line) => /^ffprobe .*packet=pts/.test(line)).length,
+  };
+}
+// Does `work` in this process with those in the place of the system's.
+async function through(tools, work) {
+  const before = Object.fromEntries(Object.keys(tools.env).map((key) => [key, process.env[key]]));
+  Object.assign(process.env, tools.env);
+  try {
+    return await work();
+  } finally {
+    for (const [key, was] of Object.entries(before)) if (was === undefined) delete process.env[key]; else process.env[key] = was;
+  }
+}
+const posix = { skip: process.platform === "win32" };
+const planOf = (file, name, tools, more = []) => cli([file, "--for", "180x320", "--plan", ...more, "--out", outDir(name)], { env: { ...process.env, ...tools.env } });
+const near = (list, wanted, what) => assert.ok(list.length === wanted.length && list.every((t, i) => Math.abs(t - wanted[i]) < 0.02), `${what}: ${list} where ${wanted} are`);
+
+test("a plan reads the samples of a long shot in one go where no key frame lies between them, and starts again only at a sample with one before it", posix, () => {
+  // The shot is all of the video, so its samples are at 2 s and every 4 s
+  // on. Its look page takes one more frame, that of 30 s.
+  const at = samplesOf({ start: 0, end: 60 });
+  const some = long("some-keys.mp4", [...X264, "-g", "100000", "-sc_threshold", "0", "-force_key_frames", "20,40.5"]);
+  for (const [name, file, wanted] of [["one", one(), [at[0]]], ["each", each(), at], ["some", some, [at[0], at[5], at[10]]]]) {
+    const tools = standIns(`plan-${name}`);
+    const r = planOf(file, `plan-${name}`, tools);
+    assert.equal(r.status, 0, r.stderr);
+    near(tools.readings(), [...wanted, 30].sort((a, b) => a - b), name);
+    assert.equal(tools.listings(), 1, name);
+  }
+});
+
+test("the packets of a video are listed once at most: not at all for a plan whose shots are 20 s and shorter, and once where focus, the samples and the look pages all need them", posix, () => {
+  const short = standIns("list-short");
+  assert.equal(planOf(one(), "list-short", short, ["--cuts", "20,40"]).status, 0);
+  assert.equal(short.listings(), 0);
+  const focus = standIns("list-focus");
+  const params = { video: one(), for: "180x320", plan: true, cuts: "30", focus: { at: 40, x: 96, y: 53, w: 20, h: 30 }, out: outDir("list-focus") };
+  const r = runParams(params, { env: { ...process.env, ...focus.env } });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(focus.listings(), 1);
+});
+
+test("the samples read in one go are byte for byte the frames each had by itself, and so are their seconds: with one key frame, one a second, B-frames and open groups, a start that is not 0, frames that last longer than two samples are apart, a picture that ends before its shot, one cut out of a longer video without encoding it again, an AVI, and a copy of an MPEG-TS", async () => {
+  // Its one key frame lies before the cut, so 6.5 s before the first frame
+  // that is shown.
+  const cut = path.join(dir, "cut.mp4");
+  ffmpeg(["-ss", "6.5", "-i", one(), "-c", "copy", cut]);
+  const files = [
+    ["one", one(), 1],
+    ["each", each(), 15],
+    ["bframes", long("bframes.mp4", [...X264, "-bf", "3", "-b_strategy", "0", "-g", "130", "-sc_threshold", "0", "-x264-params", "open-gop=1"]), 5],
+    ["late", long("late-key.mkv", [...X264, ...ONE_KEY, "-output_ts_offset", "7"]), 1, { shot: { n: 1, start: 0, end: 60 } }],
+    ["slow", long("slow.mp4", [...X264, ...ONE_KEY], { shown: "fps=1/9" }), 1],
+    ["ends", one(), 1, { shot: { n: 1, start: 10, end: 90 } }],
+    ["middle", one(), 1, { shot: { n: 2, start: 31.23, end: 55.71 } }],
+    ["cut", cut, 1],
+    // Its packets state no time, so its key frames are not known.
+    ["avi", long("b.avi", ["-c:v", "mpeg4", "-q:v", "3", "-bf", "2", "-g", "300"]), 15],
+    ["ts", long("one.ts", [...X264, ...ONE_KEY, "-output_ts_offset", "7", "-f", "mpegts"]), 1],
+  ];
+  for (const [name, file, count, more = {}] of files) {
+    if (name === "ts") more.info = await readableCopy(probe(file), fs.mkdtempSync(path.join(dir, "copy-")));
+    const scene = await sceneOf(file, more);
+    const tools = standIns(`bytes-${name}`);
+    const { k, list } = process.platform === "win32" ? await sampled(scene) : await through(tools, () => sampled(scene));
+    if (process.platform !== "win32") assert.equal(tools.readings().length, count, `${name}: ${tools.readings()}`);
+    const own = [];
+    for (const t of samplesOf(scene.shot)) {
+      const picture = await readFrame(scene, t, { k });
+      if (picture) own.push({ t, picture });
+    }
+    // The last frame of a slow one is shown at 54 s.
+    assert.equal(own.length, { ends: 9, slow: 13 }[name] || 15, name);
+    assert.deepEqual(list.map((s) => s.t), own.map((s) => s.t), name);
+    for (const [i, { t, picture }] of own.entries()) for (const plane of ["y", "u", "v"]) assert.ok(Buffer.compare(list[i].picture[plane], picture[plane]) === 0, `${name}: ${plane} at ${t} s`);
+    assert.deepEqual(fs.readdirSync(scene.work), [], "no notes are left in the run's folder");
+  }
+});
+
+test("a picture that changes its size and its format between two samples of one reading gives each the frame it had by itself", async () => {
+  const parts = [["320x180", "yuv420p"], ["240x136", "yuv444p"]].map(([size, format], i) => long(`part-${i}.mkv`, [...X264, "-pix_fmt", format, ...ONE_KEY], { size, seconds: 30 }));
+  const list = path.join(dir, "parts.txt");
+  fs.writeFileSync(list, parts.map((file) => `file '${file}'\n`).join(""));
+  const file = path.join(dir, "sizes.mkv");
+  ffmpeg(["-f", "concat", "-safe", "0", "-i", list, "-c", "copy", file]);
+  // As if only the first key frame were known, so that one reading goes over
+  // the change.
+  const scene = await sceneOf(file, { keyTimes: async () => Float64Array.of(0) });
+  const { k, list: got } = await sampled(scene);
+  assert.equal(got.length, 15);
+  for (const { t, picture } of got) {
+    const own = await readFrame(scene, t, { k });
+    for (const plane of ["y", "u", "v"]) assert.ok(Buffer.compare(picture[plane], own[plane]) === 0, `${plane} at ${t} s`);
+  }
+});
+
+test("where the key frames cannot be told each sample is read by itself: no list, an empty one, and a list ffprobe crashes on", posix, async () => {
+  for (const [name, keys] of [["none", null], ["unknown", async () => null], ["empty", async () => new Float64Array(0)]]) {
+    const tools = standIns(`keys-${name}`);
+    const scene = await sceneOf(one(), { keyTimes: keys });
+    assert.equal((await through(tools, () => sampled(scene))).list.length, 15);
+    assert.equal(tools.readings().length, 15, name);
+  }
+  const crash = standIns("keys-crash", { ffprobe: 'case "$*" in *packet=pts*) kill -SEGV $$;; esac' });
+  const r = planOf(one(), "keys-crash", crash);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(crash.readings().length, 16);
+  assert.equal(crash.listings(), 1);
+});
+
+test("four readings of samples go on at once at most, two of a picture over 8 megapixels, and once one fails no other starts and its failure is the one that is thrown", posix, async () => {
+  const busy = 'D="$LOG.d"; mkdir -p "$D"; : > "$D/$$"; sleep 0.3; ls "$D" | wc -l >> "$LOG.n"; "$REAL" "$@"; s=$?; rm -f "$D/$$"; exit $s';
+  const uhd = long("uhd.mp4", [...X264, "-preset", "ultrafast", "-g", "1"], { size: "3840x2160", rate: 1, seconds: 30 });
+  for (const [name, file, most] of [["small", each(), 4], ["uhd", uhd, 2]]) {
+    const scene = await sceneOf(file);
+    const tools = standIns(`busy-${name}`, { ffmpeg: busy });
+    await through(tools, () => sampled(scene));
+    const counts = fs.readFileSync(path.join(dir, `bin-busy-${name}`, "log.n"), "utf8").trim().split("\n").map(Number);
+    assert.equal(counts.length, 15, name);
+    assert.equal(Math.max(...counts), most, `${name}: ${counts}`);
+  }
+  // Key frames at 20 and 40.5 s make three readings; the second one fails.
+  const some = await sceneOf(long("some-keys.mp4", []));
+  const fails = standIns("fails", { ffmpeg: 'case "$*" in *"-ss 22"*) echo "Cannot allocate memory" >&2; exit 1;; *"-ss 42"*|*"-ss 2."*) sleep 1;; esac' });
+  await assert.rejects(through(fails, () => sampled(some)), /^Error: Taking the frames from 22\.00 to 38\.00 s of some-keys\.mp4: ffmpeg failed: Cannot allocate memory$/);
+  const first = standIns("fails-first", { ffmpeg: "echo 'Cannot allocate memory' >&2; exit 1" });
+  await assert.rejects(through(first, async () => sampled(await sceneOf(each()))), /^Error: Taking the frame at \d+\.00 s of key-a-second\.mp4: ffmpeg failed: Cannot allocate memory$/);
+  assert.equal(first.readings().length, 4);
+});
+
+test("a run stopped by a signal in the one reading of a shot's samples ends at once with its ffmpeg, and leaves nothing", posix, async () => {
+  const tools = standIns("stopped", { ffmpeg: 'case "$*" in *prev_selected_pts*) echo $$ > "$LOG.pid"; exec sleep 60;; esac' });
+  const out = outDir("stopped");
+  const child = spawn(process.execPath, [CLI, one(), "--for", "180x320", "--plan", "--out", out], { env: { ...process.env, ...tools.env }, stdio: "ignore" });
+  const ended = new Promise((resolve) => child.on("close", (code, signal) => resolve(signal || code)));
+  const pid = path.join(dir, "bin-stopped", "log.pid");
+  for (let i = 0; i < 600 && !(fs.existsSync(pid) && fs.readFileSync(pid, "utf8").trim()); i++) await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.ok(fs.existsSync(pid), "the samples are read in one go");
+  child.kill("SIGTERM");
+  assert.equal(await ended, "SIGTERM");
+  // It has gone once the system has taken in its end, a moment later.
+  const there = () => {
+    try {
+      return process.kill(Number(fs.readFileSync(pid, "utf8")), 0);
+    } catch {
+      return false;
+    }
+  };
+  for (let i = 0; i < 100 && there(); i++) await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(there(), false);
+  assert.ok(!fs.existsSync(out));
 });
