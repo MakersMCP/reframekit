@@ -983,6 +983,29 @@ test("a window that moves shows what it follows where the path has it, within a 
   }
 });
 
+test("a video that goes from padded to cropped shots and back 300 times is padded where it should be, by an expression ffmpeg 9 does not find too deep", () => {
+  const { padExpression } = require("../skills/reframekit/scripts/lib/render");
+  // Shots of two frames each, at 30 a second.
+  const shots = Array.from({ length: 600 }, (_, i) => ({ n: i + 1, start: i / 15, end: (i + 1) / 15, fade: 0, windows: { k: { mode: i % 2 ? "crop" : "pad" } } }));
+  const when = padExpression(shots, "k", { fps: 30, end: 40 });
+  // In a plain row each + lies one deeper than the one before it, and ffmpeg
+  // 9 stops at a hundred, so the longest row is what counts on any version.
+  const row = [0];
+  let [level, most] = [0, 0];
+  for (const c of when) {
+    if (c === "(") row[++level] = 0;
+    else if (c === ")") level--;
+    else if (c === "+") most = Math.max(most, ++row[level]);
+  }
+  assert.ok(most <= 3, `${most} in a row`);
+  const color = (name) => ["-f", "lavfi", "-i", `color=c=${name}:s=16x16:r=30:d=40`];
+  const r = spawnSync("ffmpeg", ["-v", "error", ...color("black"), ...color("white"), "-filter_complex", `[0:v][1:v]overlay=enable='${when}'[v]`, "-map", "[v]", "-f", "rawvideo", "-pix_fmt", "gray", "pipe:1"], { maxBuffer: 2 ** 24 });
+  assert.equal(r.status, 0, String(r.stderr));
+  const padded = Array.from({ length: r.stdout.length / 256 }, (_, k) => r.stdout[k * 256] > 128);
+  assert.equal(padded.length, 1200);
+  assert.deepEqual(padded.flatMap((shown, k) => (shown === (Math.floor(k / 2) % 2 === 0) ? [] : [k])), []);
+});
+
 test("frames whose packets state no time, as in an AVI or an MPEG-PS with B-frames, have the times ffmpeg shows them at, so a window that moves does not tremble there either", async () => {
   const { probe: kitProbe, frameTimes } = require("../skills/reframekit/scripts/lib/ffmpeg");
   // A bar that goes 8 pixels a frame, and the times of its frames as the

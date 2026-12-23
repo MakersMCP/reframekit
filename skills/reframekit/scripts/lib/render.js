@@ -265,6 +265,11 @@ function fineCrops(wins, { picture, width, height, moves }) {
   };
 }
 
+// Many terms added up, as an ffmpeg expression: in halves, each in
+// parentheses, as in a plain row every + lies one deeper than the one before
+// it, and ffmpeg 9 refuses an expression more than a hundred deep.
+const sumOf = (terms) => (terms.length < 3 ? terms.join("+") : `(${sumOf(terms.slice(0, terms.length >> 1))}+${sumOf(terms.slice(terms.length >> 1))})`);
+
 // The stretches of time, as an ffmpeg expression, when a shape's shots are
 // padded, from half a frame before the first frame that shows one so to half
 // a frame before the first that does not. A switch inside a cut's fade
@@ -285,7 +290,7 @@ function padExpression(shots, key, { fps, end, times = null }) {
     open = padded;
   }
   // A file cut off before its first padded shot has none.
-  return spans.map(([a, b]) => `gte(t,${a.toFixed(4)})*lt(t,${b.toFixed(4)})`).join("+") || "0";
+  return sumOf(spans.map(([a, b]) => `gte(t,${a.toFixed(4)})*lt(t,${b.toFixed(4)})`)) || "0";
 }
 
 const RGB_FORMATS = /^(rgb|bgr|argb|abgr|rgba|bgra|gbr|0rgb|0bgr|rgb0|bgr0|pal8|ya8|gray)/;
