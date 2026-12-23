@@ -872,7 +872,8 @@ const PASS = () => (knows("-fps_mode") ? ["-fps_mode", "passthrough"] : ["-vsync
 
 test("the first frame of a shot has that shot's window, and its padding, at 24, 25, 29.97, 30 and 60 fps, at 20 fps in a file of 30, at uneven times and where the picture starts after the sound", async () => {
   const uneven = () => ["-vf", "settb=1/90000,setpts='(N+0.35*sin(1.7*N))/30/TB'", "-enc_time_base", "1:90000", ...PASS()];
-  const late = { input: ["-f", "lavfi", "-i", "sine=f=330:r=48000:d=4", "-itsoffset", "0.018"], output: ["-map", "1:v", "-map", "0:a", "-c:a", "aac"] };
+  // An ffmpeg before 7 puts the pictures of an MP4 on a steady rate from 0 on, and one more before them here.
+  const late = { input: ["-f", "lavfi", "-i", "sine=f=330:r=48000:d=4", "-itsoffset", "0.018"], output: ["-map", "1:v", "-map", "0:a", "-c:a", "aac", ...PASS()] };
   for (const [name, rate, extra] of [["24", "24"], ["25", "25"], ["29.97", "30000/1001"], ["30", "30"], ["60", "60"], ["20 to 30", "20"], ["uneven", "30", { output: uneven() }], ["late", "30", late]]) {
     const fps = rate.split("/").reduce((a, b) => a / b);
     // Shots of about half a second, cut on a frame whose time rounds up to

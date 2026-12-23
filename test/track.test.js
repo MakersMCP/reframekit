@@ -181,17 +181,17 @@ test("what leaves the picture for half a second or more and comes back in the sa
 });
 
 test("where one may have been taken for another the doubt names a second at which the two stand clear of each other, a point there puts it right, and what was lost after it is told too", async () => {
-  // The one overtakes the other, and the point is on it as it does.
-  const [v, u] = [130, 60];
-  const scene = { ...grass, fps: 12, things: [walks(way(320 - 2.2 * v, 200, [[5, v]]), 112), walks(way(322 - 2.2 * u, 196, [[5, u]]), 109)] };
+  // The one overtakes the other, and the point is on it as it does. It is out of the picture for the last 0.6 s.
+  const [v, u, seconds] = [130, 60, 5.5];
+  const scene = { ...grass, seconds, fps: 12, things: [walks(way(320 - 2.2 * v, 200, [[seconds, v]]), 112), walks(way(322 - 2.2 * u, 196, [[seconds, u]]), 109)] };
   const { shot, scene: s, points, r } = await filmed("overtaken", scene, (q) => [pointAt(q, 26 / 12)], {}, EXACT);
   const parted = r.doubts.filter((d) => d.why === "parted");
-  assert.deepEqual([parted.length, parted[0].from, parted[1].to], [2, 0, 5], JSON.stringify(r.doubts));
+  assert.deepEqual([parted.length, parted[0].from, parted[1].to], [2, 0, seconds], JSON.stringify(r.doubts));
   const apart = (t) => Math.abs(shot.box(Math.round(t * 12), 0).x - shot.box(Math.round(t * 12), 1).x) / shot.box(Math.round(t * 12), 0).w;
   for (const d of parted) assert.ok(d.clear > d.from && d.clear < d.to && apart(d.clear) > 1.2, `${JSON.stringify(d)}: ${apart(d.clear)} widths apart`);
   assert.ok(apart(parted[0].clear) > apart(parted[0].to) && apart(parted[1].clear) > apart(parted[1].from), "it stands clearer there than where they part");
   const gone = r.doubts.find((d) => d.why === "gone");
-  assert.ok(gone && gone.from >= parted[1].from && gone.to === 5, `it walks out at the end: ${JSON.stringify(r.doubts)}`);
+  assert.ok(gone && gone.from >= parted[1].from && gone.to === seconds, `it walks out at the end: ${JSON.stringify(r.doubts)}`);
   const mended = await followed(s, [{ ...pointAt(shot, parted[0].clear), i: 1 }, { ...points[0], i: 2 }]);
   near(against(shot, mended), "with a point there");
   assert.ok(mended.joins[0].how === "met" && !mended.doubts.some((d) => d.why === "parted" && d.from < 2.1), JSON.stringify(mended));
@@ -355,7 +355,7 @@ test("a video stored sideways, one with a varying rate, one whose times start la
   const side = path.join(dir, "side.mp4");
   const flat = path.join(dir, "flat.mp4");
   ffmpeg(["-i", plain, "-vf", "transpose=2", "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", flat]);
-  ffmpeg(knows("-display_rotation") ? ["-display_rotation", "-90", "-i", flat, "-c", "copy", side] : ["-i", flat, "-c", "copy", "-metadata:s:v:0", "rotate=90", side]);
+  ffmpeg(knows("-display_rotation") ? ["-display_rotation", "-90", "-i", flat, "-c", "copy", side] : ["-i", flat, "-c", "copy", "-metadata:s:v:0", "rotate=270", side]);
   const turned = await sceneOf(side);
   assert.deepEqual([turned.info.video.displayWidth, turned.info.video.displayHeight, turned.info.video.width], [480, 270, 270]);
   await look("sideways", turned);
