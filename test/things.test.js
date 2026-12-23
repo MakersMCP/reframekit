@@ -12,7 +12,7 @@ const { probe, readableCopy } = require("../skills/reframekit/scripts/lib/ffmpeg
 const { emptyPicture, thingsAt, readFrames, readFrame, placed, sizeAt } = require("../skills/reframekit/scripts/lib/things");
 const { follow } = require("../skills/reframekit/scripts/lib/track");
 const { dir, film, way, walks, sceneOf } = require("./drawn");
-const { knows } = require("./helpers");
+const { ffmpeg, knows } = require("./helpers");
 
 const grass = { kind: "grass", seed: 4 };
 const wide = { kind: "street", seed: 6, width: 1100, height: 520 };
@@ -170,12 +170,12 @@ test("twelve things are listed at most, and how many smaller ones are not", asyn
   things.reduce((a, b) => (assert.ok(a.w * a.h >= b.w * b.h * 0.9), b));
 });
 
-test("frames come each once, with the second they are shown at, from a video whose rate varies, one whose times start late, one of 12 frames a second and one of one a second, in part or whole, full size or smaller", async () => {
+test("frames come each once, with the second they are shown at, from a video whose rate varies, one whose times start late, one of 12 frames a second, one of one a second and two AVIs of 30, whose clock ticks once a frame, in part or whole, full size or smaller", async () => {
   const scene = { width: 320, height: 180, seconds: 3, ground: grass, things: [{ kind: "ball", at: (t) => ({ x: 30 + 80 * t, y: 90, size: 40 }) }] };
-  const files = [["varies.mp4", ["-vf", "setpts='(N+floor(N/7)*4+0.3*mod(N,3))/25/TB'", ...VFR]], ["late.mkv", ["-output_ts_offset", "7"]], ["late.ts", ["-output_ts_offset", "7", "-f", "mpegts"]], ["twelve.mp4", ["-vf", "setpts=25/12*PTS", "-r", "12"]], ["slides.mp4", ["-vf", "setpts=25*PTS", "-r", "1"]]];
-  for (const [name, how] of files) {
+  const files = [["ticks.avi", [], 30], ["old.avi", ["-c:v", "mpeg4", "-q:v", "3"], 30], ["varies.mp4", ["-vf", "setpts='(N+floor(N/7)*4+0.3*mod(N,3))/25/TB'", ...VFR]], ["late.mkv", ["-output_ts_offset", "7"]], ["late.ts", ["-output_ts_offset", "7", "-f", "mpegts"]], ["twelve.mp4", ["-vf", "setpts=25/12*PTS", "-r", "12"]], ["slides.mp4", ["-vf", "setpts=25*PTS", "-r", "1"]]];
+  for (const [name, how, fps = 25] of files) {
     const file = path.join(dir, name);
-    const shot = await film(file, scene, how);
+    const shot = await film(file, { ...scene, fps }, how);
     // A run reads an MPEG-TS from a copy with an index.
     const s = await sceneOf(file, name.endsWith(".ts") ? { info: await readableCopy(probe(file), fs.mkdtempSync(path.join(dir, "copy-"))) } : {});
     assert.equal(s.times.length, shot.count, name);
@@ -196,6 +196,20 @@ test("frames come each once, with the second they are shown at, from a video who
     const one = await readFrame(s, s.times[50] - 0.002);
     assert.ok(Math.abs(ball(one) - shot.box(50).x) < 6);
     assert.equal(await readFrame(s, s.times[shot.count - 1] + 1), null);
+  }
+});
+
+test("a second past 10,000 is as exact as the first, though ffmpeg before 7.0 prints six digits of one, also where the packets of a file state none", async () => {
+  for (const [name, how] of [["hours.mp4", ["-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p"]], ["hours.avi", ["-c:v", "mpeg4", "-bf", "2"]]]) {
+    const file = path.join(dir, name);
+    ffmpeg(["-f", "lavfi", "-i", "color=c=green:s=64x36:r=4/4001:d=12003", ...how, file]);
+    const s = await sceneOf(file);
+    const near = (list, from) => list.forEach((t, i) => assert.ok(Math.abs(t - (from + i) * 1000.25) < 0.001, `${name}: ${t} where ${(from + i) * 1000.25} is`));
+    assert.ok(s.times.length >= 11, name);
+    near([...s.times], Math.round(s.times[0] / 1000.25));
+    const seconds = [...(await readFrames(s, { from: 9500, to: 11500 }))];
+    assert.equal(seconds.length, 2, name);
+    near(seconds, 10);
   }
 });
 

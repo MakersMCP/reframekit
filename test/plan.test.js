@@ -169,6 +169,20 @@ test("a flash of two or three frames is no cut either, at 30 or 60 fps, nor one 
   assert.deepEqual((await found(make("flash-between", 30, 2 / 30, { second: "0xd8c8a0" }))).cuts, [2], "two white frames between two shots");
 });
 
+test("a cut past the ten thousandth second is where its frame is, though ffmpeg before 7.0 prints six digits of a second", () => {
+  const { detectCuts } = require("../skills/reframekit/scripts/lib/analyze");
+  // What scdet's frames leave in the notes at 30 a second, as ffmpeg 4.4
+  // writes them, with a cut at the 24th of them.
+  const notes = path.join(dir, "late-scd.txt");
+  const lines = Array.from({ length: 60 }, (_, k) => {
+    const ticks = 11_000_000_000 + Math.round((k * 1e6) / 30);
+    return `frame:${String(k).padEnd(4)} pts:${ticks} pts_time:${(ticks / 1e6).toPrecision(6)}\nlavfi.scd.mafd=${k === 23 ? 20 : 0.3}\nlavfi.scd.score=${k === 23 ? 19.7 : 0.05}\n`;
+  });
+  fs.writeFileSync(notes, lines.join(""));
+  assert.match(lines[23], /pts_time:11000\.8\n/);
+  assert.deepEqual(detectCuts(notes).cuts.map((c) => c.at), [11000.766667]);
+});
+
 test("a hard cut into fast motion is a cut, though the frames after it change as much as the cut; the start of a scroll is not", async () => {
   const { detectCuts } = require("../skills/reframekit/scripts/lib/analyze");
   // scdet's numbers at 30 fps: still, then a jump at 2 s and what follows.

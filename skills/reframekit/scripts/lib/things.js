@@ -99,9 +99,11 @@ function framesOf({ times, shot, info }) {
 }
 
 // The start of every reading: from the key frame before `at`. The filters
-// that follow count seconds from the video's own origin.
+// that follow count seconds from the video's own origin, and on a clock of a
+// microsecond: trim rounds a second to a tick of the clock it is given, and
+// an AVI's ticks once a frame, so half way between two frames was either one.
 const reading = (info, at) => ["-v", "error", "-max_error_rate", "1", ...seekTo(info, at), ...openVideo(info), "-map", `0:${info.video.index}`, "-vf"];
-const counted = (info) => `setpts=PTS-${fromOrigin(info)}/TB`;
+const counted = (info) => `setpts=PTS-${fromOrigin(info)}/TB,settb=AVTB`;
 const within = (from, to) => `trim=start=${Math.max(0, from).toFixed(6)}:end=${Math.max(0, to).toFixed(6)}`;
 function shrunk(info, part, size) {
   const whole = part.w === info.video.displayWidth && part.h === info.video.displayHeight;
@@ -157,12 +159,12 @@ async function readFrames({ info, work, name }, { from, to, part = wholeOf(info)
   if (take) n = await piped([...reading(info, from), `${counted(info)},${within(from, to)},${shrunk(info, part, size)},${noted},setpts=1000*N/TB`, "-r", "1/1000"], size, take, what, work);
   else await mustRun(["-nostats", ...reading(info, from), `${counted(info)},${within(from, to)},${noted}`, "-f", "null", "-"], what, { cwd: work });
   const file = path.join(wayIn(work), note);
-  const notes = fs.existsSync(file) ? [...fs.readFileSync(file, "latin1").matchAll(/^frame:\d+ +pts:(-?\d+) +pts_time:(\S+)/gm)].map((m) => [Number(m[1]), Number(m[2])]) : [];
+  // In microseconds (counted()): the seconds beside them have six digits in
+  // some versions, so not a frame's length past the ten thousandth.
+  const notes = fs.existsSync(file) ? [...fs.readFileSync(file, "latin1").matchAll(/^frame:\d+ +pts:(-?\d+)/gm)].map((m) => Number(m[1])) : [];
   fs.rmSync(file, { force: true });
   if (take && notes.length !== n) throw new Error(`${what} failed: it gave ${n} frames and noted ${notes.length}, as when the disk or the quota is full`);
-  // A second is noted with six digits, a tick of the clock whole.
-  const last = notes.reduce((a, b) => (b[0] > a[0] ? b : a), [0, 0]);
-  return Float64Array.from(notes, ([ticks, seconds]) => (last[0] > 0 ? (ticks * last[1]) / last[0] : seconds));
+  return Float64Array.from(notes, (n) => n / 1e6);
 }
 
 // One frame, the first at or after `at`, or null when there is none.

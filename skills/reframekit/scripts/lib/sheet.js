@@ -42,7 +42,7 @@ const INK = { ground: "#111114", text: "#f4f1ea", dim: "#8b8a93", panel: "#1c1c2
 // part of it.
 async function frameAt(info, t, w, h, work, page, part = null) {
   const at = Math.max(0, t);
-  const r = await mustRun(["-v", "error", "-max_error_rate", "1", "-threads", "2", ...seekTo(info, at), ...openVideo(info), "-map", `0:${info.video.index}`, "-frames:v", "1", "-vf", `setpts=PTS-${fromOrigin(info)}/TB,trim=start=${at.toFixed(4)},${part ? `crop=${part.w}:${part.h}:${part.x}:${part.y},` : ""}scale=${w}:${h}:flags=area,format=rgb24`, "-f", "rawvideo", "pipe:1"], `Taking the frame at ${at.toFixed(2)} s for ${page}`, { cwd: work, collect: true });
+  const r = await mustRun(["-v", "error", "-max_error_rate", "1", "-threads", "2", ...seekTo(info, at), ...openVideo(info), "-map", `0:${info.video.index}`, "-frames:v", "1", "-vf", `setpts=PTS-${fromOrigin(info)}/TB,settb=AVTB,trim=start=${at.toFixed(4)},${part ? `crop=${part.w}:${part.h}:${part.x}:${part.y},` : ""}scale=${w}:${h}:flags=area,format=rgb24`, "-f", "rawvideo", "pipe:1"], `Taking the frame at ${at.toFixed(2)} s for ${page}`, { cwd: work, collect: true });
   return r.stdout && r.stdout.length >= w * h * 3 ? r.stdout.subarray(0, w * h * 3) : null;
 }
 

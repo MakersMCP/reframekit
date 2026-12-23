@@ -66,12 +66,17 @@ function eachLine(file, fn) {
 }
 
 // The frames the metadata filter printed to a file: `frame(t)` at each
-// frame, then `value(key, number)` for each of its values.
-function eachFrame(file, frame, value = () => {}) {
+// frame, then `value(key, number)` for each of its values. The seconds it
+// prints have six digits in ffmpeg before 7.0: enough for the frames of a
+// constant rate, but past the ten thousandth second a cut's came up to two
+// frames from its own. So those of scdet are printed on a clock of a
+// microsecond, and `ticks` reads them by it.
+function eachFrame(file, frame, value = () => {}, ticks = false) {
+  const [word, per] = ticks ? [" pts:", 1e6] : [" pts_time:", 1];
   eachLine(file, (line) => {
     if (line.startsWith("frame:")) {
-      const at = line.indexOf("pts_time:");
-      frame(at >= 0 ? parseFloat(line.slice(at + 9)) : NaN);
+      const at = line.indexOf(word);
+      frame(at >= 0 ? parseFloat(line.slice(at + word.length)) / per : NaN);
     } else if (line.startsWith("lavfi.")) {
       const eq = line.indexOf("=");
       if (eq > 6) value(line.slice(6, eq), Number(line.slice(eq + 1)));
@@ -100,6 +105,7 @@ function scoresOf(list) {
         if (key === "scd.mafd") mafd[mafd.length - 1] = n || 0;
         else if (key === "scd.score") score[score.length - 1] = n || 0;
       },
+      true,
     );
     return { length: t.length, t: Float64Array.from(t), mafd: Float64Array.from(mafd), score: Float64Array.from(score) };
   }
@@ -507,7 +513,7 @@ async function analyze(file, info, { work, log = () => {}, name = path.basename(
   // none of, or a video that seemed to end after 0.05 s.
   const graph = [
     `[0:${v.index}]setpts=PTS-${fromOrigin(info)}/TB,${shownPicture(info)},metadata=mode=delete,split=3[a][b][c]`,
-    `[a]scale=320:-2,format=gbrp,scdet=threshold=100,metadata=mode=print:file=scd.txt[ao]`,
+    `[a]scale=320:-2,format=gbrp,scdet=threshold=100,settb=AVTB,metadata=mode=print:file=scd.txt[ao]`,
     `[b]fps=${fps},scale=${gw}:${gh}:flags=area:out_range=full,format=yuv420p,metadata=mode=add:key=rk:value=1,metadata=mode=print:file=grid.txt[bo]`,
     `[c]fps=2,cropdetect=limit=0.07:round=2:reset=0,metadata=mode=print:file=crop.txt[co]`,
   ].join(";");

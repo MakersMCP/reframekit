@@ -103,7 +103,7 @@ function debug(tool, args, held = null) {
 // depends on. scdet came in ffmpeg 4.3, every other one before it, so an
 // older ffmpeg stops here; the version itself is not checked. 4.4 is
 // Ubuntu 22.04's, and the oldest the kit is tested on.
-const FILTERS = ["scdet", "cropdetect", "metadata", "sendcmd", "crop", "scale", "color", "overlay", "gblur", "eq", "fps", "tpad", "trim", "fade", "split", "setsar", "setparams", "setpts", "format", "bwdif", "transpose", "hflip", "vflip", "rotate", "loudnorm", "ebur128", "aresample", "aformat", "afade", "atrim", "asetpts", "volume"];
+const FILTERS = ["scdet", "cropdetect", "metadata", "sendcmd", "crop", "scale", "color", "overlay", "gblur", "eq", "fps", "tpad", "trim", "fade", "split", "setsar", "setparams", "setpts", "settb", "format", "bwdif", "transpose", "hflip", "vflip", "rotate", "loudnorm", "ebur128", "aresample", "aformat", "afade", "atrim", "asetpts", "volume"];
 const GPL_ONLY = new Set(["cropdetect", "eq"]);
 
 const lastLine = (text) => String(text || "").trim().split("\n").filter(Boolean).pop() || "";
@@ -968,25 +968,23 @@ async function frameTimes(info, name = info.file) {
     throw new Error(`${what} ${r.signal ? endedBy(r.signal) : `failed${said ? `: ${said}` : ""}`}`);
   }
   const off = Math.round(SHIFT / clockRate) - Number(fromOrigin(info)) / clockRate;
-  const times = (timeless || !ticks.length || !(clockRate > 0) ? Float64Array.from(await notedTimes(info, name, clockRate)) : Float64Array.from(ticks, (n) => Math.trunc(n + off) * clockRate)).sort();
+  const times = (timeless || !ticks.length || !(clockRate > 0) ? Float64Array.from(await notedTimes(info, name)) : Float64Array.from(ticks, (n) => Math.trunc(n + off) * clockRate)).sort();
   let kept = 0;
   for (const t of times) if (t >= 0 && (kept === 0 || t > times[kept - 1])) times[kept++] = t;
   return kept ? times.slice(0, kept) : null;
 }
 
 // The same from the frames themselves, each read once, as ffmpeg's metadata
-// filter prints them: in ticks of the file's own clock where they agree with
-// the seconds beside them, which some versions round to six digits.
-async function notedTimes(info, name, clockRate) {
+// filter prints them, on a clock of a microsecond: the seconds it prints
+// beside that some versions round to six digits.
+async function notedTimes(info, name) {
   const times = [];
   let rest = "";
   const take = (line) => {
-    const note = /^frame:\d+\s+pts:(-?\d+)\s+pts_time:(-?[\d.]+(?:e[-+]?\d+)?)/.exec(line);
-    if (!note) return;
-    const [exact, printed] = [Number(note[1]) * clockRate, Number(note[2])];
-    times.push(Math.abs(exact - printed) < 0.01 ? exact : printed);
+    const note = /^frame:\d+\s+pts:(-?\d+)/.exec(line);
+    if (note) times.push(Number(note[1]) / 1e6);
   };
-  await mustRun(["-v", "error", "-nostats", "-max_error_rate", "1", ...openVideo(info), "-map", `0:${info.video.index}`, "-vf", `setpts=PTS-${fromOrigin(info)}/TB,metadata=mode=add:key=rk:value=1,metadata=mode=print:file=-`, "-f", "null", "-"], `Reading when the frames of ${name} are shown`, {
+  await mustRun(["-v", "error", "-nostats", "-max_error_rate", "1", ...openVideo(info), "-map", `0:${info.video.index}`, "-vf", `setpts=PTS-${fromOrigin(info)}/TB,settb=AVTB,metadata=mode=add:key=rk:value=1,metadata=mode=print:file=-`, "-f", "null", "-"], `Reading when the frames of ${name} are shown`, {
     onStdout: (chunk) => {
       const lines = (rest + chunk.toString("latin1")).split("\n");
       rest = lines.pop();
