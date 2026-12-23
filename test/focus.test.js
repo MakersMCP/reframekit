@@ -465,7 +465,7 @@ test("each shot is followed by its own points and the others keep their windows:
   assert.deepEqual(out[0], shots[0]);
   assert.deepEqual(out.map((s) => [s.n, s.start, s.end, s.cut, s.fade]), shots.map((s) => [s.n, s.start, s.end, s.cut, s.fade]));
   assert.deepEqual(out.slice(1).map((s) => s.windows["9:16"].path[0][0]), [4, 8], "a window's way starts with its shot");
-  assert.deepEqual(focus.words, ["Shot 1 (0.00 to 4.00 s) has no point, so its windows were planned as without focus."]);
+  assert.deepEqual(focus.words, ["Shot 1 (0.00 to 4.00 s) has no point, so its windows were planned as without focus. Give it a point too where the thing is in its picture."]);
   assert.deepEqual(focus.shots.map((s) => s.shot), [2, 3]);
   assert.deepEqual(focus.points, [onIt("walker", 9), onIt("walker", 4.2), onIt("walker", 7.96, { w: 90, h: 200, hold: true })].map((p) => ({ ...p, x: Math.round(p.x * 10) / 10, y: Math.round(p.y * 10) / 10 })), "the points as they were given");
 });
@@ -520,7 +520,7 @@ test("the words name each doubt with its second and what to do, a square that is
   const guess = await say([], { at: 3, x: 1000, y: 100 });
   assert.equal(guess.shots[0].words[0], "Focus 1 (at 3 s, 1000, 100): followed from 0.00 to 12.00 s. The kit could not tell the outline of what is there, so it followed a square of 86 pixels. Give w and h, read from the ruler of its look page, for a window that fits it. A closer window would be drawn more than 4 times as large as filmed, so in 9:16 it is 480 lines high.");
   const many = await say([], onIt("walker", 1), { shots: Array.from({ length: 15 }, (_, i) => ({ ...shotsAt(0)[0], n: i + 1, start: i * 0.8, end: (i + 1) * 0.8 })) });
-  assert.match(many.words[0], /^Shots 1 \(0\.00 to 0\.80 s\), 3 \(1\.60 to 2\.40 s\), .*, 13 \(9\.60 to 10\.40 s\) and 2 more have no point, so their windows were planned as without focus\.$/);
+  assert.match(many.words[0], /^Shots 1 \(0\.00 to 0\.80 s\), 3 \(1\.60 to 2\.40 s\), .*, 13 \(9\.60 to 10\.40 s\) and 2 more have no point, so their windows were planned as without focus\. Give each of them a point too where the thing is in its picture\.$/);
 });
 
 // ─── crop.json ─────────────────────────────────────────────────────────────
@@ -877,7 +877,7 @@ test("the way through: a plan shows what moves with numbers, one with focus foll
   const second = await run({ video, for: "180x320", plan: true, out, close: "near", focus: { at: 1, x: 310, y: 180 } }, eyes);
   assert.deepEqual(second.files, ["FORMATS.md", "crop.json", "followed.png", "look-2.png", "look.png", "sheet.png"]);
   const words = "Focus 1 (at 1 s, 310, 180): followed from 0.00 to 2.00 s, 60 by 60 pixels. Drawn at most 1.8 times as large as filmed.";
-  const rest = "Shot 2 (2.00 to 4.00 s) has no point, so its windows were planned as without focus.";
+  const rest = "Shot 2 (2.00 to 4.00 s) has no point, so its windows were planned as without focus. Give it a point too where the thing is in its picture.";
   assert.deepEqual([second.crop.focus.shots[0].words, second.crop.focus.words, second.crop.focus.points, second.crop.focus.close, second.crop.focus.steady], [[words], [rest], [{ at: 1, x: 310, y: 180 }], "near", 0.6]);
   for (const text of [words, rest, "followed.png"]) assert.ok(second.said.includes(text), `${text}\n${second.said}`);
   assert.ok(second.md.includes("## Focus") && second.md.includes(words.replaceAll("(", "(")) && /In shot 1 the windows go by the points given, in the other by what moves/.test(second.md), second.md);

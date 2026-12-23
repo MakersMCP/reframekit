@@ -781,7 +781,7 @@ function restWords(shots, own) {
   if (!rest.length) return [];
   const list = rest.slice(0, 12).map((s) => `${s.n} (${s.start.toFixed(2)} to ${secs(s.end)})`);
   if (rest.length > 12) list.push(`${rest.length - 12} more`);
-  return [`Shot${rest.length > 1 ? "s" : ""} ${names(list)} ${rest.length > 1 ? "have" : "has"} no point, so ${rest.length > 1 ? "their" : "its"} windows were planned as without focus.`];
+  return [`Shot${rest.length > 1 ? "s" : ""} ${names(list)} ${rest.length > 1 ? "have" : "has"} no point, so ${rest.length > 1 ? "their" : "its"} windows were planned as without focus. Give ${rest.length > 1 ? "each of them" : "it"} a point too where the thing is in its picture.`];
 }
 
 // ─── the look pages ────────────────────────────────────────────────────────
