@@ -159,6 +159,9 @@ test("a point can be one text, as a tool gives it that takes no objects: its sec
     ['{"at": 3, "x": 670}', 'focus has no "y": the pixels from the top'],
     ['{"at": 3, "x": 670, "y": 5, "zoom": 2}', 'focus has "zoom", which it does not take; it takes at, x, y, w, h, hold and close'],
   ]) assert.throws(() => points(text), { message: said }, text);
+  // At most 200 bytes, counted as makersmcp counts them before it starts the kit.
+  same(`2${" ".repeat(191)}1400,620`, P);
+  for (const over of [`2${" ".repeat(192)}1400,620`, `2${"\u00a0".repeat(96)}1400,620`]) assert.throws(() => points([over]), /^Error: focus 1 takes a second and a place/);
   // A long one is refused at once, cut, and never read as JSON.
   for (const long of [`3 670,511${" ".repeat(1e6)}x`, `{"at": 3, "x": ${"9".repeat(1e6)}}`, `${"1".repeat(1e6)} 5,6`]) {
     const before = process.cpuUsage().user;

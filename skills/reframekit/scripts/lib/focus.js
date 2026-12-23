@@ -117,7 +117,7 @@ function readLook(value, time) {
 // text can also be the JSON of a point, which is what a run prints.
 function pointOf(text, name) {
   const fail = () => new Error(`${name} takes a second and a place, such as "${AS_TEXT}", then the thing's size, hold and close where it has them, as in "10.7 689,314 54x104 near" or "0 640,360 hold wide", not ${shown(text)}`);
-  if (text.length > TEXT_MOST) throw fail();
+  if (Buffer.byteLength(text) > TEXT_MOST) throw fail();
   if (/^\s*\{/.test(text)) {
     try {
       return JSON.parse(text);
