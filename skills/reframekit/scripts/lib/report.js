@@ -305,7 +305,7 @@ function reasons(shots, keys, { given = [], padsOnly = false } = {}) {
   return why.length ? [...why, ""] : [];
 }
 
-const LEGEND = "follows: the window moves with what moves. holds: it stays put for the shot. A share is how much of what moves stays inside the window. pad: the whole picture, smaller, on a blurred copy of itself or a color. full: the picture already has that shape.";
+const LEGEND = "moves: the crop goes with what moves. still: it stays put for the shot. A share is how much of what moves stays inside the crop. padded: the whole picture, smaller, on a blurred copy of itself or a color. whole: the picture already has that shape.";
 
 // options: { modeNotes, next (nextParams()), program, removed, given,
 // sheets, followed (whether followed.png is of these windows) }
@@ -490,7 +490,7 @@ function planMarkdown({ video, info, picture = null, shots, shapes, cover, notes
   lines.push(`- Then render, from the folder this plan was started in: write the parameters below to a new file and run ${codeSpan(runWith(program))}, which reads that file and removes it before it starts.`, "", "```json", paramsLine(next), "```", "");
   const keys = Object.keys(shapes);
   lines.push("## Shots", "");
-  lines.push(...shotTable(shots, keys), ...reasons(shots, keys, { given }));
+  lines.push(...shotTable(shots, keys), LEGEND, "", ...reasons(shots, keys, { given }));
   return lines.join("\n").replace(/\n+$/, "") + "\n";
 }
 

@@ -534,6 +534,23 @@ test("FORMATS.md says which way a file's sound was set again, and names sharp pe
   assert.match(bare, /For clicks\.mp4, film\.mp4, hum\.mp4 and odd\.mp4 loudnorm worked dynamically, which narrows the range between quiet and loud a little\./);
 });
 
+test("the table of shots names each window in words its legend explains, in a plan and in a render, and the sheet has the same words", () => {
+  const { formatsMarkdown, planMarkdown } = require("../skills/reframekit/scripts/lib/report");
+  const { windowLabel } = require("../skills/reframekit/scripts/lib/sheet");
+  const still = { mode: "follow", w: 270, h: 480, path: [[0, 10, 0]], keeps: 1 };
+  const windows = { "9:16": still, "4:5": { ...still, path: [[0, 10, 0], [2, 200, 0]], keeps: 0.86 }, "1:1": { mode: "pad", w: 480, h: 480, path: [[0, 0, 0]] }, "16:9": { mode: "full" } };
+  const shots = [{ n: 1, start: 0, end: 2.8, windows }];
+  assert.deepEqual(Object.values(windows).map(windowLabel), ["STILL 100%", "MOVES 86%", "PADDED", "WHOLE"]);
+  const shapes = Object.fromEntries(Object.keys(windows).map((key) => [key, { places: [] }]));
+  const plan = planMarkdown({ video: "demo.mp4", info: { duration: 2.8, video: { displayWidth: 854, displayHeight: 480 } }, shots, shapes, cover: 1, notes: [], mode: "follow", sheets: { pages: [{ file: "sheet.png" }] }, next: { video: "./demo.mp4" } });
+  const render = formatsMarkdown({ video: "demo.mp4", source: { width: 854, height: 480, fps: 30, seconds: 2.8, sound: null, bytes: 1000 }, mode: "follow", lufs: -14, trim: true, cover: 1, limits: {}, sources: {}, notes: [], shots, shotsFull: shots, files: [] });
+  for (const md of [plan, render]) {
+    assert.match(md, /\n\| 1 \| 0\.00 s \| 2\.80 s \| still 100% \| moves 86% \| padded \| whole \|\n/);
+    const [legend] = md.match(/^moves: .*$/m);
+    for (const word of ["moves", "still", "padded", "whole"]) assert.match(legend, new RegExp(`(?:^|\\. )${word}: `), word);
+  }
+});
+
 test("FORMATS.md's checks list a copy that fails its own place where the file it copies passes, and say every check passed only when none failed or warned", () => {
   const { formatsMarkdown } = require("../skills/reframekit/scripts/lib/report");
   const row = (name, status, found, expected) => ({ name, status, found, expected, source: null });

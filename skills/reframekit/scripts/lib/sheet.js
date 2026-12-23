@@ -95,13 +95,14 @@ async function grabAll(wanted, grab, jobs) {
 
 const pct = (x) => `${Math.round(x * 100)}%`;
 
-// What a row says about one shape's window in one shot.
+// What a row says about one shape's window in one shot, in the words a plan
+// uses for it (shotRuns in reframekit.js), short enough for three shots a row.
 function windowLabel(win) {
   if (!win) return "";
-  if (win.mode === "full") return "FULL";
-  if (win.mode === "pad") return "PAD";
+  if (win.mode === "full") return "WHOLE";
+  if (win.mode === "pad") return "PADDED";
   const keeps = win.keeps === null || win.keeps === undefined ? "" : ` ${pct(win.keeps)}`;
-  return `${moves(win) ? "FOLLOWS" : "HOLDS"}${keeps}`;
+  return `${moves(win) ? "MOVES" : "STILL"}${keeps}`;
 }
 
 // Draws the sheets, one page at a time, fetching only that page's frames.
