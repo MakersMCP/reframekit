@@ -270,10 +270,10 @@ function focusSection(focus) {
   if (!focus) return [];
   return ["## Focus", "", ...focusWords(focus).map((w) => `- ${md(w)}`), "", "followed.png shows what was followed, each square with its second and a box round it; a dashed box with a ? is where the kit was not sure. Where a square shows something else, plan again with one more point: that second, and where the right thing is then.", ""];
 }
-function lookSection(look, picture, focus, rest = 0) {
+function lookSection(look, shots, picture, focus, rest = 0) {
   if (!look.length) return [];
   const more = rest ? ` ${rest} more ${rest === 1 ? "shot has" : "shots have"} no page: give their seconds, up to 8, in look to see them.` : "";
-  return ["## Look", "", `${names(look.map((p) => p.page))} ${look.length > 1 ? "show" : "shows"} ${look.length > 1 ? "a frame each" : "a frame"} with a ruler in the video's pixels, to point at what the windows should follow.${more}`, "", ...look.map((p) => `- ${pageWords(p)}`), "", howWords(look, picture, focus), ""];
+  return ["## Look", "", `${names(look.map((p) => p.page))} ${look.length > 1 ? "show" : "shows"} ${look.length > 1 ? "a frame each" : "a frame"} with a ruler in the video's pixels, to point at what the windows should follow.${more}`, "", ...look.map((p) => `- ${pageWords(p, shots)}`), "", howWords(look, picture, focus), ""];
 }
 
 // The picture inside the video's black bars, as formats.json holds it.
@@ -346,7 +346,7 @@ function formatsMarkdown(r, { modeNotes = [], next = null, program = "reframekit
   if (before.length) lines.push("", `${names(before.map((f) => md(f.file)))} ${before.length === 1 ? "was" : "were"} made before ${md(r.video)} changed, so ${before.length === 1 ? "it shows" : "they show"} the video as it was then.`);
   if (removed.length) lines.push("", `Removed from the earlier run in this folder: ${names(removed.map(md))}${removed.some((n) => /^check\.json$|^CHECK\.md$|^reframekit-check-/.test(n)) ? " (its check was of the files made before this run; run reframekit check again)" : ""}.`);
   lines.push("");
-  lines.push(...focusSection(r.focus), ...(r.look && r.look.length ? lookSection(r.look, pictureOf(r), r.focus) : []));
+  lines.push(...focusSection(r.focus), ...(r.look && r.look.length ? lookSection(r.look, r.shots, pictureOf(r), r.focus) : []));
 
   lines.push("## Length", "");
   const cut = made.filter((f) => f.trimmed && !f.sameAs);
@@ -475,7 +475,7 @@ function planMarkdown({ video, info, picture = null, shots, shapes, cover, notes
   lines.push(`Look at ${names(files)}: ${sheets.note ? `${sheets.drawn} of the shots` : "every shot"}, with each shape's window drawn on ${frames}. ${goBy(focus, shots.length, given, Object.keys(shapes).length)}, so check that each one holds what matters.${followed && !focus ? " followed.png shows what focus followed for them." : ""}${sheets.note ? ` ${sheets.note}` : ""}`, "");
   if (mode === "fit") lines.push("With --mode fit the windows are not used: every file keeps the picture's shape, as large as each place's frame allows. crop.json says so with its top mode, and renders that way with --crop; set that mode to windows to render the windows instead.", "");
   lines.push(`The covers will be the frame at ${secs(cover)}.`, "");
-  lines.push(...focusSection(focus), ...lookSection(look, picture, focus, rest));
+  lines.push(...focusSection(focus), ...lookSection(look, shots, picture, focus, rest));
   if (rendered.length) lines.push(`The files of an earlier render are still in this folder (${names(rendered.map(md))}). They were made before this plan; rendering it replaces those of the places it renders.${before.length ? ` ${names(before.map(md))} ${before.length === 1 ? "was" : "were"} made before ${md(video)} changed.` : ""}`, "");
   if (notes.length) {
     lines.push("## Notes", "");

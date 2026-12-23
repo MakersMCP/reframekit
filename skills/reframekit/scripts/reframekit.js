@@ -654,9 +654,9 @@ function dryRunText(d) {
 }
 
 // Shot numbers by what one shape's window does in them, in runs:
-// "1 to 3 follow, 4 holds, 5 to 900 pad", at most 24 runs.
+// "1 to 3 moving crop, 4 still crop, 5 to 900 padded", at most 24 runs.
 // The windows may be a crop.json's own for shapes the run did not render,
-// as someone left them: a window without a path holds, as a run that
+// as someone left them: a window without a path stands still, as a run that
 // renders it takes it.
 function shotRuns(shots, key) {
   const word = (s) => {
@@ -664,8 +664,8 @@ function shotRuns(shots, key) {
     if (!w || typeof w !== "object") return "";
     // One of the three modes, or no word of the file's own.
     const mode = String(w.mode || "follow");
-    if (mode !== "follow") return ["pad", "full"].includes(mode) ? mode : "in a mode reframekit does not know";
-    return moves({ path: Array.isArray(w.path) ? w.path.filter(Array.isArray) : [] }) ? "follows" : "holds";
+    if (mode !== "follow") return mode === "pad" ? "padded" : mode === "full" ? "whole picture" : "in a mode reframekit does not know";
+    return moves({ path: Array.isArray(w.path) ? w.path.filter(Array.isArray) : [] }) ? "moving crop" : "still crop";
   };
   const runs = [];
   for (const s of shots) {
@@ -674,7 +674,7 @@ function shotRuns(shots, key) {
     if (last && last.word === w) last.to = s.n;
     else runs.push({ from: s.n, to: s.n, word: w });
   }
-  const text = runs.slice(0, 24).map((r) => `${r.from === r.to ? r.from : `${r.from} to ${r.to}`} ${r.word === "follows" && r.from !== r.to ? "follow" : r.word === "holds" && r.from !== r.to ? "hold" : r.word}`);
+  const text = runs.slice(0, 24).map((r) => `${r.from === r.to ? r.from : `${r.from} to ${r.to}`} ${r.word}`);
   if (runs.length > 24) text.push(`and ${shots.length - runs[23].to} more shots (FORMATS.md)`);
   return `${runs[0].from === runs[0].to ? "shot" : "shots"} ${text.join(", ")}`;
 }
@@ -687,7 +687,7 @@ function summary(result) {
     for (const key of Object.keys(c.shapes)) if (c.shots.every((s) => s.windows[key])) lines.push(`  ${key.padEnd(5)} ${shotRuns(c.shots, key)}`);
     if (c.mode === "fit") lines.push("  With --mode fit the windows are not used: every file keeps the picture's shape.");
     if (c.focus) for (const w of focusWords(c.focus)) lines.push(`  ${w}`);
-    for (const p of result.look) lines.push(`  ${pageWords(p)}`);
+    for (const p of result.look) lines.push(`  ${pageWords(p, c.shots)}`);
     if (result.unlooked) lines.push(`  ${result.unlooked} more ${result.unlooked === 1 ? "shot has" : "shots have"} no look page: give their seconds, up to 8, in look to see them.`);
     for (const n of c.notes) lines.push(`  Note: ${n}`);
     if (result.sheetNote) lines.push(`  Note: ${result.sheetNote}`);
@@ -732,7 +732,7 @@ function summary(result) {
   if (padded.crop.length && f.mode !== "fit") lines.push(`  Padded  ${padded.crop.join("; ")}, as crop.json says`);
   if (padded.found.length && f.mode !== "fit") lines.push(`  Padded  ${padded.found.join("; ")}: a crop would cut off part of what matters there`);
   if (f.focus) for (const w of focusWords(f.focus)) lines.push(`  ${w}`);
-  for (const p of f.look || []) lines.push(`  ${pageWords(p)}`);
+  for (const p of f.look || []) lines.push(`  ${pageWords(p, f.shots)}`);
   for (const n of f.notes) lines.push(`  Note: ${n}`);
   if (result.removed.length) lines.push(`  Removed from the earlier run: ${result.removed.join(", ")}`);
   if (!made.length) lines.push("  Nothing was made.");

@@ -644,7 +644,7 @@ test("a plan has a look page of each shot, up to eight, the padded ones first an
   assert.deepEqual(of({ shots, seen: [{ ...seen[0], guessed: [], doubts: [] }], plan: true }), [[["look.png", 1, 1.5], ["look-2.png", 2, 4], ["look-3.png", 3, 9]], 0]);
 });
 
-test("the things of all pages are numbered from left to right and on from page to page, none where the camera moves, and the words name each with its place and size", async () => {
+test("the things of all pages are numbered from left to right and on from page to page, none where the camera moves, and the words give each its point, ready for focus, and its size, and say where each of several shots starts and ends", async () => {
   const shots = [cropped(1, 0, 4), cropped(2, 4, 8, { fade: 0.4 }), cropped(3, 8, 12)];
   const { pages } = pagesFor({ shots, plan: true });
   // In the third shot the camera moves.
@@ -655,29 +655,35 @@ test("the things of all pages are numbered from left to right and on from page t
   assert.deepEqual(eyes.asked.things, [[1, 2], [2, 6.2]]);
   assert.deepEqual(looks.map((p) => [p.file, p.still, p.things.map((t) => [t.n, t.x, t.y])]), [["look.png", true, [[1, 682, 550], [2, 1500, 700]]], ["look-2.png", true, [[3, 483, 502], [4, 1500, 700]]], ["look-3.png", false, []]]);
   const json = looks.map((p) => ({ page: p.file, shot: p.shot.n, at: p.at, still: p.still, things: p.things }));
-  assert.deepEqual(json.map(pageWords), [
-    "look.png: shot 1 at 2.00 s. What moves there: 1 at 682, 550 (90 by 200 pixels); 2 at 1500, 700 (120 by 160 pixels).",
-    "look-2.png: shot 2 at 6.20 s. What moves there: 3 at 483, 502 (90 by 200 pixels); 4 at 1500, 700 (120 by 160 pixels).",
-    "look-3.png: shot 3 at 10.00 s. The camera moves there, so nothing is numbered.",
+  assert.deepEqual(json.map((p) => pageWords(p, shots)), [
+    'look.png: shot 1 (0.00 to 4.00 s) at 2.00 s. What moves there, each with its point: 1 "2 682,550" (90 by 200 pixels); 2 "2 1500,700" (120 by 160 pixels).',
+    'look-2.png: shot 2 (4.00 to 8.00 s) at 6.20 s. What moves there, each with its point: 3 "6.2 483,502" (90 by 200 pixels); 4 "6.2 1500,700" (120 by 160 pixels).',
+    "look-3.png: shot 3 (8.00 to 12.00 s) at 10.00 s. The camera moves there, so nothing is numbered.",
   ]);
+  // The one shot of a video is the whole of it, so its span says nothing.
+  assert.match(pageWords(json[0], shots.slice(0, 1)), /^look\.png: shot 1 at 2\.00 s\. /);
   // How many smaller ones have no number is said, in crop.json too.
   const full = await lookAt(pages.slice(0, 1), { info: INFO, name: "film.mp4", work: dir, picture: WHOLE, eyes: { ...eyes, thingsAt: async (scene, at) => ({ ...(await thingsAt(scene, at)), more: 3 }) } });
   assert.deepEqual(pagesAsJson(full).concat(pagesAsJson(looks)).map((p) => p.more), [3, undefined, undefined, undefined]);
   assert.match(pageWords(pagesAsJson(full)[0]), /\(120 by 160 pixels\)\. 3 smaller things that move have no number: read the place and the size of one from the ruler\.$/);
   assert.match(pageWords({ ...json[0], more: 1 }), / 1 smaller thing that moves has no number: /);
-  const how = (which) => `To have the windows follow one thing, plan with focus added to the parameters: its second and its place, in the video's pixels, read from ${which}`;
-  const ruler = " On a page without numbers read x and y, and its size as w and h, from the ruler.";
+  const how = (which) => `To have the windows follow one thing, find its number on ${which} and plan again with its point as focus.`;
+  const each = " Give a point for each shot the thing is in.";
+  const ruler = ` On a page without numbers read the thing's place and its size from the ruler, for a point such as "10 960,540 90x210".`;
   const ask = " Where several things fit what the user asked for, show the page and ask for the number; where one does, take it.";
-  assert.equal(howWords(json, WHOLE), `${how("look.png")}. Number 1 is "focus": {"at": 2, "x": 682, "y": 550}.${ruler}${ask}`);
-  assert.equal(howWords([{ ...json[0], things: json[0].things.slice(0, 1) }], WHOLE, null, (page) => `out/${page}`), `${how("out/look.png")}. Number 1 is "focus": {"at": 2, "x": 682, "y": 550}.`);
-  assert.equal(howWords(json.slice(2), WHOLE), `${how("look-3.png")}'s ruler, with its size as w and h. The middle of its picture is "focus": {"at": 10, "x": 960, "y": 540}.`);
-  assert.equal(howWords(json.slice(0, 1), WHOLE, { points: [] }), 'Where followed.png shows something else, plan again with one more point in focus: that second, and the place of the right thing then, in the video\'s pixels, read from look.png. Number 1 is {"at": 2, "x": 682, "y": 550}; look draws other seconds. Where one number is on two things, give the size of the right one too, as w and h, read from the ruler.');
+  assert.equal(howWords(json, WHOLE), `${how("look.png")} Number 1 is "focus": ["2 682,550"].${each}${ruler}${ask}`);
+  assert.equal(howWords([{ ...json[0], things: json[0].things.slice(0, 1) }], WHOLE, null, (page) => `out/${page}`), `${how("out/look.png")} Number 1 is "focus": ["2 682,550"].`);
+  assert.equal(howWords(json.slice(2), WHOLE), `To have the windows follow one thing, plan again with its point as focus: its second and its place, in the video's pixels, read from look-3.png's ruler, and after it the thing's size, like 90x210. The middle of its picture is "focus": ["10 960,540"].`);
+  assert.equal(howWords(json.slice(0, 1), WHOLE, { points: [] }), 'Where followed.png shows something else, plan again with one more point in focus: that second, and the place of the right thing then, in the video\'s pixels, read from look.png. Number 1 is "2 682,550"; look draws other seconds. Where one number is on two things, give the size of the right one too, after its place, like 90x210, read from the ruler.');
   assert.deepEqual([howWords([], WHOLE), pageWords({ ...json[2], still: true })], ["", "look-3.png: shot 3 at 10.00 s. Nothing was seen moving there."]);
-  // The points taken from the words are taken as focus.
-  assert.deepEqual(points(JSON.parse(howWords(json, WHOLE).match(/"focus": (\{.*?\})/)[1]))[0].x, 682);
+  // Each point the words give is one focus takes, on that very thing.
+  assert.deepEqual(points(JSON.parse(howWords(json, WHOLE).match(/"focus": (\[.*?\])/)[1])).map((p) => [p.at, p.x, p.y]), [[2, 682, 550]]);
+  const given = json.flatMap((p) => [...pageWords(p, shots).matchAll(/\d+ ("[^"]+") \(/g)].map((m) => JSON.parse(m[1])));
+  assert.deepEqual(given.flatMap((one) => points(one)).map((p) => [p.at, p.x, p.y]), json.flatMap((p) => p.things.map((t) => [p.at, t.x, t.y])));
+  assert.deepEqual(points([howWords(json, WHOLE).match(/such as "([^"]+)"/)[1]]).map((p) => [p.at, p.x, p.y, p.w, p.h]), [[10, 960, 540, 90, 210]]);
   const two = [apart(1, 0, 4), apart(2, 4, 8)];
-  assert.deepEqual(apartWords(two, looks), ["Shots 1 and 2 are padded, as what moves in them is far apart. To crop one, take the thing the user named there or ask which one: look.png and look-2.png show them with numbers; give focus its at, x and y."]);
-  assert.deepEqual(apartWords(two, looks, [1]), ["Shot 2 is padded, as what moves in it is far apart. To crop it, take the thing the user named there or ask which one: look-2.png shows it with numbers; give focus its at, x and y."]);
+  assert.deepEqual(apartWords(two, looks), ["Shots 1 and 2 are padded, as what moves in them is far apart. To crop one, take the thing the user named there or ask which one: look.png and look-2.png show them with numbers; give focus its point."]);
+  assert.deepEqual(apartWords(two, looks, [1]), ["Shot 2 is padded, as what moves in it is far apart. To crop it, take the thing the user named there or ask which one: look-2.png shows it with numbers; give focus its point."]);
   assert.deepEqual([apartWords(two, looks, [1, 2]), apartWords(shots, looks)], [[], []]);
 });
 
@@ -852,8 +858,9 @@ test("the way through: a plan shows what moves with numbers, one with focus foll
   assert.deepEqual([first.crop.focus, first.crop.look], [undefined, [{ page: "look.png", shot: 1, at: 1, still: true, things: [{ n: 1, x: 310, y: 180, w: 60, h: 60 }] }, { page: "look-2.png", shot: 2, at: 3, still: true, things: [{ n: 2, x: 525, y: 145, w: 50, h: 50 }] }]]);
   assert.equal(eyes.asked.follows.length, 0);
   for (const text of [first.said, first.md]) {
-    assert.match(text, /look\.png: shot 1 at 1\.00 s\. What moves there: 1 at 310, 180 \(60 by 60 pixels\)\./);
-    assert.match(text, /To have the windows follow one thing, plan with focus added to the parameters: .* Number 1 is "focus": \{"at": 1, "x": 310, "y": 180\}\.$/m);
+    assert.match(text, /look\.png: shot 1 \(0\.00 to \d\.\d\d s\) at 1\.00 s\. What moves there, each with its point: 1 "1 310,180" \(60 by 60 pixels\)\./);
+    assert.match(text, /look-2\.png: shot 2 \(\d\.\d\d to \d\.\d\d s\) at 3\.00 s\. What moves there, each with its point: 2 "3 525,145" \(50 by 50 pixels\)\./);
+    assert.match(text, /To have the windows follow one thing, find its number on \S*look\.png and plan again with its point as focus\. Number 1 is "focus": \["1 310,180"\]\. Give a point for each shot the thing is in\.$/m);
   }
   assert.doesNotMatch(first.md, /## Focus/);
 
@@ -919,7 +926,7 @@ test("someone's own look.png or followed.png in the folder of a run stops one th
 test("a plan of a shot padded as what moves in it is far apart shows it with numbers and says to point at one; with the picture's own shape kept no window counts, so it says nothing of one", async () => {
   const video = fixture("twoSubjects");
   const eyes = () => eyesOn({ one: () => ({ x: 100, y: 180, w: 60, h: 60 }), two: () => ({ x: 540, y: 180, w: 60, h: 60 }) });
-  const said = /Note: Shot 1 is padded, as what moves in it is far apart\. To crop it, take the thing the user named there or ask which one: look\.png shows it with numbers; give focus its at, x and y\./;
+  const said = /Note: Shot 1 is padded, as what moves in it is far apart\. To crop it, take the thing the user named there or ask which one: look\.png shows it with numbers; give focus its point\./;
   const crops = await run({ video, for: "180x320", plan: true, out: outDir("apart") }, eyes());
   assert.match(crops.said, said);
   assert.ok(crops.files.includes("look.png"));

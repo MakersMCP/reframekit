@@ -223,11 +223,11 @@ Set `REFRAMEKIT_DEBUG=1` to see each ffmpeg and ffprobe command as it starts and
 
 Where several things move, the crop goes where most of it happens. `focus` has it stay on the one you mean, as a player, the ball or whoever speaks, and as close as you like. It takes a second of the video and a place in its picture, so first have a plan show you both.
 
-1. Plan, with `"plan": true`. `look.png` shows a frame of the video with a ruler in the video's pixels along its edges and, where the camera stands still, a number on each thing that moves in that shot, up to 12 a page; where more move, the run says how many smaller ones have none. A video of more shots gets a page for each, `look-2.png` and on, eight at most, and the numbers run on from page to page. The run and `FORMATS.md` give each number's second, place and size in words.
+1. Plan, with `"plan": true`. `look.png` shows a frame of the video with a ruler in the video's pixels along its edges and, where the camera stands still, a number on each thing that moves in that shot, up to 12 a page; where more move, the run says how many smaller ones have none. A video of more shots gets a page for each, `look-2.png` and on, eight at most, and the numbers run on from page to page. The run and `FORMATS.md` give each number's point, its second and its place as `focus` takes them, and its size.
 2. Plan again with `focus`, the point the page gives for that thing. An agent takes it by itself when one thing fits what you asked for, and shows you the page and asks for the number when several do:
 
    ```json
-   {"video": "match.mp4", "for": "tiktok", "plan": true, "focus": {"at": 3, "x": 670, "y": 511}}
+   {"video": "match.mp4", "for": "tiktok", "plan": true, "focus": ["3 670,511"]}
    ```
 
 3. Look at `followed.png`: small squares of the picture around what was followed, each with its second and a box. A dashed box with a question mark is where reframekit was not sure, and the run and `FORMATS.md` name those seconds. Where a square shows something else, plan again with one more point: a second at which the right thing stands clear of others, and where it is then. The run names one where it can. `"look": "7.3"` draws the page of the second you need, up to 8 of them.
@@ -245,7 +245,7 @@ A point says what to look at from its second on, within its shot. The first one 
 - `close` sets how large the window is for that point, and as an option of its own for all of them: `medium` (the default) lets the thing fill about a third of the window, `near` about 60%, `wide` takes the largest window of the shape, and a number is the window's height in lines of the video, 16 at least, such as 480. The window holds the whole thing with some room around it wherever a window of the shape can, and is not made smaller than what is drawn 4 times as large as filmed. In a small video the largest window can be drawn larger than that already, and then it is the one taken. The run says where that changed what you asked for.
 - `steady` says how calmly the window moves: the seconds it smooths over, 0.2 to 3 (default 0.6).
 
-A point can also be one text, for a tool that takes no objects: its second and its place, then its size, `hold` and `close` where it has them. `"focus": ["3 670,511", "7.3 1420,560 90x210", "12 960,300 hold wide"]` is the list above.
+A point can also be one text, as a plan prints it: its second and its place, then its size, `hold` and `close` where it has them. `"focus": ["3 670,511", "7.3 1420,560 90x210", "12 960,300 hold wide"]` is the list above.
 
 A shot without a point is planned as without `focus`, and nothing is looked for again after a cut, so give a point for each shot the thing is in.
 

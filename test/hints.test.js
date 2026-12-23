@@ -264,7 +264,9 @@ test("a video of more shots than ten pages hold gets 120 of them on its sheets, 
   // paths, as long as the temp folder's and the checkout's: it is measured
   // with short words in their place.
   const shown = r.stdout.split(CLI).join("<cli>").split(dir).join("<tmp>");
-  assert.ok(shown.length < 2000, `${shown.length} characters of summary`);
+  // Eight of its lines are the look pages', each with where its shot starts
+  // and ends.
+  assert.ok(shown.length < 2300, `${shown.length} characters of summary`);
 });
 
 test("a steps.json or a timeline next to the video, or a brand.json or a _brand.yml in the folder --brand names, that is a named pipe holds no run, and one that is a link hands it nothing of the file it leads to: it is left out or refused, in words that say why, while one given itself is read through its link", { skip: process.platform === "win32" }, () => {

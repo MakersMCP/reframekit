@@ -847,11 +847,17 @@ async function lookAt(pages, { info, name, work, picture, times = null, log = ()
   return out;
 }
 
+// A point as focus takes it in one text: its second and its place.
+const pointText = (at, x, y) => `"${at} ${x},${y}"`;
+
 // What one page shows, in words, so a thing can be asked for by its number
-// without the picture, and how many smaller things have none.
-function pageWords({ page, shot, at, still, things, more = 0 }) {
-  const what = things.length ? `What moves there: ${things.map((t) => `${t.n} at ${t.x}, ${t.y} (${pixels(t.w, t.h)})`).join("; ")}.${more ? ` ${more} smaller ${more > 1 ? "things that move have" : "thing that moves has"} no number: read the place and the size of one from the ruler.` : ""}` : still ? "Nothing was seen moving there." : "The camera moves there, so nothing is numbered.";
-  return `${page}: shot ${shot} at ${secs(at)}. ${what}`;
+// without the picture: each number with its point, ready to give, and how many
+// smaller things have none. Of several shots, where this one starts and ends
+// is said too, as a point counts from its shot's start.
+function pageWords({ page, shot, at, still, things, more = 0 }, shots = []) {
+  const span = shots.length > 1 ? shots.find((s) => s.n === shot) : null;
+  const what = things.length ? `What moves there, each with its point: ${things.map((t) => `${t.n} ${pointText(at, t.x, t.y)} (${pixels(t.w, t.h)})`).join("; ")}.${more ? ` ${more} smaller ${more > 1 ? "things that move have" : "thing that moves has"} no number: read the place and the size of one from the ruler.` : ""}` : still ? "Nothing was seen moving there." : "The camera moves there, so nothing is numbered.";
+  return `${page}: shot ${shot}${span ? ` (${Number(span.start).toFixed(2)} to ${secs(span.end)})` : ""} at ${secs(at)}. ${what}`;
 }
 
 // The shots that are padded because what moves is far apart, and what to do
@@ -864,25 +870,30 @@ function apartWords(shots, pages, pointed = []) {
   if (apart.length > 12) list.push(`${apart.length - 12} more`);
   const on = pages.filter((p) => apart.some((s) => s.n === p.shot.n));
   const shows = on.length ? `${names(on.map((p) => p.file))} ${on.length > 1 ? "show" : "shows"} ${one ? "it" : "them"} with ${on.some((p) => p.things.length) ? "numbers" : "a ruler"}; ` : "";
-  return [`Shot${one ? "" : "s"} ${names(list.map(String))} ${one ? "is" : "are"} padded, as what moves in ${one ? "it" : "them"} is far apart. To crop ${one ? "it" : "one"}, take the thing the user named there or ask which one: ${shows}give focus its at, x and y.`];
+  return [`Shot${one ? "" : "s"} ${names(list.map(String))} ${one ? "is" : "are"} padded, as what moves in ${one ? "it" : "them"} is far apart. To crop ${one ? "it" : "one"}, take the thing the user named there or ask which one: ${shows}give focus its point.`];
 }
 
 // How to have the windows follow one thing, or, where focus was given, how
 // to give one more point, with the first thing numbered on the pages as the
 // example, or else the middle of the first page's picture. `where` is how
-// a page is named: by its path, where the reader has none.
+// a page is named: by its path, where the reader has none. The example is the
+// text of a point in a list, which --params and makersmcp's tools both take.
 function howWords(pages, picture, focus = null, where = (page) => page) {
   if (!pages.length) return "";
   const page = pages.find((p) => p.things.length) || pages[0];
   const thing = page.things[0];
   const [x, y] = thing ? [thing.x, thing.y] : [Math.round(picture.x + picture.w / 2), Math.round(picture.y + picture.h / 2)];
-  const point = `{"at": ${page.at}, "x": ${x}, "y": ${y}}`;
-  const read = `in the video's pixels, read from ${where(page.page)}${thing ? "" : "'s ruler, with its size as w and h"}`;
+  const point = pointText(page.at, x, y);
+  const read = `in the video's pixels, read from ${where(page.page)}${thing ? "" : "'s ruler, and after it the thing's size, like 90x210"}`;
   const said = focus
     ? [`Where followed.png shows something else, plan again with one more point in focus: that second, and the place of the right thing then, ${read}. ${thing ? `Number ${thing.n}` : "The middle of its picture"} is ${point}; look draws other seconds.`]
-    : [`To have the windows follow one thing, plan with focus added to the parameters: its second and its place, ${read}. ${thing ? `Number ${thing.n}` : "The middle of its picture"} is "focus": ${point}.`];
-  if (thing && focus) said.push("Where one number is on two things, give the size of the right one too, as w and h, read from the ruler.");
-  if (thing && pages.some((p) => !p.things.length)) said.push("On a page without numbers read x and y, and its size as w and h, from the ruler.");
+    : thing
+      ? [`To have the windows follow one thing, find its number on ${where(page.page)} and plan again with its point as focus. Number ${thing.n} is "focus": [${point}].`]
+      : [`To have the windows follow one thing, plan again with its point as focus: its second and its place, ${read}. The middle of its picture is "focus": [${point}].`];
+  if (!focus && new Set(pages.map((p) => p.shot)).size > 1) said.push("Give a point for each shot the thing is in.");
+  if (thing && focus) said.push("Where one number is on two things, give the size of the right one too, after its place, like 90x210, read from the ruler.");
+  const bare = thing && pages.find((p) => !p.things.length);
+  if (bare) said.push(`On a page without numbers read the thing's place and its size from the ruler, for a point such as "${bare.at} ${Math.round(picture.x + picture.w / 2)},${Math.round(picture.y + picture.h / 2)} 90x210".`);
   if (!focus && pages.reduce((n, p) => Math.max(n, p.things.length), 0) > 1) said.push("Where several things fit what the user asked for, show the page and ask for the number; where one does, take it.");
   return said.join(" ");
 }

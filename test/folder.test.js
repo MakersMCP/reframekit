@@ -255,7 +255,7 @@ test("a crop.json rendered for fewer places keeps the other shapes' windows as s
   fs.writeFileSync(file, JSON.stringify(crop, null, 2));
   const plan = cli([fixture("twoShots"), "--crop", file, "--for", "360x640", "--plan", "--out", out]);
   assert.equal(plan.status, 0, plan.stderr);
-  assert.match(plan.stdout, /1:1 +shots 1 to 2 hold/);
+  assert.match(plan.stdout, /1:1 +shots 1 to 2 still crop/);
   const again = JSON.parse(fs.readFileSync(file, "utf8"));
   again.shots[1].windows["1:1"].path = [["soon", 0, 0]];
   fs.writeFileSync(file, JSON.stringify(again, null, 2));
