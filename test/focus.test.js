@@ -13,7 +13,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const test = require("node:test");
 const { spawnSync } = require("node:child_process");
-const { focusShots, fitFocus, pagesFor, lookAt, pageWords, howWords, apartWords, focusWords, pagesAsJson } = require("../skills/reframekit/scripts/lib/focus");
+const { focusShots, fitFocus, pagesFor, lookAt, pageWords, howWords, apartWords, focusWords, pagesAsJson, widthFor } = require("../skills/reframekit/scripts/lib/focus");
 const { cropJson, readCrop, windowPath, moves } = require("../skills/reframekit/scripts/lib/plan");
 const { drawLooks, drawFollowed, momentsOf, rulerStep } = require("../skills/reframekit/scripts/lib/sheet");
 const { parse, readObject, build, summary, dryRunPlan } = require("../skills/reframekit/scripts/reframekit");
@@ -599,6 +599,15 @@ test("README and SKILL.md say that before a plain wall a moving camera can be ta
     const [said] = text.match(/In front of a plain wall or an even lawn[^\n]*/) || [""];
     assert.match(said, /can be taken for one that stands still.*has a number too.*without `w` and `h`.*give the size there/, file);
   }
+});
+
+test("README and SKILL.md give the window of a place held without a size as it comes out: medium 60% as wide as the largest one, near 35%", () => {
+  const wide = { w: 1280, h: 720 };
+  assert.deepEqual(["medium", "near", "wide"].map((close) => widthFor(close, null, wide, 0).w / wide.w), [0.6, 0.35, 1]);
+  // On a small thing the bound of 4 times as large as filmed gives both the
+  // same window.
+  assert.deepEqual(["medium", "near"].map((close) => widthFor(close, { w: 46, h: 96 }, { w: 406, h: 720 }, 270)), Array(2).fill({ w: 270, bound: "least", over: false }));
+  for (const file of ["README.md", "skills/reframekit/SKILL.md"]) assert.match(fs.readFileSync(path.join(__dirname, "..", file), "utf8"), /held without a size [^.]*`medium` is 60% as wide as the largest window and `near` 35%\./, file);
 });
 
 // ─── look.png and followed.png ─────────────────────────────────────────────
