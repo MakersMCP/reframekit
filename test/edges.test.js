@@ -518,6 +518,36 @@ test("the sheet's frames of an MPEG-TS, an MPEG-PS and Motion JPEG video in a fi
   }
 });
 
+test("a look page of the first moments of an AVI and an FLV whose frames are decoded in another order than they are shown has the frame of its second, not one after the next key frame", () => {
+  // A white box that crosses the picture at 100 px a second, as above, and a
+  // key frame every half second. The moment lies nearer to the file's start
+  // than ffmpeg goes back for a key frame in these two.
+  for (const name of ["order.avi", "order.flv"]) {
+    const file = path.join(dir, name);
+    ffmpeg(["-f", "lavfi", "-i", "color=c=0x203040:s=640x360:r=30:d=3", "-f", "lavfi", "-i", "color=c=white:s=16x16:r=30:d=3", "-filter_complex", "[0][1]overlay=x='20+100*t':y=40:eval=frame", "-c:v", "libx264", "-preset", "veryfast", "-crf", "12", "-bf", "3", "-g", "15", "-sc_threshold", "0", "-pix_fmt", "yuv420p", file]);
+    const out = outDir(`look-${name.replace(".", "-")}`);
+    const r = cli([file, "--for", "youtube", "--look", "0.1", "--plan", "--out", out]);
+    assert.equal(r.status, 0, r.stderr);
+    const page = path.join(out, "look.png");
+    const width = probe(page).video.width;
+    const px = spawnSync("ffmpeg", ["-v", "error", "-i", page, "-f", "rawvideo", "-pix_fmt", "rgb24", "-"], { maxBuffer: 64 * 1024 * 1024 }).stdout;
+    // As sheet.js lays out the page of a 640x360 video: the picture at twice
+    // its size, 54 px in and 112 px down.
+    let [sum, n] = [0, 0];
+    for (let y = 112 + 80; y < 112 + 112; y++) {
+      for (let x = 54; x < 54 + 1280; x++) {
+        const i = (y * width + x) * 3;
+        if (px[i] > 200 && px[i + 1] > 200 && px[i + 2] > 200) [sum, n] = [sum + x - 54, n + 1];
+      }
+    }
+    assert.ok(n > 0, `${name}: the page shows no box`);
+    // The box's middle is at 28 + 100 t, and an AVI shows its first frame a
+    // few frames after its first second.
+    const shown = (sum / n / 2 - 28) / 100;
+    assert.ok(shown > -0.02 && shown < 0.15, `${name}: the page of 0.1 s shows ${shown.toFixed(3)} s`);
+  }
+});
+
 test("a frame of the sheet that ffmpeg fails to take, as one the system kills as memory runs out, stops the run with how ffmpeg ended and makes no folder, where the sheet drew it as a moment with no picture; one killed once is taken again alone and drawn", { skip: process.platform === "win32" }, () => {
   // The system's ffmpeg, but for the runs that take a frame for the sheet
   // (-frames:v 1 into a pipe of raw frames): killed as when memory runs

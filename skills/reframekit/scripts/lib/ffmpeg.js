@@ -805,6 +805,19 @@ const SHIFT = 1;
 const openVideo = (info, file = info.file) => ["-copyts", "-itsoffset", String(SHIFT), "-reinit_filter:v", "0", ...opening(info, file)];
 const fromOrigin = (info) => ((Number.isFinite(info.origin) ? info.origin : 0) + SHIFT).toFixed(6);
 
+// The options, before openVideo()'s, that have a reading of the frames from
+// `at` on, in seconds from the origin, start at the key frame before it. None
+// for the video's first half second: where frames are decoded in another
+// order than they are shown, ffmpeg asks an AVI or an FLV for a key frame
+// 3/23 s before the second it was given, and where that is before the file's
+// start the seek fails and the first key frames are passed over. What it read
+// then began up to seconds later, and nothing said so.
+const SEEK_LEAST = 0.5;
+function seekTo(info, at) {
+  const seek = Math.floor((at + (Number.isFinite(info.origin) ? info.origin : 0) - (info.startTime || 0)) * 1000) / 1000;
+  return seek < SEEK_LEAST ? [] : ["-noaccurate_seek", "-ss", seek.toFixed(3)];
+}
+
 // The picture at the size it is shown, in square pixels, a frame of
 // another size scaled to it; `how` adds scale's own options.
 const shownPicture = (info, how = "") => `scale=${info.video.displayWidth}:${info.video.displayHeight}${how},setsar=1`;
@@ -1002,4 +1015,4 @@ function pickEncoder() {
   return encoder;
 }
 
-module.exports = { MISSING, ffmpegPath, ffprobePath, checkTools, unanswered, run, mustRun, unfinished, SHORT_FILE, sameGiven, withGiven, opening, probe, measureLength, pickEncoder, rational, ratesOf, lastLine, ownLines, saidBy, unsaid, failure, refusal, endedBy, stops, stopAll, stoppedLately, openVideo, fromOrigin, shownPicture, SHIFT, unindexed, readableCopy, gapsOf, frameTimes };
+module.exports = { MISSING, ffmpegPath, ffprobePath, checkTools, unanswered, run, mustRun, unfinished, SHORT_FILE, sameGiven, withGiven, opening, probe, measureLength, pickEncoder, rational, ratesOf, lastLine, ownLines, saidBy, unsaid, failure, refusal, endedBy, stops, stopAll, stoppedLately, openVideo, fromOrigin, seekTo, shownPicture, SHIFT, unindexed, readableCopy, gapsOf, frameTimes };

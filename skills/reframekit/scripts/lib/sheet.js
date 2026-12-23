@@ -12,7 +12,7 @@
 // video's pixels and a number on each thing that moves, and followed.png
 // shows what focus followed, square by square (focus.js).
 
-const { mustRun, openVideo, fromOrigin } = require("./ffmpeg");
+const { mustRun, openVideo, fromOrigin, seekTo } = require("./ffmpeg");
 const { canvas, png } = require("./draw");
 const { moves, windowPath } = require("./plan");
 
@@ -23,8 +23,8 @@ const INK = { ground: "#111114", text: "#f4f1ea", dim: "#8b8a93", panel: "#1c1c2
 
 // One frame of the video at t, as RGB at w x h, t counted from the
 // video's origin as every run that reads it counts (ffmpeg.js). ffmpeg
-// seeks to the key frame before t, counting from the file's own start,
-// and the graph keeps the first frame from t on: null when ffmpeg ends
+// starts at the key frame before t (ffmpeg.js seekTo()), and the graph
+// keeps the first frame from t on: null when ffmpeg ends
 // well with no frame there, as the picture has none of its own, or none
 // ffmpeg can decode from that key frame on, as in a damaged end of the
 // file. By itself ffmpeg fails a run when more than two thirds of the
@@ -42,8 +42,7 @@ const INK = { ground: "#111114", text: "#f4f1ea", dim: "#8b8a93", panel: "#1c1c2
 // part of it.
 async function frameAt(info, t, w, h, work, page, part = null) {
   const at = Math.max(0, t);
-  const seek = Math.max(0, Math.floor((at + (Number.isFinite(info.origin) ? info.origin : 0) - (info.startTime || 0)) * 1000) / 1000);
-  const r = await mustRun(["-v", "error", "-max_error_rate", "1", "-threads", "2", "-noaccurate_seek", "-ss", seek.toFixed(3), ...openVideo(info), "-map", `0:${info.video.index}`, "-frames:v", "1", "-vf", `setpts=PTS-${fromOrigin(info)}/TB,trim=start=${at.toFixed(4)},${part ? `crop=${part.w}:${part.h}:${part.x}:${part.y},` : ""}scale=${w}:${h}:flags=area,format=rgb24`, "-f", "rawvideo", "pipe:1"], `Taking the frame at ${at.toFixed(2)} s for ${page}`, { cwd: work, collect: true });
+  const r = await mustRun(["-v", "error", "-max_error_rate", "1", "-threads", "2", ...seekTo(info, at), ...openVideo(info), "-map", `0:${info.video.index}`, "-frames:v", "1", "-vf", `setpts=PTS-${fromOrigin(info)}/TB,trim=start=${at.toFixed(4)},${part ? `crop=${part.w}:${part.h}:${part.x}:${part.y},` : ""}scale=${w}:${h}:flags=area,format=rgb24`, "-f", "rawvideo", "pipe:1"], `Taking the frame at ${at.toFixed(2)} s for ${page}`, { cwd: work, collect: true });
   return r.stdout && r.stdout.length >= w * h * 3 ? r.stdout.subarray(0, w * h * 3) : null;
 }
 

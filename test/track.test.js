@@ -336,7 +336,7 @@ test("held points alone read nothing of the video", async () => {
   }
 });
 
-test("a video stored sideways, one with a varying rate, one whose times start late, a stream without an index, one within black bars and a shot in the middle are followed as well", async () => {
+test("a video stored sideways, one with a varying rate, one whose times start late, a stream without an index, an AVI and an FLV whose frames are decoded in another order than they are shown, one within black bars and a shot in the middle are followed as well", async () => {
   const drawn = { ...grass, width: 480, height: 270, seconds: 4, things: [walks(way(80, 140, [[1.5, 80], [2.2, 0], [4, 70, 6]]), 90)] };
   const plain = path.join(dir, "plain.mp4");
   const shot = await film(plain, drawn);
@@ -373,6 +373,16 @@ test("a video stored sideways, one with a varying rate, one whose times start la
   const stream = path.join(dir, "stream.ts");
   ffmpeg(["-i", plain, "-c", "copy", "-output_ts_offset", "7", "-f", "mpegts", stream]);
   await look("a stream", await sceneOf(stream, { info: await readableCopy(probe(stream), fs.mkdtempSync(path.join(dir, "copy-"))) }));
+
+  // Two of the kinds in which ffmpeg looks for a key frame before the second
+  // it is given. The packets of the AVI state no time of their own.
+  for (const name of ["order.avi", "order.flv"]) {
+    const other = path.join(dir, name);
+    ffmpeg(["-i", plain, "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-bf", "3", "-g", "25", "-sc_threshold", "0", other]);
+    const ordered = await sceneOf(other);
+    assert.equal(ordered.times.length, shot.count, name);
+    await look(name, ordered);
+  }
 
   // Black bars above and below: the picture is what lies between them.
   const barred = path.join(dir, "barred.mp4");

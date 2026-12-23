@@ -13,7 +13,7 @@
 
 const fs = require("node:fs");
 const path = require("node:path");
-const { mustRun, openVideo, fromOrigin, shownPicture } = require("./ffmpeg");
+const { mustRun, openVideo, fromOrigin, seekTo, shownPicture } = require("./ffmpeg");
 const { wayIn, turn } = require("./folder");
 
 const clamp = (x, lo, hi) => (x < lo ? lo : x > hi ? hi : x);
@@ -98,13 +98,9 @@ function framesOf({ times, shot, info }) {
   return { first, last: end - 1 };
 }
 
-// The start of every reading: from the key frame before `at`, as sheet.js
-// frameAt() counts it. The filters that follow count seconds from the
-// video's own origin.
-function reading(info, at) {
-  const seek = Math.max(0, Math.floor((at + (Number.isFinite(info.origin) ? info.origin : 0) - (info.startTime || 0)) * 1000) / 1000);
-  return ["-v", "error", "-max_error_rate", "1", "-noaccurate_seek", "-ss", seek.toFixed(3), ...openVideo(info), "-map", `0:${info.video.index}`, "-vf"];
-}
+// The start of every reading: from the key frame before `at`. The filters
+// that follow count seconds from the video's own origin.
+const reading = (info, at) => ["-v", "error", "-max_error_rate", "1", ...seekTo(info, at), ...openVideo(info), "-map", `0:${info.video.index}`, "-vf"];
 const counted = (info) => `setpts=PTS-${fromOrigin(info)}/TB`;
 const within = (from, to) => `trim=start=${Math.max(0, from).toFixed(6)}:end=${Math.max(0, to).toFixed(6)}`;
 function shrunk(info, part, size) {
