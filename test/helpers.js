@@ -154,7 +154,7 @@ function cli(args, options = {}) {
 
 // The options that take the word after them, and the switches, as the
 // kit's table has them.
-const VALUED = new Set(["--for", "--mode", "--pad", "--brand", "--crop", "--cuts", "--steps", "--seconds", "--lufs", "--fps", "--cover", "--out", "--captions"]);
+const VALUED = new Set(["--for", "--mode", "--pad", "--brand", "--crop", "--cuts", "--steps", "--close", "--steady", "--look", "--seconds", "--lufs", "--fps", "--cover", "--out", "--captions"]);
 const SWITCHES = new Set(["--plan", "--json", "--dry-run", "--no-trim"]);
 
 // The parameters a command line gives, as the one JSON object --params
@@ -252,10 +252,57 @@ function wordedVideo(file, { n, texts = {}, still = false, jpeg = false, sound =
   return file;
 }
 
+// A video of `n` pictures painted here: `paint(i, y, u, v)` fills picture i's
+// three planes (yuv420p, the colors at half the size both ways), which come
+// in gray. `rate` is the pictures a second as ffmpeg takes it ("30000/1001"),
+// `input` and `output` are more of its options, before the pictures and
+// after them. Near lossless, so that a value painted is the value read.
+function paintedVideo(file, { width = 320, height = 180, rate = "30", n, paint, input = [], output = [] }) {
+  const size = width * height;
+  const all = Buffer.alloc(((size * 3) / 2) * n, 128);
+  for (let i = 0; i < n; i++) {
+    const at = i * ((size * 3) / 2);
+    paint(i, all.subarray(at, at + size), all.subarray(at + size, at + (size * 5) / 4), all.subarray(at + (size * 5) / 4, at + (size * 3) / 2));
+  }
+  const args = ["-hide_banner", "-v", "error", "-y", ...input, "-f", "rawvideo", "-pix_fmt", "yuv420p", "-s", `${width}x${height}`, "-framerate", rate, "-i", "pipe:0", "-c:v", "libx264", "-preset", "veryfast", "-qp", "2", "-g", "30", "-pix_fmt", "yuv420p", ...output, file];
+  const r = spawnSync("ffmpeg", args, { input: all, timeout: 120_000, maxBuffer: 1 << 26 });
+  if (r.status !== 0) throw new Error(`ffmpeg ${args.join(" ")}\n${r.stderr}`);
+  return file;
+}
+
+// Every frame of one file's picture as the kit's own filter graph makes it,
+// not encoded: the windows of `shots` for the shape `key`, cut from the
+// video for `place`. at(k, x, y) is frame k's [Y, U, V] there, and luma(k)
+// its whole Y plane.
+async function windowFrames(file, { shots, key = "9:16", place = "180x320", pad = { kind: "color", hex: "#ff00ff" }, seconds = null, picture = null }) {
+  const lib = path.join(__dirname, "../skills/reframekit/scripts/lib");
+  const { probe: kitProbe, openVideo, frameTimes } = require(path.join(lib, "ffmpeg"));
+  const { jobsFor, outputRate, rateValue, videoGraph } = require(path.join(lib, "render"));
+  const { parsePlaces } = require(path.join(lib, "places"));
+  const info = kitProbe(file);
+  const work = fs.mkdtempSync(path.join(dir, "graph-"));
+  const { displayWidth: w, displayHeight: h } = info.video;
+  const ctx = { info, picture: picture || { x: 0, y: 0, w, h }, shots, mode: "follow", pad, seconds, trim: true, lufs: -14, fps: outputRate(info.video), cover: 1, work, log: () => {}, version: "test", times: await frameTimes(info) };
+  const [job] = jobsFor([parsePlaces(place)[0]], ctx);
+  const { graph, commands } = videoGraph(job, ctx);
+  for (const [name, text] of Object.entries(commands || {})) fs.writeFileSync(path.join(work, name), text);
+  const r = spawnSync("ffmpeg", ["-hide_banner", "-v", "error", "-nostdin", ...openVideo(info), "-filter_complex", graph, "-map", "[v]", "-f", "rawvideo", "-pix_fmt", "yuv420p", "pipe:1"], { cwd: work, maxBuffer: 1 << 30 });
+  if (r.status !== 0) throw new Error(`${graph}\n${r.stderr}`);
+  const [W, H] = [job.width, job.height];
+  const size = (W * H * 3) / 2;
+  const luma = (k) => r.stdout.subarray(k * size, k * size + W * H);
+  const at = (k, x, y) => {
+    const own = r.stdout.subarray(k * size, (k + 1) * size);
+    const c = (y >> 1) * (W >> 1) + (x >> 1);
+    return [own[y * W + x], own[W * H + c], own[(W * H * 5) / 4 + c]];
+  };
+  return { info, job, graph, commands, rate: rateValue(ctx.fps), times: ctx.times, count: r.stdout.length / size, width: W, height: H, at, luma };
+}
+
 // What a shell script that stands in for ffprobe or ffmpeg was started
 // with, for it to match: its arguments, and the file the run passes it as
 // its descriptor 3, as it passes one that a folder's formats.json names
 // (lib/media.js hold()), where the system tells which that is.
 const GIVEN = "$* $(readlink /proc/$$/fd/3 2>/dev/null)";
 
-module.exports = { dir, CLI, ffmpeg, fixture, wordedVideo, probe, loudness, frameAt, cli, outDir, GIVEN, knows, paramsOf, runParams, TWO_SHOTS, ENCODE, SOUND };
+module.exports = { dir, CLI, ffmpeg, fixture, wordedVideo, paintedVideo, windowFrames, probe, loudness, frameAt, cli, outDir, GIVEN, knows, paramsOf, runParams, TWO_SHOTS, ENCODE, SOUND };

@@ -71,6 +71,9 @@ const MOVES_TAKE = 60_000;
 // file that is there, nor through a link.
 const NEW = { flag: "wx" };
 const SHEET = /^sheet(-\d+)?\.png$/;
+// The pictures to point at things on, eight at most, and those of what was
+// followed (sheet.js).
+const LOOKS = /^(?:look(-[2-8])?|followed)\.png$/;
 // The folders of their own a check of one of this folder's files writes
 // in, reframekit-check-<name> beside the file checked: reframekit-check-
 // tiktok for tiktok.mp4, reframekit-check-formats for formats.json, as an
@@ -83,7 +86,7 @@ const CHECKS = /^reframekit-check-[\p{L}\p{N}\p{M}-]{1,90}$/u;
 // or its size (places.js), and of the others it sets aside: a check's reports
 // and its folder. A record of moves that someone else laid out can name any
 // file of the folder, and has a run move and remove none but these.
-const OURS = new RegExp(`^(?:crop\\.json|formats\\.json|FORMATS\\.md|sheet(?:-\\d{1,9})?\\.png|(?:${NAMES.join("|")}|\\d{2,5}x\\d{2,5})(?:\\.mp4|-cover\\.jpg))$`);
+const OURS = new RegExp(`^(?:crop\\.json|formats\\.json|FORMATS\\.md|(?:sheet|look)(?:-\\d{1,9})?\\.png|followed\\.png|(?:${NAMES.join("|")}|\\d{2,5}x\\d{2,5})(?:\\.mp4|-cover\\.jpg))$`);
 const isSetAside = (name) => OURS.test(name) || name === "CHECK.md" || name === "check.json" || CHECKS.test(name);
 // The files a folder's own system leaves in it, which a run passes over:
 // Finder's .DS_Store and the ._ files macOS writes on a disk of another
@@ -1106,7 +1109,7 @@ function judged(dir, full, list, places, rules) {
 
 // What claim() decides from the folder's survey `s`.
 function judge(dir, full, s, { video, writes, crop = null, ownCrop = false, cropPrint = null, inputs = [] }) {
-  if (!s.exists) return { dir: full, exists: false, run: null, own: s.own, checks: s.checks, prints: s.prints, unread: false };
+  if (!s.exists) return { dir: full, exists: false, ownCrop: false, run: null, own: s.own, checks: s.checks, prints: s.prints, unread: false };
   const givenCrop = crop ? idOf(crop) : null;
   const given = new Set(inputs.map(idOf).filter(Boolean));
   const isGiven = (name) => given.has(idOf(s.at(name)));
@@ -1143,7 +1146,7 @@ function judge(dir, full, s, { video, writes, crop = null, ownCrop = false, crop
       throw new Error(crop ? `${file} was edited by hand, and this run would replace it with the windows of ${crop}. Render it by giving it with --crop instead, or move it out of ${dir} first.` : `${file} was edited by hand, and this run would plan over it. Render it by giving it with --crop, or move it out of ${dir} to plan again.`);
     }
   }
-  return { dir: full, exists: true, run: s.run, own: s.own, checks: s.checks, prints: s.prints, unread: s.unread };
+  return { dir: full, exists: true, ownCrop, run: s.run, own: s.own, checks: s.checks, prints: s.prints, unread: s.unread };
 }
 
 // ─── the hidden folder ─────────────────────────────────────────────────────
@@ -1904,4 +1907,4 @@ function finishStage(rec, remove = [], folder = null) {
   unguard();
 }
 
-module.exports = { slug, defaultOut, digestOf, handMade, survey, claim, wouldClaim, checkWritable, unwritable, wayTo, WHY, CHECKS, SYSTEM, SIGNALS, guard, turn, openStage, wayIn, sure, NEW, finishStage, drop, sweep, halfChanged, placeOf, undoneNotes, withNotes, running, startOf, holds, going, readText, readGiven, readJson, readOwner, LINK, LINKED, isLink, marked, printOf, printOfBytes, sizeOf, folded, pathFrom, fromStart, real, apart, idOf, reportWritten, makeMissing, removeMade, hold, letGo, into, through, reach, SHEET, STAGE };
+module.exports = { slug, defaultOut, digestOf, handMade, survey, claim, wouldClaim, checkWritable, unwritable, wayTo, WHY, CHECKS, SYSTEM, SIGNALS, guard, turn, openStage, wayIn, sure, NEW, finishStage, drop, sweep, halfChanged, placeOf, undoneNotes, withNotes, running, startOf, holds, going, readText, readGiven, readJson, readOwner, LINK, LINKED, isLink, marked, printOf, printOfBytes, sizeOf, folded, pathFrom, fromStart, real, apart, idOf, reportWritten, makeMissing, removeMade, hold, letGo, into, through, reach, SHEET, STAGE, LOOKS };

@@ -783,9 +783,9 @@ test("a check of a folder's formats.json kept in reframekit-check-formats inside
   assert.ok(fs.existsSync(path.join(checks, "CHECK.md")));
   const again = cli([fixture("twoShots"), "--for", "360x640", "--out", out]);
   assert.equal(again.status, 0, again.stderr);
-  assert.match(again.stdout, /Removed from the earlier run: reframekit-check-formats/);
+  assert.match(again.stdout, /Removed from the earlier run: look-2\.png, look\.png, reframekit-check-formats/);
   assert.ok(!fs.existsSync(checks));
-  assert.match(fs.readFileSync(path.join(out, "FORMATS.md"), "utf8"), /Removed from the earlier run in this folder: reframekit-check-formats \(its check was of the files made before this run; run reframekit check again\)/);
+  assert.match(fs.readFileSync(path.join(out, "FORMATS.md"), "utf8"), /Removed from the earlier run in this folder: look-2\.png, look\.png and reframekit-check-formats \(its check was of the files made before this run; run reframekit check again\)/);
   // With a file of someone's in it, the folder stays.
   assert.equal(cli(["check", path.join(out, "formats.json"), "--out", checks]).status, 0);
   fs.writeFileSync(path.join(checks, "notes.txt"), "mine");

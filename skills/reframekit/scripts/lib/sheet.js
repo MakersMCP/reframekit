@@ -7,10 +7,14 @@
 // what matters. A long video gets more than one page: sheet.png,
 // sheet-2.png and so on, twelve shots to a page, ten pages at most; a
 // video of more shots than that shows 120 of them, spread evenly.
+//
+// look.png is for pointing: one frame of a shot, large, with a ruler in the
+// video's pixels and a number on each thing that moves, and followed.png
+// shows what focus followed, square by square (focus.js).
 
 const { mustRun, openVideo, fromOrigin } = require("./ffmpeg");
 const { canvas, png } = require("./draw");
-const { windowPath } = require("./plan");
+const { moves, windowPath } = require("./plan");
 
 const SHOTS_PER_PAGE = 12;
 const MAX_PAGES = 10;
@@ -33,11 +37,13 @@ const INK = { ground: "#111114", text: "#f4f1ea", dim: "#8b8a93", panel: "#1c1c2
 // with two threads. A grab that fails otherwise, or that a signal ends,
 // as when the system kills it as memory runs out, fails with how ffmpeg
 // ended (ffmpeg.js mustRun()), never taken for a moment with no picture,
-// and is said to be for `page`, the sheet the frame is drawn on.
-async function frameAt(info, t, w, h, work, page) {
+// and is said to be for `page`, the sheet the frame is drawn on. With
+// `part`, { x, y, w, h } in even pixels of the picture as shown, only that
+// part of it.
+async function frameAt(info, t, w, h, work, page, part = null) {
   const at = Math.max(0, t);
   const seek = Math.max(0, Math.floor((at + (Number.isFinite(info.origin) ? info.origin : 0) - (info.startTime || 0)) * 1000) / 1000);
-  const r = await mustRun(["-v", "error", "-max_error_rate", "1", "-threads", "2", "-noaccurate_seek", "-ss", seek.toFixed(3), ...openVideo(info), "-map", `0:${info.video.index}`, "-frames:v", "1", "-vf", `setpts=PTS-${fromOrigin(info)}/TB,trim=start=${at.toFixed(4)},scale=${w}:${h}:flags=area,format=rgb24`, "-f", "rawvideo", "pipe:1"], `Taking the frame at ${at.toFixed(2)} s for ${page}`, { cwd: work, collect: true });
+  const r = await mustRun(["-v", "error", "-max_error_rate", "1", "-threads", "2", "-noaccurate_seek", "-ss", seek.toFixed(3), ...openVideo(info), "-map", `0:${info.video.index}`, "-frames:v", "1", "-vf", `setpts=PTS-${fromOrigin(info)}/TB,trim=start=${at.toFixed(4)},${part ? `crop=${part.w}:${part.h}:${part.x}:${part.y},` : ""}scale=${w}:${h}:flags=area,format=rgb24`, "-f", "rawvideo", "pipe:1"], `Taking the frame at ${at.toFixed(2)} s for ${page}`, { cwd: work, collect: true });
   return r.stdout && r.stdout.length >= w * h * 3 ? r.stdout.subarray(0, w * h * 3) : null;
 }
 
@@ -95,9 +101,8 @@ function windowLabel(win) {
   if (!win) return "";
   if (win.mode === "full") return "FULL";
   if (win.mode === "pad") return "PAD";
-  const moves = win.path && win.path.length > 1 && win.path.some((k) => k[1] !== win.path[0][1] || k[2] !== win.path[0][2]);
   const keeps = win.keeps === null || win.keeps === undefined ? "" : ` ${pct(win.keeps)}`;
-  return `${moves ? "FOLLOWS" : "HOLDS"}${keeps}`;
+  return `${moves(win) ? "FOLLOWS" : "HOLDS"}${keeps}`;
 }
 
 // Draws the sheets, one page at a time, fetching only that page's frames.
@@ -151,7 +156,7 @@ async function drawSheets({ info, picture, shots: all, shapes, work, title, held
       }
       const p = paths[key](t);
       if (!p) continue;
-      c.frame(fx + p[0] * k + inset, fy + p[1] * k + inset, win.w * k - 2 * inset, win.h * k - 2 * inset, color, { thick: 2 });
+      c.frame(fx + p[0] * k + inset, fy + p[1] * k + inset, p[2] * k - 2 * inset, p[3] * k - 2 * inset, color, { thick: 2 });
     }
     // Its moment, on a patch of the ground drawn over the frame and the
     // outlines, so it reads on a light picture too, and what the frame is
@@ -217,4 +222,185 @@ async function drawSheets({ info, picture, shots: all, shapes, work, title, held
   return { pages, drawn: shots.length, note, many };
 }
 
-module.exports = { drawSheets, windowLabel, COLORS };
+// ─── look.png ──────────────────────────────────────────────────────────────
+
+// A look page's picture is at most this long, as a page that is longer is
+// shrunk by what shows it to an assistant until its ruler cannot be read,
+// and a small picture is enlarged at most twice.
+const LOOK_LONG = 1400;
+const LOOK_LARGER = 2;
+// The numbers of a ruler are at least this many pixels of the page apart.
+const RULER_APART = 60;
+
+// Where a ruler's numbers go for a picture drawn `k` times its size: every
+// 50, 100, 200 or 500 pixels of the video and on, and the ticks between.
+function rulerStep(k) {
+  for (let ten = 10; ; ten *= 10) for (const n of [5, 10, 20]) if (n * ten * k >= RULER_APART) return { step: n * ten, tick: (n * ten) / (n === 20 ? 4 : 5) };
+}
+
+// The look pages: `pages` is a list of { file, shot, at, things, more }, with
+// things { n, x, y, w, h } in the video's pixels, x and y the middle, and how
+// many smaller ones have no number. Each
+// comes back with its PNG. `held` as for the sheets.
+async function drawLooks({ info, pages, work, held = null }) {
+  const video = info.video;
+  const W = video.displayWidth;
+  const H = video.displayHeight;
+  const k = Math.min(LOOK_LARGER, LOOK_LONG / Math.max(W, H));
+  const [w, h] = [Math.max(2, Math.round(W * k)), Math.max(2, Math.round(H * k))];
+  const { step, tick } = rulerStep(k);
+  const shownAt = (t) => (held !== null && t >= held - 1e-6 ? Math.max(0, held - 1.5 / (video.fps > 0 ? video.fps : 30)) : t);
+  const got = await grabAll(pages, (page) => frameAt(info, shownAt(page.at), w, h, work, page.file), grabsAtOnce(video));
+  // The bands: the title and what the page is for, the ruler above the
+  // picture and the one on its left, as wide as its longest number.
+  const digits = String(Math.floor(H / step) * step).length;
+  const left = 12 * digits + 18;
+  const top = 84;
+  const band = 28;
+  return pages.map((page, i) => {
+    const numbered = page.more ? `NUMBERED: THE ${page.things.length} LARGEST THAT MOVE. ${page.more} SMALLER ${page.more > 1 ? "ONES HAVE" : "ONE HAS"} NONE.` : "A NUMBER IS ON EACH THING THAT MOVES.";
+    const c = canvas(Math.max(left + w + 12, 640, page.more ? 12 * numbered.length + 24 : 0), top + band + h + 12, INK.ground);
+    c.text(12, 14, `SHOT ${page.shot.n} AT ${page.at.toFixed(2)} S (${page.shot.start.toFixed(2)} TO ${page.shot.end.toFixed(2)} S)`, INK.text, 3);
+    c.text(12, 48, page.things.length ? "THE RULER COUNTS THE VIDEO'S PIXELS." : "THE RULER COUNTS THE VIDEO'S PIXELS. NOTHING IS NUMBERED HERE.", INK.dim, 2);
+    if (page.things.length) c.text(12, 66, numbered, INK.dim, 2);
+    const [px, py] = [left, top + band];
+    if (got[i]) c.blit(got[i], w, h, px, py);
+    else {
+      c.rect(px, py, w, h, INK.panel);
+      c.text(px + 12, py + 12, "NO PICTURE", INK.text, 3);
+    }
+    // The ruler: ticks and numbers beside the picture, and at each number a
+    // line over it, half dark and half light, so it is seen on both.
+    for (let at = 0; at <= W; at += tick) {
+      const x = px + at * k;
+      const long = at % step === 0;
+      c.rect(x, py - (long ? 8 : 4), 1, long ? 8 : 4, long ? INK.text : INK.dim);
+      if (!long) continue;
+      const label = String(at);
+      c.text(Math.min(x - c.textWidth(label, 2) / 2 + 1, c.width - c.textWidth(label, 2) - 2), py - 25, label, INK.text, 2);
+      if (at > 0 && at < W) for (const [dx, ink] of [[0, "#000000"], [1, "#ffffff"]]) c.rect(x + dx, py, 1, h, ink, 0.25);
+    }
+    for (let at = 0; at <= H; at += tick) {
+      const y = py + at * k;
+      const long = at % step === 0;
+      c.rect(px - (long ? 8 : 4), y, long ? 8 : 4, 1, long ? INK.text : INK.dim);
+      if (!long) continue;
+      const label = String(at);
+      c.text(px - 12 - c.textWidth(label, 2), Math.min(y - 7, py + h - 15), label, INK.text, 2);
+      if (at > 0 && at < H) for (const [dy, ink] of [[0, "#000000"], [1, "#ffffff"]]) c.rect(px, y + dy, w, 1, ink, 0.25);
+    }
+    // The things: a frame round each, and its number on a patch of the
+    // frame's color beside it, where it covers the least of the other numbers
+    // and of the things.
+    const boxes = page.things.map((thing) => [px + (thing.x - thing.w / 2) * k, py + (thing.y - thing.h / 2) * k, thing.w * k, thing.h * k]);
+    const shared = (a, b) => Math.max(0, Math.min(a[0] + a[2], b[0] + b[2]) - Math.max(a[0], b[0])) * Math.max(0, Math.min(a[1] + a[3], b[1] + b[3]) - Math.max(a[1], b[1]));
+    const patches = [];
+    for (const [j, thing] of page.things.entries()) {
+      const color = COLORS[j % COLORS.length];
+      const [x1, y1] = [boxes[j][0] - 3, boxes[j][1] - 3];
+      const [x2, y2] = [x1 + boxes[j][2] + 6, y1 + boxes[j][3] + 6];
+      c.frame(x1, y1, x2 - x1, y2 - y1, color, { thick: 3 });
+      const label = String(thing.n);
+      const size = [c.textWidth(label, 4) + 12, 38];
+      const inside = ([x, y]) => [Math.min(px + w - size[0], Math.max(px, x)), Math.min(py + h - size[1], Math.max(py, y))];
+      const covers = (at) => patches.reduce((sum, p) => sum + 4 * shared([...at, ...size], p), 0) + boxes.reduce((sum, box) => sum + shared([...at, ...size], box), 0);
+      const best = [[x1, y1 - size[1]], [x2 - size[0], y1 - size[1]], [x1, y2], [x2 - size[0], y2], [x2, y1], [x1 - size[0], y1]].map(inside).map((at) => ({ at, covers: covers(at) })).reduce((a, b) => (b.covers < a.covers - 1 ? b : a));
+      patches.push([...best.at, ...size]);
+      c.rect(...best.at, ...size, color);
+      c.text(best.at[0] + 6, best.at[1] + 5, label, INK.ground, 4);
+    }
+    return { ...page, png: png(c, { Software: "reframekit" }) };
+  });
+}
+
+// ─── followed.png ──────────────────────────────────────────────────────────
+
+const SQUARE = 240;
+const SQUARES = 12;
+const SQUARES_ACROSS = 6;
+// How many times as large as the thing the part of the picture round it is.
+const ROUND = 2.2;
+// The least a side of the box is drawn, in the square's pixels.
+const BOX_LEAST = 24;
+
+// Which moments followed.png shows: twelve spread over the shots with points,
+// one at least of what each point holds for, and the middle of each doubt
+// none of them comes near to, up to six more.
+function momentsOf(seen) {
+  const total = seen.reduce((sum, s) => sum + s.shot.end - s.shot.start, 0);
+  const near = (looks, t) => looks.reduce((best, l) => (Math.abs(l.t - t) < Math.abs(best.t - t) ? l : best));
+  const moments = [];
+  for (const s of seen.filter((one) => one.looks.length)) {
+    const firsts = s.looks.filter((l, i) => !i || l.point !== s.looks[i - 1].point);
+    for (const [k, first] of firsts.entries()) {
+      const [from, to] = [k ? first.t : s.shot.start, k + 1 < firsts.length ? firsts[k + 1].t : s.shot.end];
+      const own = s.looks.filter((l) => l.point === first.point);
+      const n = Math.max(1, Math.floor((SQUARES * (to - from)) / total));
+      for (let i = 0; i < n; i++) moments.push({ shot: s.shot, look: near(own, from + ((i + 0.5) * (to - from)) / n) });
+    }
+  }
+  const doubts = seen.flatMap((s) => (s.looks.length ? s.doubts.map((d) => ({ long: d.to - d.from, shot: s.shot, look: near(s.looks, (d.from + d.to) / 2) })) : []));
+  const shown = (d) => moments.some((m) => m.shot === d.shot && Math.abs(m.look.t - d.look.t) <= d.long / 4);
+  for (const { shot, look } of doubts.filter((d) => !shown(d)).sort((a, b) => b.long - a.long).slice(0, 6)) moments.push({ shot, look });
+  return moments.sort((a, b) => a.look.t - b.look.t).filter((m, i, all) => !i || m.look.t - all[i - 1].look.t > 1e-6);
+}
+
+// followed.png from what focusShots() saw of each shot with points: small
+// squares of the picture round what was followed, with its box and second.
+async function drawFollowed({ info, picture, seen, work, title }) {
+  const file = "followed.png";
+  const moments = momentsOf(seen).map(({ look }) => {
+    const [bw, bh] = [look.box[2] - look.box[0], look.box[3] - look.box[1]];
+    // A held place without a size has none: the picture round it.
+    const side = Math.max(48, bw || bh ? ROUND * Math.max(bw, bh) : 0.4 * Math.min(picture.w, picture.h));
+    // Of a thing larger than the picture's shorter side the part is no
+    // square: all the picture has that way, so none of the thing is cut off.
+    const [w, h] = [picture.w, picture.h].map((length) => 2 * Math.floor(Math.min(length, side) / 2));
+    const at = (middle, from, length, size) => 2 * Math.round(Math.min(from + length - size, Math.max(from, middle - size / 2)) / 2);
+    const k = SQUARE / Math.max(w, h);
+    const [tw, th] = [w, h].map((size) => Math.max(2, Math.min(SQUARE, 2 * Math.round((size * k) / 2))));
+    return { look, k, tw, th, part: { x: at((look.box[0] + look.box[2]) / 2, picture.x, picture.w, w), y: at((look.box[1] + look.box[3]) / 2, picture.y, picture.h, h), w, h } };
+  });
+  const frame = info.video.fps > 0 ? 1 / info.video.fps : 1 / 30;
+  const got = await grabAll(moments, ({ look, tw, th, part }) => frameAt(info, look.t - Math.min(0.004, 0.2 * frame), tw, th, work, file, part), grabsAtOnce(info.video));
+  const [pad, head, gap] = [24, 84, 12];
+  const across = Math.min(SQUARES_ACROSS, Math.max(4, moments.length));
+  const width = 2 * pad + across * SQUARE + (across - 1) * gap;
+  const c = canvas(width, head + Math.ceil(moments.length / across) * (SQUARE + 26) + 12, INK.ground);
+  c.text(pad, 18, title.slice(0, Math.floor((width - 2 * pad) / 18)), INK.text, 3);
+  c.text(pad, 52, "WHAT FOCUS FOLLOWED. DASHED WITH ?: NOT SURE.", INK.dim, 2);
+  for (const [i, { look, part, k, tw, th }] of moments.entries()) {
+    const left = pad + (i % across) * (SQUARE + gap);
+    const top = head + Math.floor(i / across) * (SQUARE + 26);
+    const [x, y] = [left + (SQUARE - tw) / 2, top + (SQUARE - th) / 2];
+    if (!got[i] || tw < SQUARE || th < SQUARE) c.rect(left, top, SQUARE, SQUARE, INK.panel);
+    if (got[i]) c.blit(got[i], tw, th, x, y);
+    const color = COLORS[(look.point - 1) % COLORS.length];
+    const unsure = look.state === "unsure";
+    const box = [x + (look.box[0] - part.x) * k, y + (look.box[1] - part.y) * k, (look.box[2] - look.box[0]) * k, (look.box[3] - look.box[1]) * k];
+    if (look.state !== "held" || (box[2] > 0 && box[3] > 0)) {
+      // One that ended at the picture's edge can have next to no size left:
+      // it is drawn large enough to be seen, and inside of the square.
+      const side = (from, size, first, length) => {
+        const [a, b] = [Math.max(first, from - 2), Math.min(first + length, from + size + 2)];
+        const least = Math.min(length, BOX_LEAST);
+        return b - a >= least ? [a, b - a] : [Math.max(first, Math.min(first + length - least, (a + b - least) / 2)), least];
+      };
+      const [[x1, bw], [y1, bh]] = [side(box[0], box[2], x, tw), side(box[1], box[3], y, th)];
+      c.frame(x1, y1, bw, bh, color, { thick: 3, dash: unsure ? 9 : 0 });
+    } else {
+      // A place at the picture's edge has the whole cross inside the square
+      // too, its middle as near to the place as that lets it.
+      const arm = Math.min(14, tw / 2, th / 2);
+      const inside = (at, first, length) => Math.min(first + length - arm, Math.max(first + arm, at));
+      const [mx, my] = [inside(box[0], x, tw), inside(box[1], y, th)];
+      c.rect(mx - arm, my - 1, 2 * arm, 3, color);
+      c.rect(mx - 1, my - arm, 3, 2 * arm, color);
+    }
+    c.rect(left, top + SQUARE + 5, 12, 12, color);
+    c.text(left + 18, top + SQUARE + 4, `${look.point}: ${look.t.toFixed(2)} S${unsure ? " ?" : ""}`, INK.text, 2);
+  }
+  return { file, png: png(c, { Software: "reframekit" }) };
+}
+
+module.exports = { drawSheets, drawLooks, drawFollowed, momentsOf, rulerStep, windowLabel, COLORS };

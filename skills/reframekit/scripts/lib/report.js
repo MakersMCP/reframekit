@@ -8,6 +8,8 @@
 
 const { SOURCES } = require("./places");
 const { windowLabel } = require("./sheet");
+const { moves } = require("./plan");
+const { focusWords, pageWords, howWords, names } = require("./focus");
 // A name an earlier run's formats.json or the folder gives, a note and what
 // a check found, as Markdown on one line (kit lessons 3.18).
 const { md, escaped, HIDES } = require("./text");
@@ -31,7 +33,7 @@ function shotsSummary(shots) {
     start: s.start,
     end: s.end,
     cut: s.cut,
-    windows: Object.fromEntries(Object.entries(s.windows).map(([key, w]) => [key, { mode: w.mode, keeps: w.keeps ?? null, moves: w.path ? w.path.length > 1 && w.path.some((k) => k[1] !== w.path[0][1] || k[2] !== w.path[0][2]) : false }])),
+    windows: Object.fromEntries(Object.entries(s.windows).map(([key, w]) => [key, { mode: w.mode, keeps: w.keeps ?? null, moves: moves(w) }])),
   }));
 }
 
@@ -45,7 +47,7 @@ function sourcesOf(places, extra = []) {
   return Object.fromEntries([...keys].filter((k) => Object.hasOwn(SOURCES, k)).map((k) => [k, SOURCES[k]]));
 }
 
-function formatsJson({ version, video, sourceFile = null, sourceBytes = null, info, picture, mode, pad, files, shots, cover, places, notes, fps, trim = true, seconds = null, lufs = -14, written = {}, hashes = {} }) {
+function formatsJson({ version, video, sourceFile = null, sourceBytes = null, info, picture, mode, pad, files, shots, cover, places, notes, fps, trim = true, seconds = null, lufs = -14, focus = null, look = [], written = {}, hashes = {} }) {
   return {
     reframekit: version,
     video,
@@ -68,6 +70,9 @@ function formatsJson({ version, video, sourceFile = null, sourceBytes = null, in
     trim,
     seconds,
     cover,
+    // What focus came to, and what the look pages show, as in crop.json.
+    ...(focus ? { focus } : {}),
+    ...(look.length ? { look } : {}),
     files,
     shots: shotsSummary(shots),
     limits: limitsOf(places),
@@ -249,7 +254,30 @@ function trimText(f) {
   return `${f.file} ends ${where}: ${why}.`;
 }
 
-const names = (list) => (list.length > 1 ? `${list.slice(0, -1).join(", ")} and ${list[list.length - 1]}` : list[0] || "");
+// What the windows go by, in the words before "so look at" or "so check".
+// Those of a crop.json given (`given`, their shapes) may have been planned by
+// what moves, by focus or by hand, which that file does not say for sure.
+function goBy(focus, count, given = [], shapes = 0) {
+  if (given.length) return given.length < shapes ? `The ${names(given)} windows are those of crop.json, and the others follow what moves in each shot, not faces or objects` : "The windows are those of crop.json";
+  if (!focus) return "The windows follow what moves in each shot, not faces or objects";
+  const on = focus.shots.map((s) => String(s.shot));
+  if (on.length === count) return `The windows go by the points given${count > 1 ? " in every shot" : ""}`;
+  return `In shot${on.length > 1 ? "s" : ""} ${names(on)} the windows go by the points given, in ${count - on.length > 1 ? "the others" : "the other"} by what moves, not faces or objects`;
+}
+
+// The sections on focus and on the look pages, as both reports have them.
+function focusSection(focus) {
+  if (!focus) return [];
+  return ["## Focus", "", ...focusWords(focus).map((w) => `- ${md(w)}`), "", "followed.png shows what was followed, each square with its second and a box round it; a dashed box with a ? is where the kit was not sure. Where a square shows something else, plan again with one more point: that second, and where the right thing is then.", ""];
+}
+function lookSection(look, picture, focus, rest = 0) {
+  if (!look.length) return [];
+  const more = rest ? ` ${rest} more ${rest === 1 ? "shot has" : "shots have"} no page: give their seconds, up to 8, in look to see them.` : "";
+  return ["## Look", "", `${names(look.map((p) => p.page))} ${look.length > 1 ? "show" : "shows"} ${look.length > 1 ? "a frame each" : "a frame"} with a ruler in the video's pixels, to point at what the windows should follow.${more}`, "", ...look.map((p) => `- ${pageWords(p)}`), "", howWords(look, picture, focus), ""];
+}
+
+// The picture inside the video's black bars, as formats.json holds it.
+const pictureOf = ({ source: { picture: [x, y, w, h] } }) => ({ x, y, w, h });
 
 // The shots, a row each, at most 200 rows.
 function shotTable(shots, keys) {
@@ -280,8 +308,8 @@ function reasons(shots, keys, { given = [], padsOnly = false } = {}) {
 const LEGEND = "follows: the window moves with what moves. holds: it stays put for the shot. A share is how much of what moves stays inside the window. pad: the whole picture, smaller, on a blurred copy of itself or a color. full: the picture already has that shape.";
 
 // options: { modeNotes, next (nextParams()), program, removed, given,
-// sheets }
-function formatsMarkdown(r, { modeNotes = [], next = null, program = "reframekit", removed = [], given = [], sheets = ["sheet.png"] } = {}) {
+// sheets, followed (whether followed.png is of these windows) }
+function formatsMarkdown(r, { modeNotes = [], next = null, program = "reframekit", removed = [], given = [], sheets = ["sheet.png"], followed = Boolean(r.focus) } = {}) {
   const lines = [];
   const made = r.files.filter((f) => !f.earlier);
   const kept = r.files.filter((f) => f.earlier);
@@ -289,7 +317,7 @@ function formatsMarkdown(r, { modeNotes = [], next = null, program = "reframekit
   // as the names a folder's files give are (kit lessons 3.18).
   lines.push(`# ${md(r.video)} for ${made.length} ${made.length === 1 ? "place" : "places"}`, "");
   const s = r.source;
-  lines.push(`From ${md(r.video)}: ${s.width}x${s.height} at ${s.fps} fps, ${secs(s.seconds)}, ${r.shots.length} ${r.shots.length === 1 ? "shot" : "shots"}${s.sound ? "" : ", no sound"}. ${r.mode === "fit" ? "Each file keeps the picture's own shape (--mode fit), as large as the place's frame allows." : `The windows follow what moves in each shot, not faces or objects, so look at ${names(sheets)} before the files go out.`}`, "");
+  lines.push(`From ${md(r.video)}: ${s.width}x${s.height} at ${s.fps} fps, ${secs(s.seconds)}, ${r.shots.length} ${r.shots.length === 1 ? "shot" : "shots"}${s.sound ? "" : ", no sound"}. ${r.mode === "fit" ? "Each file keeps the picture's own shape (--mode fit), as large as the place's frame allows." : `${goBy(r.focus, r.shots.length, given, Object.keys(r.shots[0].windows).length)}, so look at ${names([...sheets, ...(followed ? ["followed.png"] : [])])} before the files go out.`}`, "");
   lines.push("| File | For | Size | Length | File size | Loudness | Limits |", "| --- | --- | --- | --- | --- | --- | --- |");
   for (const f of r.files) {
     const loud = f.lufs === null || f.lufs === undefined ? (s.sound ? "silent" : "no sound") : `${f.lufs.toFixed(1)} LUFS, ${f.truePeak.toFixed(1)} dBTP`;
@@ -318,6 +346,7 @@ function formatsMarkdown(r, { modeNotes = [], next = null, program = "reframekit
   if (before.length) lines.push("", `${names(before.map((f) => md(f.file)))} ${before.length === 1 ? "was" : "were"} made before ${md(r.video)} changed, so ${before.length === 1 ? "it shows" : "they show"} the video as it was then.`);
   if (removed.length) lines.push("", `Removed from the earlier run in this folder: ${names(removed.map(md))}${removed.some((n) => /^check\.json$|^CHECK\.md$|^reframekit-check-/.test(n)) ? " (its check was of the files made before this run; run reframekit check again)" : ""}.`);
   lines.push("");
+  lines.push(...focusSection(r.focus), ...(r.look && r.look.length ? lookSection(r.look, pictureOf(r), r.focus) : []));
 
   lines.push("## Length", "");
   const cut = made.filter((f) => f.trimmed && !f.sameAs);
@@ -404,7 +433,7 @@ function formatsMarkdown(r, { modeNotes = [], next = null, program = "reframekit
   lines.push("## Change it", "");
   if (r.mode === "fit") lines.push("- These files keep the picture's shape, as crop.json's top mode, fit, says. To crop or pad each shot to each place's shape instead, set that mode to windows and render again with the parameters below: crop.json holds the windows planned for each shot.");
   else {
-    lines.push("- Move a window: edit its path in crop.json (seconds, then x and y of the window's top left corner in the video's pixels).");
+    lines.push("- Move a window: edit its path in crop.json (seconds, then x and y of the window's top left corner in the video's pixels, and its width there as a fourth number to zoom).");
     lines.push("- Show a shot whole: set its window's mode to pad. Crop it instead: set mode to follow.");
     lines.push("- Switch between crop and pad inside a shot: split it in crop.json into two shots, each with its own windows.");
   }
@@ -437,15 +466,16 @@ function limitNotes(r) {
 // options: { video, info, shots, shapes, cover, notes, mode, sheets, next
 // (nextParams()), program, rendered, before (those of them made before the
 // video changed), given }
-function planMarkdown({ video, info, shots, shapes, cover, notes, mode, sheets, next, program = "reframekit", rendered = [], before = [], given = [] }) {
+function planMarkdown({ video, info, picture = null, shots, shapes, cover, notes, mode, sheets, next, program = "reframekit", rendered = [], before = [], given = [], focus = null, look = [], rest = 0, followed = false }) {
   const lines = [];
   const files = sheets.pages.map((s) => s.file);
   lines.push(`# The plan for ${md(video)}`, "");
   lines.push(`${info.video.displayWidth}x${info.video.displayHeight}, ${secs(info.duration)}, ${shots.length} ${shots.length === 1 ? "shot" : "shots"}. Nothing was rendered for this plan.`, "");
   const frames = sheets.many ? "one of its frames" : shots.some((s) => s.end - s.start < 1.2) ? "one to three of its frames (one for a shot under 1.2 s)" : "three of its frames";
-  lines.push(`Look at ${names(files)}: ${sheets.note ? `${sheets.drawn} of the shots` : "every shot"}, with each shape's window drawn on ${frames}. The windows follow what moves in each shot, not faces or objects, so check that each one holds what matters.${sheets.note ? ` ${sheets.note}` : ""}`, "");
+  lines.push(`Look at ${names(files)}: ${sheets.note ? `${sheets.drawn} of the shots` : "every shot"}, with each shape's window drawn on ${frames}. ${goBy(focus, shots.length, given, Object.keys(shapes).length)}, so check that each one holds what matters.${followed && !focus ? " followed.png shows what focus followed for them." : ""}${sheets.note ? ` ${sheets.note}` : ""}`, "");
   if (mode === "fit") lines.push("With --mode fit the windows are not used: every file keeps the picture's shape, as large as each place's frame allows. crop.json says so with its top mode, and renders that way with --crop; set that mode to windows to render the windows instead.", "");
   lines.push(`The covers will be the frame at ${secs(cover)}.`, "");
+  lines.push(...focusSection(focus), ...lookSection(look, picture, focus, rest));
   if (rendered.length) lines.push(`The files of an earlier render are still in this folder (${names(rendered.map(md))}). They were made before this plan; rendering it replaces those of the places it renders.${before.length ? ` ${names(before.map(md))} ${before.length === 1 ? "was" : "were"} made before ${md(video)} changed.` : ""}`, "");
   if (notes.length) {
     lines.push("## Notes", "");
@@ -454,7 +484,7 @@ function planMarkdown({ video, info, shots, shapes, cover, notes, mode, sheets, 
   }
   lines.push("## Next", "");
   if (mode !== "fit") {
-    lines.push("- To move a window, edit its path in crop.json: [seconds, x, y], the window's top left corner in the video's pixels. One point holds it still; more points glide through them.");
+    lines.push("- To move a window, edit its path in crop.json: [seconds, x, y], the window's top left corner in the video's pixels. One point holds it still; more points glide through them. A fourth number is the window's width there.");
     lines.push("- To show a shot whole, set its window's mode to pad; to crop it, set mode to follow. To switch inside a shot, split it into two shots in crop.json.");
   }
   lines.push(`- Then render, from the folder this plan was started in: write the parameters below to a new file and run ${codeSpan(runWith(program))}, which reads that file and removes it before it starts.`, "", "```json", paramsLine(next), "```", "");

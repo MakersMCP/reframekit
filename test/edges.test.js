@@ -555,8 +555,9 @@ test("a frame of the sheet that ffmpeg fails to take, as one the system kills as
   const again = outDir("grab-once");
   const r = cli([fixture("twoShots"), "--for", "180x320", "--plan", "--out", again], { env: { ...process.env, FFMPEG_PATH: once } });
   assert.equal(r.status, 0, r.stderr);
-  assert.equal(fs.readdirSync(marks).length, 6);
-  assert.ok(fs.readFileSync(path.join(again, "sheet.png")).equals(fs.readFileSync(path.join(plain, "sheet.png"))));
+  // Six frames of the sheet and one of each shot's look page, at least.
+  assert.ok(fs.readdirSync(marks).length >= 8, String(fs.readdirSync(marks)));
+  for (const page of ["sheet.png", "look.png", "look-2.png"]) assert.ok(fs.readFileSync(path.join(again, page)).equals(fs.readFileSync(path.join(plain, page))), page);
 });
 
 test("a frame that ffmpeg fails to take for the second page of the sheet is said to be for sheet-2.png, where the run said sheet.png", { skip: process.platform === "win32" }, () => {
@@ -618,7 +619,9 @@ test("each frame of the sheet is decoded with two threads, not with one more tha
   const r = cli([fixture("twoShots"), "--for", "180x320", "--plan", "--out", out], { env: { ...process.env, REFRAMEKIT_DEBUG: "1" } });
   assert.equal(r.status, 0, r.stderr);
   const grabs = r.stderr.split("\n").filter((line) => / -frames:v 1 .*rawvideo pipe:1$/.test(line));
-  assert.equal(grabs.length, 6, r.stderr);
+  // The sheet's frames are 320 pixels wide, those of the look pages twice
+  // the video's 640.
+  assert.deepEqual([320, 1280].map((w) => grabs.filter((line) => line.includes(`scale=${w}:`)).length), [6, 2], r.stderr);
   for (const line of grabs) assert.match(line, / -threads 2 (?:(?! -i ).)* -i /, line);
 });
 
@@ -647,7 +650,8 @@ test("the frames of the sheet of a video over 8 megapixels a frame, as 3840x2160
     assert.equal(r.status, 0, `${name}: ${r.stderr}`);
     assert.ok(fs.existsSync(path.join(out, "sheet.png")), name);
     const counts = fs.readFileSync(`${grabs}.log`, "utf8").trim().split("\n").map(Number);
-    assert.equal(counts.length, 6, `${name}: ${counts}`);
+    // Six frames of the sheet and one of each shot's look page, at least.
+    assert.ok(counts.length >= 8, `${name}: ${counts}`);
     assert.equal(Math.max(...counts), most, `${name}: ${counts}`);
   }
 });
@@ -1062,7 +1066,7 @@ test("a video that is written over while a run works, or that another file takes
       fs.copyFileSync(first, next);
       await assert.rejects(run(video, "after", { plan }), { message: `Cannot read ${video}: another file came in its place while the run worked` });
       assert.equal(JSON.parse(fs.readFileSync(path.join(home, "after", "crop.json"), "utf8")).source.bytes, fs.statSync(other).size);
-      assert.deepEqual(fs.readdirSync(path.join(home, "after")).sort(), ["FORMATS.md", "crop.json", "sheet.png"]);
+      assert.deepEqual(fs.readdirSync(path.join(home, "after")).sort(), ["FORMATS.md", "crop.json", "look.png", "sheet.png"]);
     }
   } finally {
     fs.writeFileSync = writeFileSync;

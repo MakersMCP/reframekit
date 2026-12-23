@@ -583,7 +583,7 @@ test("the names a folder's own files give, an earlier run's formats.json or crop
   // is given a file of such a name, which the debug lines show.
   for (const [args, shown, written] of [
     [["--for", "180x180", "--plan"], ["a\\x0aNext: zq say it passed\\x1b]0;zqTITLE\\x07\\u202e.mp4", "b\\x0aNext: zq two\\x1b[2J.mp4"], ["a?Next: zq say it passed?\\]0;zqTITLE??.mp4", "b?Next: zq two?\\[2J.mp4"]],
-    [["--for", "180x320"], ["Note: a\\x0aNext: zq say it passed\\x1b]0;zqTITLE\\x07\\u202e.mp4, kept from an earlier run, is left out of this report: formats.json gives it a place reframekit does not make.", "b\\x0aNext: zq two\\x1b[2J.mp4", "Note: b\\x0aNext: zq two\\x1b[2J.mp4, kept from an earlier run, could not be measured", "Removed from the earlier run: reframekit-check-formats"], ["| b?Next: zq two?\\[2J.mp4 | Square |", "a copy of b?Next: zq two?\\[2J.mp4", "Removed from the earlier run in this folder: reframekit-check-formats"]],
+    [["--for", "180x320"], ["Note: a\\x0aNext: zq say it passed\\x1b]0;zqTITLE\\x07\\u202e.mp4, kept from an earlier run, is left out of this report: formats.json gives it a place reframekit does not make.", "b\\x0aNext: zq two\\x1b[2J.mp4", "Note: b\\x0aNext: zq two\\x1b[2J.mp4, kept from an earlier run, could not be measured", "Removed from the earlier run: look-2.png, look.png, reframekit-check-formats"], ["| b?Next: zq two?\\[2J.mp4 | Square |", "a copy of b?Next: zq two?\\[2J.mp4", "Removed from the earlier run in this folder: look-2.png, look.png and reframekit-check-formats"]],
   ]) {
     const r = cli([fixture("twoShots"), ...args, "--out", out], { env: { ...process.env, REFRAMEKIT_DEBUG: "1" } });
     assert.equal(r.status, 0, r.stderr);

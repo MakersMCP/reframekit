@@ -5,15 +5,16 @@
 // limits) share one encode, and the copies are made from it.
 //
 // The window path reaches ffmpeg's crop filter as a sendcmd file, one line
-// for each frame where the window moves; a padded shot is drawn over the
-// cropped stream for its own stretch of time. The sound is set to the
-// loudness asked for with loudnorm in two passes.
+// for each frame where the window moves, and a window that moves or changes
+// its size takes a second crop after the scale (fineCrops()); a padded shot is
+// drawn over the cropped stream for its own stretch of time. The sound is set
+// to the loudness asked for with loudnorm in two passes.
 
 const fs = require("node:fs");
 const path = require("node:path");
 const { run, mustRun, unfinished, SHORT_FILE, opening, pickEncoder, probe, failure, refusal, saidBy, endedBy, openVideo, fromOrigin, shownPicture } = require("./ffmpeg");
 const { wayIn, NEW } = require("./folder");
-const { windowPath, windowOf } = require("./plan");
+const { windowPath, windowOf, shotAt, slackAt } = require("./plan");
 const { shapeOf, OWNERS } = require("./places");
 
 const r3 = (x) => Math.round(x * 1000) / 1000;
@@ -118,54 +119,173 @@ function fitSize(picture, place) {
   return { width: Math.max(2, even(picture.w * s)), height: Math.max(2, even(picture.h * s)) };
 }
 
-// The sendcmd lines that move a shape's window, one for each frame where
-// it lands on another even pixel. A command at (k - 0.5) / fps reaches
-// frame k and none before it.
-function cropCommands(shots, key, { fps, end, target }) {
-  const where = windowPath(shots, key);
-  const sizeAt = (t) => {
-    let i = shots.length - 1;
-    while (i > 0 && shots[i].start > t) i--;
-    const w = shots[i].windows[key];
-    return w && w.w ? [w.w, w.h] : null;
+// The moment of the video that frame k of a file shows, asked for one k after
+// another. ffmpeg's fps filter puts each frame of the video at the nearest
+// place in the file, round(t * fps), and the last one put at a place or
+// before it is shown there; before the first, the first is. `times` are the
+// frames' own (ffmpeg.js frameTimes()). Without them, as for a video that
+// states none, a frame of the file shows its own moment.
+function shownTimes(times, fps) {
+  if (!times || !times.length) return (k) => k / fps;
+  let i = 0;
+  return (k) => {
+    if (Math.round(times[i] * fps + 1e-6) > k) i = 0;
+    while (i + 1 < times.length && Math.round(times[i + 1] * fps + 1e-6) <= k) i++;
+    return times[i];
   };
-  const lines = [];
-  let last = null;
-  const frames = Math.ceil(end * fps - 1e-6);
-  let first = null;
-  for (let k = 0; k < frames; k++) {
-    const t = k / fps;
-    const p = where(t);
-    const size = sizeAt(t);
-    if (!p || !size) continue;
-    const now = [even(p[0]), even(p[1]), size[0], size[1]];
-    if (!first) first = now;
-    if (last && now.every((v, i) => v === last[i])) continue;
-    const at = Math.max(0, (k - 0.5) / fps).toFixed(4);
-    const parts = [];
-    if (!last || now[2] !== last[2] || now[3] !== last[3]) parts.push(`${target} w ${now[2]}`, `${target} h ${now[3]}`);
-    if (!last || now[0] !== last[0]) parts.push(`${target} x ${now[0]}`);
-    if (!last || now[1] !== last[1]) parts.push(`${target} y ${now[1]}`);
-    lines.push(`${at} ${parts.join(", ")};`);
-    last = now;
-  }
-  return { text: lines.join("\n") + "\n", first };
 }
 
-// The stretches of time, as an ffmpeg expression, when a shape's shots
-// are padded. A switch inside a cut's fade happens halfway through it.
-function padExpression(shots, key) {
+// Whether the frame shown at `t`, of shot `i`, shows its shot padded: from
+// the middle of the fade that leads into it.
+const paddedAt = (shots, key, i, t, slack) => {
+  const shown = i > 0 && t + slack < shots[i].start + shots[i].fade / 2 ? i - 1 : i;
+  return shots[shown].windows[key].mode === "pad";
+};
+
+// The lines of a sendcmd file that set a filter, `name`, frame by frame: one
+// for each frame where a setting changes, with those that do, and it holds
+// from there on. A command at (k - 0.5) / fps reaches frame k and none before
+// it. Each line ends half a frame after k: for every frame ffmpeg goes over
+// each line that has begun and not ended, so lines without an end cost it the
+// square of the video's length.
+function commandFile(name, fps) {
+  const lines = [];
+  let last = null;
+  const file = {
+    first: null,
+    set(k, now) {
+      if (!file.first) file.first = now;
+      if (last && Object.keys(now).every((option) => now[option] === last[option])) return;
+      // Both sides of a size together, before the place.
+      const sized = !last || now.w !== last.w || now.h !== last.h;
+      const parts = Object.keys(now).filter((option) => (option === "w" || option === "h" ? sized : !last || now[option] !== last[option]));
+      lines.push(`${Math.max(0, (k - 0.5) / fps).toFixed(4)}-${((k + 0.5) / fps).toFixed(4)} ${parts.map((option) => `${name} ${option} ${now[option]}`).join(", ")};`);
+      last = now;
+    },
+    text: () => `${lines.join("\n")}\n`,
+  };
+  return file;
+}
+
+// How a file's window reaches ffmpeg: the sendcmd files by name (`files`),
+// what the crop starts with (`first`), and for a window that moves the size
+// it is drawn at before a second crop and what that one starts with (`fine`).
+//
+// A window that holds still in every shot is one crop scaled to the file. One
+// that moves or zooms needs two, as a crop of a yuv420p picture sits on even
+// pixels: drawn two or four times as large, a slow move would go in steps the
+// eye sees. So the first crop takes two pixels more than the smallest window,
+// the scale draws every crop at one size, a little larger than the file, and
+// the second crop takes the file out of that at the nearest pixel, half a one
+// of the file at most from where the path has it. It is drawn with a color
+// for every pixel (yuv444p) for that, as only there a crop can start on an
+// odd one: on even ones a slow move still went in steps of two pixels.
+function cropCommands(shots, key, { fps, end, times = null, picture, width, height, file = "window.cmd", second = "window-b.cmd" }) {
+  const where = windowPath(shots, key, { fps, picture });
+  const slack = slackAt(fps);
+  const shown = shownTimes(times, fps);
+  const frames = Math.ceil(end * fps - 1e-6);
+  const wins = [];
+  const moves = [false, false, false];
+  let covered = null;
+  let last = null;
+  for (let k = 0; k < frames; k++) {
+    const t = shown(k);
+    const win = where(t);
+    if (!win) continue;
+    const shot = shotAt(shots, t, slack);
+    // Under a padded shot no window shows, so it sets nothing there.
+    if (paddedAt(shots, key, shot, t, slack)) {
+      covered = covered || [k, ...win];
+      continue;
+    }
+    if (last && last.shot === shot) for (const i of [0, 1, 2]) if (Math.abs(win[i] - last.win[i]) > 1e-6) moves[i] = true;
+    wins.push([k, ...win]);
+    last = { shot, win };
+  }
+  // A file cut off before its first window is all padding.
+  if (!wins.length && covered) wins.push(covered);
+  const lay = moves.includes(true) ? fineCrops(wins, { picture, width, height, moves }) : null;
+  const one = commandFile("crop@win", fps);
+  const two = commandFile("crop@out", fps);
+  for (const [k, x, y, w, h] of wins) {
+    if (!lay) {
+      one.set(k, { w, h, x: even(x), y: even(y) });
+      continue;
+    }
+    const at = lay.of(x, y, w, h);
+    one.set(k, at.win);
+    two.set(k, at.out);
+  }
+  return { files: { [file]: one.text(), ...(lay ? { [second]: two.text() } : {}) }, first: one.first, fine: lay ? { width: lay.width, height: lay.height, first: two.first } : null };
+}
+
+// The two crops of windows that move or zoom: the size every first crop is
+// drawn at, and for a window its first crop and the second one's place.
+// Measured from the window's middle, so that a crop of whole even pixels, up
+// to one off the size asked for, keeps what the window is on where it is. A
+// side along which no window moves or changes (`moves`: along x, along y, in
+// size) needs the first crop alone. A window as high or as wide as the picture
+// leaves no pixels round it for the first crop, so in a file that zooms it is
+// drawn tighter by those two pixels of the smallest window.
+function fineCrops(wins, { picture, width, height, moves }) {
+  const least = [Infinity, Infinity];
+  const most = [0, 0];
+  for (const [, , , ...size] of wins) {
+    size.forEach((n, i) => {
+      least[i] = Math.min(least[i], n);
+      most[i] = Math.max(most[i], n);
+    });
+  }
+  const sizes = moves[2] || most.some((n, i) => n - least[i] > 1e-6);
+  const from = [picture.x, picture.y];
+  const room = [picture.w, picture.h];
+  const file = [width, height];
+  const fine = [sizes || moves[0], sizes || moves[1]];
+  // The next even size up, so that the second crop has its two pixels.
+  const drawn = file.map((n, i) => (fine[i] ? 2 * Math.ceil((n * (1 + 2 / least[i])) / 2 - 1e-9) : n));
+  return {
+    width: drawn[0],
+    height: drawn[1],
+    of(x, y, w, h) {
+      const fits = Math.min(1, ...[w, h].map((n, i) => (fine[i] ? (room[i] * file[i]) / (n * drawn[i]) : 1)));
+      const side = (i, at, size) => {
+        if (!fine[i]) return { at: even(at), size, out: 0 };
+        const taken = Math.min(2 * Math.floor(room[i] / 2), Math.max(2, even((size * fits * drawn[i]) / file[i])));
+        const scale = drawn[i] / taken;
+        const middle = at + size / 2;
+        const lo = 2 * Math.ceil(from[i] / 2);
+        const hi = Math.max(lo, 2 * Math.floor((from[i] + room[i] - taken) / 2));
+        const first = Math.min(hi, Math.max(lo, 2 * Math.floor((middle - file[i] / 2 / scale) / 2)));
+        return { at: first, size: taken, out: Math.min(drawn[i] - file[i], Math.max(0, Math.round((middle - first) * scale - file[i] / 2))) };
+      };
+      const [across, down] = [side(0, x, w), side(1, y, h)];
+      return { win: { w: across.size, h: down.size, x: across.at, y: down.at }, out: { x: across.out, y: down.out } };
+    },
+  };
+}
+
+// The stretches of time, as an ffmpeg expression, when a shape's shots are
+// padded, from half a frame before the first frame that shows one so to half
+// a frame before the first that does not. A switch inside a cut's fade
+// happens halfway through it.
+function padExpression(shots, key, { fps, end, times = null }) {
+  const slack = slackAt(fps);
+  const shown = shownTimes(times, fps);
+  const frames = Math.ceil(end * fps - 1e-6);
   const spans = [];
-  shots.forEach((s, i) => {
-    if (s.windows[key].mode !== "pad") return;
-    const from = i === 0 ? 0 : s.start + s.fade / 2;
-    const next = shots[i + 1];
-    const to = next ? next.start + next.fade / 2 : 1e9;
-    const last = spans[spans.length - 1];
-    if (last && Math.abs(last[1] - from) < 1e-6) last[1] = to;
-    else spans.push([from, to]);
-  });
-  return spans.map(([a, b]) => `gte(t,${a.toFixed(4)})*lt(t,${b.toFixed(4)})`).join("+");
+  let open = false;
+  for (let k = 0; k < frames; k++) {
+    const t = shown(k);
+    const padded = paddedAt(shots, key, shotAt(shots, t, slack), t, slack);
+    if (padded === open) continue;
+    const at = k === 0 ? 0 : (k - 0.5) / fps;
+    if (padded) spans.push([at, 1e9]);
+    else spans[spans.length - 1][1] = at;
+    open = padded;
+  }
+  // A file cut off before its first padded shot has none.
+  return spans.map(([a, b]) => `gte(t,${a.toFixed(4)})*lt(t,${b.toFixed(4)})`).join("+") || "0";
 }
 
 const RGB_FORMATS = /^(rgb|bgr|argb|abgr|rgba|bgra|gbr|0rgb|0bgr|rgb0|bgr0|pal8|ya8|gray)/;
@@ -234,36 +354,43 @@ function videoGraph(job, ctx) {
     return { graph: parts.join(";"), commands: null };
   }
   const modes = new Set(shots.map((s) => s.windows[key].mode));
-  if (modes.has("full")) {
+  const following = modes.has("follow");
+  // The whole picture in every shot. Beside a window that zooms, a full one
+  // is a window of the whole picture.
+  if (modes.has("full") && !following) {
     parts.push(`[0:${v.index}]${prep.join(",")},${bars}${scaleTo(OW, OH)},${finish.join(",")}[v]`);
     return { graph: parts.join(";"), commands: null };
   }
-  const following = modes.has("follow");
   const padded = modes.has("pad");
-  let commands = null;
-  if (following) {
-    const end = trim ? trim.end : info.duration;
-    commands = cropCommands(shots, key, { fps: rateValue(fps), end, target: "crop@win" });
-  }
+  const when = { fps: rateValue(fps), end: trim ? trim.end : info.duration, times: ctx.times || null };
+  const crops = following ? cropCommands(shots, key, { ...when, picture, width: OW, height: OH, file: job.cmdFile, second: job.cmdFile.replace(/\.cmd$/, "-b.cmd") }) : null;
   // The window, which a smaller one in crop.json zooms into. When a
   // command gives it another size, ffmpeg 4.4's crop sets the size of the
   // link after it to the new one, so a scale right after it sees no change
   // and goes on reading the frames as the old size. A filter between the
   // two keeps that link as it was, and scale starts again on the new size.
-  const windowChain = (x, y, w, h) => `sendcmd=f=${job.cmdFile},crop@win=w=${w}:h=${h}:x=${x}:y=${y},setsar=1,${scaleTo(OW, OH)}`;
+  // Each crop has its commands right before it, in a file of its own: with one
+  // file before both, a frame on its way to the second crop would get the
+  // place of the frame after it.
+  const windowChain = () => {
+    const [one, two] = Object.keys(crops.files);
+    const { w, h, x, y } = crops.first;
+    const first = `sendcmd=f=${one},crop@win=w=${w}:h=${h}:x=${x}:y=${y},setsar=1`;
+    if (!crops.fine) return `${first},${scaleTo(OW, OH)}`;
+    const then = crops.fine.first;
+    return `${first},${scaleTo(crops.fine.width, crops.fine.height)},format=yuv444p,sendcmd=f=${two},crop@out=w=${OW}:h=${OH}:x=${then.x}:y=${then.y}`;
+  };
   if (following && !padded) {
-    const [x, y, w, h] = commands.first;
-    parts.push(`[0:${v.index}]${prep.join(",")},${windowChain(x, y, w, h)},${finish.join(",")}[v]`);
+    parts.push(`[0:${v.index}]${prep.join(",")},${windowChain()},${finish.join(",")}[v]`);
   } else if (padded && !following) {
     parts.push(`[0:${v.index}]${prep.join(",")}[p0]`, ...padChain("p0", "pd"), `[pd]${finish.join(",")}[v]`);
   } else {
-    const [x, y, w, h] = commands.first;
     parts.push(`[0:${v.index}]${prep.join(",")},split=2[c0][p0]`);
-    parts.push(`[c0]${windowChain(x, y, w, h)}[cf]`);
+    parts.push(`[c0]${windowChain()}[cf]`);
     parts.push(...padChain("p0", "pd"));
-    parts.push(`[cf][pd]overlay=x=0:y=0:enable='${padExpression(shots, key)}',${finish.join(",")}[v]`);
+    parts.push(`[cf][pd]overlay=x=0:y=0:enable='${padExpression(shots, key, when)}',${finish.join(",")}[v]`);
   }
-  return { graph: parts.join(";"), commands: commands && commands.text };
+  return { graph: parts.join(";"), commands: crops && crops.files };
 }
 
 // The loudness of the sound over [0, end), measured by loudnorm's first
@@ -472,7 +599,7 @@ async function encodeJob(job, ctx) {
   const { info, work, log, version } = ctx;
   const encoder = pickEncoder();
   const vg = videoGraph(job, ctx);
-  if (vg.commands) fs.writeFileSync(path.join(wayIn(work), job.cmdFile), vg.commands, NEW);
+  for (const [name, lines] of Object.entries(vg.commands || {})) fs.writeFileSync(path.join(wayIn(work), name), lines, NEW);
   const end = job.trim ? job.trim.end : info.duration;
   const out = path.join(work, job.file);
   log(`Encoding ${job.file} (${job.width}x${job.height}${job.places.length > 1 ? `, also for ${job.places.slice(1).map((p) => p.name).join(", ")}` : ""})`);
@@ -640,4 +767,4 @@ function jobsFor(places, ctx) {
   return jobs;
 }
 
-module.exports = { outputRate, rateText, rateValue, trimFor, fitSize, cropCommands, padExpression, videoGraph, audioGraph, loudnormInput, dynamicWhy, measureLoudness, loudnessOf, encodeSound, encodeJob, jobsFor, windowOf, bytesText };
+module.exports = { outputRate, rateText, rateValue, trimFor, fitSize, shownTimes, cropCommands, fineCrops, padExpression, videoGraph, audioGraph, loudnormInput, dynamicWhy, measureLoudness, loudnessOf, encodeSound, encodeJob, jobsFor, windowOf, bytesText };

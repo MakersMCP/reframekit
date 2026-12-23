@@ -10,18 +10,19 @@
 
 const fs = require("node:fs");
 const path = require("node:path");
-const { checkTools, probe, measureLength, pickEncoder, stopAll, sameGiven, withGiven, unindexed, readableCopy, gapsOf, ratesOf } = require("./ffmpeg");
+const { checkTools, probe, measureLength, pickEncoder, stopAll, sameGiven, withGiven, unindexed, readableCopy, gapsOf, frameTimes, ratesOf } = require("./ffmpeg");
 const { analyze } = require("./analyze");
-const { shotsOf, planWindows, coverTime, cropJson, readCrop, shapesFor } = require("./plan");
+const { shotsOf, planWindows, coverTime, cropJson, readCrop, changes, shapesFor } = require("./plan");
 const { parseCuts, timelineFor, stepsFor, readSteps, brandColor, normHex } = require("./hints");
 const { outputRate, rateText, rateValue, jobsFor, encodeJob, measureLoudness, loudnessOf } = require("./render");
-const { drawSheets } = require("./sheet");
+const { drawSheets, drawLooks, drawFollowed } = require("./sheet");
+const { fitFocus, focusShots, pagesFor, lookAt, apartWords, pagesAsJson } = require("./focus");
 const { checkFile, layoutOf } = require("./check");
 const { cutText } = require("./mp4");
 const { hold } = require("./media");
 const { formatsJson, formatsMarkdown, planMarkdown, nextParams, madeBefore, resizedText } = require("./report");
 const { parsePlaces, placeFor, PLACES, NAMES } = require("./places");
-const { slug, defaultOut, digestOf, handMade, claim, wayTo, sweep, undoneNotes, openStage, wayIn, sure, NEW, finishStage, drop, turn, printOf, printOfBytes, readGiven, sizeOf, folded, pathFrom, fromStart, SHEET, WHY, LINK } = require("./folder");
+const { slug, defaultOut, digestOf, handMade, claim, wayTo, sweep, undoneNotes, openStage, wayIn, sure, NEW, finishStage, drop, turn, printOf, printOfBytes, readGiven, sizeOf, folded, pathFrom, fromStart, SHEET, LOOKS, WHY, LINK } = require("./folder");
 const version = require("./version");
 const { parsed, whereItBreaks, toJson } = require("./json");
 const { escaped } = require("./text");
@@ -140,10 +141,12 @@ function givenCrop(file, raw, info, shapes) {
 }
 
 // What the arguments come to against the video's size and length: the
-// crop.json given and the cuts given, checked, and what a note says of
-// them. Returns { given, cuts, cutsNote, notes }.
+// points of focus and the moments of look, the crop.json given and the cuts
+// given, checked, and what a note says of them. Returns { given, cuts,
+// cutsNote, notes }.
 function fitArguments(args, info, shapes, options) {
   const v = info.video;
+  fitFocus({ points: options.focus, look: options.look }, info);
   const given = args.crop ? givenCrop(options.crop, args.crop, info, shapes) : null;
   const { cuts, note: cutsNote } = args.cuts ? givenCuts(args.cuts, info.duration) : { cuts: null, note: null };
   // The windows of a crop.json given for shapes this run does not render
@@ -396,11 +399,14 @@ function sealed(crop, { written, hashes }) {
 // What a run asks of its folder (folder.js claim()): the names it writes,
 // as a disk that ignores letter case compares them (a file there in other
 // letters is the same file), every file given, and the crop.json given
-// with what it held when readArguments() read it (`args`).
+// with what it held when readArguments() read it (`args`). It writes look
+// pages where it plans windows that follow, and where look asks for them,
+// and followed.png with focus only.
 function folderRules(video, options, places, args = null) {
   const inputs = [video, options.crop, options.steps, options.brand, options.cuts && fs.existsSync(options.cuts) ? options.cuts : null].filter(Boolean);
   const runNames = new Map(["crop.json", "FORMATS.md", ...(options.plan ? [] : ["formats.json", ...places.flatMap((p) => [`${p.name}.mp4`, `${p.name}-cover.jpg`])])].map((n) => [folded(n), n]));
-  const writes = (name) => runNames.get(folded(name)) || (SHEET.test(folded(name)) ? folded(name) : null);
+  const looks = Boolean(options.look) || (!options.crop && (options.mode || "follow") === "follow");
+  const writes = (name) => runNames.get(folded(name)) || (SHEET.test(folded(name)) || (looks && LOOKS.test(folded(name)) && (options.focus || folded(name) !== "followed.png")) ? folded(name) : null);
   return { video, writes, crop: options.crop || null, cropPrint: (args && args.cropPrint) || null, inputs };
 }
 
@@ -442,9 +448,11 @@ function pickFolder(video, options, places, take, args = null, undid = () => {})
   }
 }
 
-// options: { places, mode, pad, brand, crop, cuts, steps, seconds, trim,
-// lufs, fps, cover, out, plan, log, program (the command it was started
-// with, which FORMATS.md says to give the parameters that render again),
+// options: { places, mode, pad, brand, crop, cuts, steps, focus, close,
+// steady, look, seconds, trim, lufs, fps, cover, out, plan, log, eyes (what
+// follows and finds things in a test, focus.js), program (the command it was
+// started with, which FORMATS.md says to give the parameters that render
+// again),
 // putBack (given each note on a folder that was put back after a killed run,
 // as soon as it was; log gets them without it) }
 const reframe = (video, options = {}) => withGiven(() => reframed(video, options));
@@ -598,6 +606,10 @@ async function reframed(video, options) {
     let cover;
     // The reading of the picture, when this run reads it.
     let data = null;
+    // What focus came to, what it saw, and when each frame is shown.
+    let focus = null;
+    let seen = [];
+    let times = null;
     if (given) {
       ({ picture, shots, cover } = given);
       if (options.cover !== undefined) cover = r3(Math.min(info.duration, options.cover));
@@ -627,6 +639,10 @@ async function reframed(video, options) {
       if (data.flashes.length && !cuts && !(timeline && !timeline.ignored)) notes.push(`${data.flashes.length === 1 ? "A flash" : `${data.flashes.length} flashes`} (at ${data.flashes.map((t) => `${t.toFixed(2)} s`).join(", ")}), where the picture turns and comes back within a quarter second, ${data.flashes.length === 1 ? "was" : "were"} not taken for a cut.`);
       log(`${shots.length} ${shots.length === 1 ? "shot" : "shots"}`);
       shots = planWindows(data, shots, shapes, { mode: mode === "fit" ? "follow" : mode, presses: steps && !steps.ignored ? steps.presses : [], box: steps && !steps.ignored ? steps.box : null });
+      if (options.focus) {
+        times = await frameTimes(info, video);
+        ({ shots, focus, seen } = await focusShots({ points: options.focus, close: options.close, steady: options.steady, info, name: video, work, picture, shots, shapes, places, times, log, eyes: options.eyes }));
+      }
       cover = options.cover !== undefined ? r3(Math.min(info.duration, options.cover)) : coverTime(data, shots, info.duration);
     }
     // A picture that ends before the sound does: a file that runs that far
@@ -639,17 +655,37 @@ async function reframed(video, options) {
     // A --cover at or past the end, as frames given as seconds, is said.
     if (options.cover !== undefined && options.cover >= info.duration) notes.push(`--cover asked for ${options.cover} s, at or past the end of the ${info.duration.toFixed(2)} s video, so the covers are from near its end.`);
 
-    // The shapes whose windows come from crop.json, as the reports say.
-    const fromCrop = given ? Object.keys(shapes).filter((key) => !Object.hasOwn(given.lacking, key)) : [];
-    const crop = mergeGiven(cropJson({ version, video: path.basename(video), source: { file: sourceFile, bytes: sourceBytes }, info, data: { width: v.displayWidth, height: v.displayHeight, picture }, shots, shapes, cover, mode, notes }), given);
-    // Windows set by hand stay marked as such in the crop.json this run
-    // writes, so no later run without --crop plans over them.
-    if (given && handMade(given.raw)) crop.edited = true;
     log("Drawing sheet.png");
     const title = `REFRAMEKIT  ${path.basename(video)}  ${v.displayWidth}X${v.displayHeight}  ${info.duration.toFixed(2)} S  ${shots.length} SHOT${shots.length === 1 ? "" : "S"}`;
     const sheets = await drawSheets({ info, picture, shots, shapes, work, title, held: held ? held.from : null });
     for (const s of sheets.pages) fs.writeFileSync(path.join(sure(stage), s.file), s.png, NEW);
     const sheetFiles = sheets.pages.map((s) => s.file);
+
+    // The look pages: which frames, and what moves in them. A plan has one
+    // of each shot, a render of those it could not crop for things far
+    // apart, or where focus needs one more point, and each those look asks
+    // for.
+    let looks = [];
+    const looking = options.look || (!given && mode === "follow") ? pagesFor({ shots, look: options.look, plan: Boolean(options.plan), seen, held, fps: v.fps }) : { pages: [], rest: 0 };
+    if (looking.pages.length) {
+      log(`Drawing ${looking.pages.map((p) => p.file).join(", ")}`);
+      looks = await lookAt(looking.pages, { info, name: video, work, picture, times, log, eyes: options.eyes });
+      for (const page of await drawLooks({ info, pages: looks, work, held: held ? held.from : null })) fs.writeFileSync(path.join(sure(stage), page.file), page.png, NEW);
+    }
+    if (!given && mode === "follow") notes.push(...apartWords(shots, looks, focus ? focus.shots.map((s) => s.shot) : []));
+    const look = pagesAsJson(looks);
+
+    // The shapes whose windows come from crop.json, as the reports say.
+    const fromCrop = given ? Object.keys(shapes).filter((key) => !Object.hasOwn(given.lacking, key)) : [];
+    const crop = mergeGiven(cropJson({ version, video: path.basename(video), source: { file: sourceFile, bytes: sourceBytes }, info, data: { width: v.displayWidth, height: v.displayHeight, picture }, shots, shapes, cover, mode, notes, focus, look }), given);
+    // Windows set by hand stay marked as such in the crop.json this run
+    // writes, so no later run without --crop plans over them.
+    if (given && handMade(given.raw)) crop.edited = true;
+    if (focus) {
+      log("Drawing followed.png");
+      const followed = await drawFollowed({ info, picture, seen, work, title: path.basename(video) });
+      fs.writeFileSync(path.join(sure(stage), followed.file), followed.png, NEW);
+    }
     // The parameters that render crop.json again, the video, the folder and
     // the brand kit given from the folder this run was started in, and the
     // program they are given to, the way this run was started.
@@ -657,17 +693,24 @@ async function reframed(video, options) {
     const program = options.program || "reframekit";
 
     // What the earlier run in the folder leaves: the files this run makes
-    // again are replaced; its other sheet pages go, and so does a check of
-    // its files when they are made again: the folder's CHECK.md, and a
-    // reframekit-check-<name> folder in it of formats.json, which every
+    // again are replaced; its other sheet pages go, its look pages too when
+    // this run plans afresh or made some, with followed.png when it plans
+    // afresh (a render of the plan's crop.json keeps both), and so does a
+    // check of its files when they are made again: the folder's CHECK.md, and
+    // a reframekit-check-<name> folder in it of formats.json, which every
     // render writes anew, or of a file this run makes again. The rest stays
     // (a plan leaves the rendered files where they are, a render the files
     // of places it was not asked for).
     const own = folder.own;
     const staged = () => fs.readdirSync(sure(stage)).filter((n) => n !== ".work" && n !== ".owner");
     const outdated = (n, made) => n === "CHECK.md" || n === "check.json" || (Object.hasOwn(folder.checks, n) && (folder.checks[n] === "formats.json" || made.includes(folder.checks[n])));
-    const removeFor = (made) => [...own].filter((n) => !made.includes(n) && fs.existsSync(path.join(folder.dir, n)) && (SHEET.test(n) || (!options.plan && outdated(n, made))));
+    const stalePage = (n) => LOOKS.test(n) && (!given || (looks.length > 0 && n !== "followed.png"));
+    const removeFor = (made) => [...own].filter((n) => !made.includes(n) && fs.existsSync(path.join(folder.dir, n)) && (SHEET.test(n) || stalePage(n) || (!options.plan && outdated(n, made))));
     const keptFor = (made, removed) => [...own].filter((n) => !made.includes(n) && !removed.includes(n) && fs.existsSync(path.join(folder.dir, n))).sort();
+
+    // Whether followed.png is of the windows this run has: it drew it, or
+    // the plan whose crop.json it renders did.
+    const followed = Boolean(focus) || (Boolean(given) && folder.ownCrop && [...own].includes("followed.png"));
 
     // The folder's files after the run, with their sizes and hashes: this
     // run's, and those kept as claim() found them, so that one changed
@@ -693,7 +736,7 @@ async function reframed(video, options) {
       // Those of them made before the video changed, with their covers.
       const stale = new Set(earlierFiles.filter((f) => madeBefore(f, { source: { bytes: sourceBytes } })).flatMap((f) => [path.basename(f.file), ...(typeof f.cover === "string" ? [path.basename(f.cover)] : [])]));
       const before = rendered.filter((n) => stale.has(n));
-      fs.writeFileSync(path.join(sure(stage), "FORMATS.md"), planMarkdown({ video: path.basename(video), info, shots, shapes, cover, notes, mode, sheets, next, program, rendered, before, given: fromCrop }), NEW);
+      fs.writeFileSync(path.join(sure(stage), "FORMATS.md"), planMarkdown({ video: path.basename(video), info, picture, shots, shapes, cover, notes, mode, sheets, next, program, rendered, before, given: fromCrop, focus, look, rest: looking.rest, followed }), NEW);
       const cropText = sealed(crop, writtenOf(kept));
       fs.writeFileSync(path.join(sure(stage), "crop.json"), cropText, NEW);
       // A signal that came while the end's own work held the event loop is
@@ -702,12 +745,14 @@ async function reframed(video, options) {
       await turn();
       sameGiven(video);
       finishStage(stage, removed, folder);
-      return { dir, plan: true, crop: JSON.parse(cropText), sheets: sheetFiles, sheetNote: sheets.note, next, program, kept: rendered, keptBefore: before, removed, given: Boolean(given) };
+      return { dir, plan: true, crop: JSON.parse(cropText), sheets: sheetFiles, sheetNote: sheets.note, look, unlooked: looking.rest, next, program, kept: rendered, keptBefore: before, removed, followed, given: Boolean(given) };
     }
 
     const fps = outputRate(v, options.fps);
     const lufs = options.lufs === undefined ? -14 : options.lufs;
-    const ctx = { info, picture, shots, mode, pad, seconds: options.seconds, trim: options.trim !== false, lufs, fps, cover, work, log, version, held };
+    // When each frame of the video is shown, where a window has to know.
+    if (!times && mode !== "fit" && Object.keys(shapes).some((key) => changes(shots, key))) times = await frameTimes(info, video);
+    const ctx = { info, picture, shots, mode, pad, seconds: options.seconds, trim: options.trim !== false, lufs, fps, cover, work, log, version, held, times };
     const jobs = jobsFor(places, ctx);
     const holding = held ? heldNote(path.basename(video), held, jobs) : null;
     if (holding) notes.push(holding);
@@ -817,9 +862,9 @@ async function reframed(video, options) {
     // a place too.
     for (const entry of left) if (!keptFiles.some((g) => g.file === entry.name) && !notes.includes(entry.note)) notes.push(entry.note);
     for (const f of keptFiles) if (f.sameAs && !keptFiles.some((g) => g.file === f.sameAs)) f.sameAs = null;
-    const formats = formatsJson({ version, video: path.basename(video), sourceFile, sourceBytes, info, picture, mode, pad, files: [...files, ...keptFiles], shots, cover, places: [...places, ...keptPlaces], notes, fps: rateText(fps), trim: ctx.trim, seconds: options.seconds ?? null, lufs });
+    const formats = formatsJson({ version, video: path.basename(video), sourceFile, sourceBytes, info, picture, mode, pad, files: [...files, ...keptFiles], shots, cover, places: [...places, ...keptPlaces], notes, fps: rateText(fps), trim: ctx.trim, seconds: options.seconds ?? null, lufs, focus, look });
     formats.ffmpeg = tools.version;
-    fs.writeFileSync(path.join(sure(stage), "FORMATS.md"), formatsMarkdown({ ...formats, shotsFull: shots, loudnorm }, { modeNotes: mode === "pad" ? ["Every shot is padded (--mode pad)."] : mode === "center" ? ["Every window sits in the middle (--mode center)."] : [], next, program, removed, given: fromCrop, sheets: sheetFiles }), NEW);
+    fs.writeFileSync(path.join(sure(stage), "FORMATS.md"), formatsMarkdown({ ...formats, shotsFull: shots, loudnorm }, { modeNotes: mode === "pad" ? ["Every shot is padded (--mode pad)."] : mode === "center" ? ["Every window sits in the middle (--mode center)."] : [], next, program, removed, given: fromCrop, sheets: sheetFiles, followed }), NEW);
     const written = writtenOf(kept);
     Object.assign(formats, written);
     fs.writeFileSync(path.join(sure(stage), "formats.json"), toJson(formats, 2) + "\n", NEW);
@@ -831,7 +876,7 @@ async function reframed(video, options) {
     await turn();
     sameGiven(video);
     finishStage(stage, removed, folder);
-    return { dir, plan: false, formats, crop, sheets: sheetFiles, fps: rateValue(fps), next, program, removed, given: Boolean(given), fromCrop };
+    return { dir, plan: false, formats, crop, sheets: sheetFiles, fps: rateValue(fps), next, program, removed, followed, given: Boolean(given), fromCrop };
   } catch (err) {
     throw refusedWrite(err, dir, drop(stage));
   }

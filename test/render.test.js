@@ -12,7 +12,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const test = require("node:test");
 const { spawnSync } = require("node:child_process");
-const { fixture, ffmpeg, probe, loudness, frameAt, cli, outDir, dir, CLI, TWO_SHOTS } = require("./helpers");
+const { fixture, ffmpeg, probe, loudness, frameAt, cli, outDir, dir, CLI, TWO_SHOTS, paintedVideo, windowFrames, knows } = require("./helpers");
 const { layoutOf } = require("../skills/reframekit/scripts/lib/check");
 const { encodeJob, jobsFor, outputRate } = require("../skills/reframekit/scripts/lib/render");
 const { probe: kitProbe } = require("../skills/reframekit/scripts/lib/ffmpeg");
@@ -704,7 +704,7 @@ test("the parameters a plan and a render give in FORMATS.md and the summary name
     assert.deepEqual(rendered.files.map((f) => f.file), ["180x180.mp4"]);
     assert.equal(rendered.pad, "#f6f5f1");
     assert.deepEqual(JSON.parse(fs.readFileSync(path.join(out, "crop.json"), "utf8")).shots, JSON.parse(cropPlanned).shots);
-    assert.deepEqual(fs.readdirSync(out).sort(), ["180x180-cover.jpg", "180x180.mp4", "FORMATS.md", "crop.json", "formats.json", "sheet.png"]);
+    assert.deepEqual(fs.readdirSync(out).sort(), ["180x180-cover.jpg", "180x180.mp4", "FORMATS.md", "crop.json", "formats.json", "look-2.png", "look.png", "sheet.png"]);
     // A render given every path whole gives the same parameters, in its
     // summary and in FORMATS.md, and names no whole path of that folder
     // there nor in crop.json and formats.json.
@@ -834,4 +834,291 @@ test("what a sound measures is what ffmpeg's loudnorm and its ebur128 meter say 
     heard.push([file.lufs, file.truePeak, file.normalization, own]);
   }
   assert.deepEqual(heard[1], heard[0]);
+});
+
+// ─── the window, frame by frame ────────────────────────────────────────────
+
+// Videos of 320x180 whose every frame tells where it is cut from: the light
+// is a ramp from left to right, Y = 40 + x / 2, and the color says which
+// shot it is, U = 30 + 20 for each shot. `cuts` are the first frames of the
+// shots after the first.
+const RAMP = { at: (x) => 40 + x / 2, shot: (u) => Math.round((u - 30) / 20) };
+function ramps(name, { rate, n, cuts, input, output }) {
+  const row = Buffer.from(Uint8Array.from({ length: 320 }, (_, x) => RAMP.at(x)));
+  return paintedVideo(path.join(dir, `${name}.mp4`), {
+    rate,
+    n,
+    input,
+    output,
+    paint: (i, y, u) => {
+      for (let r = 0; r < 180; r++) row.copy(y, r * 320);
+      u.fill(30 + 20 * cuts.filter((c) => c <= i).length);
+    },
+  });
+}
+// The shots between those cuts, each cut at the time its first frame has in
+// the video, rounded as the plan rounds it.
+async function shotsAt(file, cuts, windowOf) {
+  const { shotsOf } = require("../skills/reframekit/scripts/lib/plan");
+  const r = spawnSync("ffprobe", ["-v", "error", "-select_streams", "v:0", "-show_entries", "packet=pts_time", "-of", "csv=p=0", file], { encoding: "utf8" });
+  const times = r.stdout.split("\n").map((l) => parseFloat(l)).filter(Number.isFinite).sort((a, b) => a - b);
+  const info = kitProbe(file);
+  const shots = shotsOf(info.duration, cuts.map((c) => ({ at: times[c] - info.origin, span: 0, from: "picture" })));
+  assert.equal(shots.length, cuts.length + 1, "every cut is a shot's start");
+  shots.forEach((s, i) => (s.windows = { "9:16": windowOf(s, i) }));
+  return shots;
+}
+const PASS = () => (knows("-fps_mode") ? ["-fps_mode", "passthrough"] : ["-vsync", "0"]);
+
+test("the first frame of a shot has that shot's window, and its padding, at 24, 25, 29.97, 30 and 60 fps, at 20 fps in a file of 30, at uneven times and where the picture starts after the sound", async () => {
+  const uneven = () => ["-vf", "settb=1/90000,setpts='(N+0.35*sin(1.7*N))/30/TB'", "-enc_time_base", "1:90000", ...PASS()];
+  const late = { input: ["-f", "lavfi", "-i", "sine=f=330:r=48000:d=4", "-itsoffset", "0.018"], output: ["-map", "1:v", "-map", "0:a", "-c:a", "aac"] };
+  for (const [name, rate, extra] of [["24", "24"], ["25", "25"], ["29.97", "30000/1001"], ["30", "30"], ["60", "60"], ["20 to 30", "20"], ["uneven", "30", { output: uneven() }], ["late", "30", late]]) {
+    const fps = rate.split("/").reduce((a, b) => a / b);
+    // Shots of about half a second, cut on a frame whose time rounds up to
+    // the millisecond where there is one, as 1.66667 s does to 1.667.
+    const cuts = [];
+    for (let i = 1; i <= 7; i++) {
+      const from = Math.ceil(i * 0.53 * fps);
+      const near = Array.from({ length: 4 }, (_, j) => from + j);
+      cuts.push(near.find((f) => Math.round((f / fps) * 1000) / 1000 > f / fps + 1e-9) ?? from);
+    }
+    const file = ramps(`first-frame-${name.replace(/ /g, "-")}`, { rate, n: Math.round(4.3 * fps), cuts, ...extra });
+    // A window at the left, one at the right, a padded shot, and again.
+    const shots = await shotsAt(file, cuts, (s, i) => ({ mode: i % 3 === 2 ? "pad" : "follow", w: 102, h: 180, path: [[s.start, i % 3 === 1 ? 218 : 0, 0]] }));
+    const seen = await windowFrames(file, { shots });
+    const wrong = [];
+    const shown = new Set();
+    for (let k = 0; k < seen.count; k++) {
+      const shot = RAMP.shot(seen.at(k, 90, 160)[1]);
+      shown.add(shot);
+      const padded = seen.at(k, 90, 10)[2] > 200;
+      const want = shot % 3 === 2 ? "padded" : `at ${shot % 3 === 1 ? 218 : 0}`;
+      const is = padded ? "padded" : `at ${Math.round((seen.at(k, 90, 160)[0] - 40) * 2 - 51)}`;
+      if (want === "padded" ? !padded : padded || Math.abs(Number(is.slice(3)) - Number(want.slice(3))) > 6) wrong.push(`frame ${k}, of shot ${shot + 1}: ${is}, not ${want}`);
+    }
+    assert.equal(shown.size, 8, `${name}: every shot is in the file`);
+    assert.deepEqual(wrong, [], `${name} fps, ${seen.count} frames`);
+  }
+});
+
+test("a file cut off at a shot change ends on the last frame of the shot before it, at every frame rate", async () => {
+  for (const [name, rate] of [["24", "24"], ["25", "25"], ["29.97", "30000/1001"], ["30", "30"], ["60", "60"], ["20 to 30", "20"]]) {
+    const fps = rate.split("/").reduce((a, b) => a / b);
+    const cuts = [];
+    for (let i = 1; i <= 5; i++) cuts.push(Math.ceil(i * 0.55 * fps) + (i % 3));
+    const file = ramps(`cut-off-${name.replace(/ /g, "-")}`, { rate, n: Math.round(3.4 * fps), cuts });
+    const shots = await shotsAt(file, cuts, (s) => ({ mode: "follow", w: 102, h: 180, path: [[s.start, 0, 0]] }));
+    for (let c = 2; c < cuts.length; c++) {
+      const seen = await windowFrames(file, { shots, seconds: shots[c + 1].start + 0.2 });
+      assert.deepEqual([seen.job.trim.atCut, seen.job.trim.end], [true, shots[c + 1].start]);
+      assert.equal(RAMP.shot(seen.at(seen.count - 1, 90, 160)[1]), c, `${name} fps, cut off at ${shots[c + 1].start} s: the last of ${seen.count} frames`);
+    }
+  }
+});
+
+test("a window that moves shows what it follows where the path has it, within a pixel of the file, with no tremble in a video of 20 fps and no steps", async () => {
+  const { pchip } = require("../skills/reframekit/scripts/lib/plan");
+  // A bar 60 wide on a dark ground, `move(i)` its left edge in frame i.
+  const bars = (name, rate, n, move) =>
+    paintedVideo(path.join(dir, `${name}.mp4`), {
+      width: 640,
+      height: 360,
+      rate,
+      n,
+      paint: (i, y) => {
+        y.fill(48);
+        for (let r = 60; r < 300; r++) y.fill(220, r * 640 + move(i), r * 640 + move(i) + 60);
+      },
+    });
+  const [w, h] = [102, 180];
+  const f = 360 / w;
+  for (const [name, rate, move, way] of [
+    ["8 pixels a frame at 20 fps", 20, (i) => 100 + 8 * i, (t) => 100 + 160 * t],
+    ["1 pixel a frame at 30 fps", 30, (i) => 100 + i, (t) => 100 + 30 * t],
+    ["still, the window going over it", 20, () => 290, null],
+  ]) {
+    const n = Math.round(2.4 * rate);
+    const file = bars(`bar-${rate}-${move(1) - move(0)}`, String(rate), n, move);
+    const keys = way ? Array.from({ length: n }, (_, i) => [i / rate, way(i / rate) + 30 - w / 2, 90]) : [[0, 250, 80.4], [2.2, 288, 100.8]];
+    const where = pchip(keys);
+    const shots = [{ n: 1, start: 0, end: n / rate, cut: "start", fade: 0, windows: { "9:16": { mode: "follow", w, h, path: keys } } }];
+    const seen = await windowFrames(file, { shots, place: "360x640" });
+    const off = [];
+    for (let k = 0; k < seen.count; k++) {
+      // The video's frame that output frame k shows, as the fps filter picks
+      // it, and where the bar's middle belongs in the file then.
+      let i = Math.floor((k * rate) / 30) + 1;
+      while (i > 0 && (i > n - 1 || Math.round((i * 30) / rate + 1e-9) > k)) i--;
+      let sum = 0;
+      let moment = 0;
+      for (let x = 0; x < 360; x++) {
+        const v = Math.max(0, seen.at(k, x, 320)[0] - 60);
+        sum += v;
+        moment += v * (x + 0.5);
+      }
+      off.push(moment / sum - (move(i) + 30 - where(i / rate)) * f);
+    }
+    const most = Math.max(...off.map(Math.abs));
+    const step = Math.max(...off.slice(1).map((v, i) => Math.abs(v - off[i])));
+    assert.ok(most <= 0.8 && step <= 1.2, `${name}: up to ${most.toFixed(1)} pixels off and ${step.toFixed(1)} from one frame to the next: ${off.slice(0, 12).map((v) => v.toFixed(1)).join(" ")}`);
+  }
+});
+
+test("frames whose packets state no time, as in an AVI or an MPEG-PS with B-frames, have the times ffmpeg shows them at, so a window that moves does not tremble there either", async () => {
+  const { probe: kitProbe, frameTimes } = require("../skills/reframekit/scripts/lib/ffmpeg");
+  // A bar that goes 8 pixels a frame, and the times of its frames as the
+  // filter graph has them.
+  const move = (i) => 100 + 8 * i;
+  for (const [name, rate, output] of [["bar.avi", 20, []], ["bar.mpg", 25, ["-c:v", "mpeg2video", "-q:v", "2", "-bf", "2"]]]) {
+    const n = 40;
+    const file = paintedVideo(path.join(dir, name), {
+      width: 640,
+      height: 360,
+      rate: String(rate),
+      n,
+      paint: (i, y) => {
+        y.fill(48);
+        for (let r = 60; r < 300; r++) y.fill(220, r * 640 + move(i), r * 640 + move(i) + 60);
+      },
+      output,
+    });
+    const listed = spawnSync("ffprobe", ["-v", "error", "-select_streams", "v:0", "-show_entries", "packet=pts", "-of", "csv=p=0", file], { encoding: "utf8" }).stdout;
+    assert.match(listed, /N\/A/, `${name} states a time for each of its packets, so it tests nothing`);
+    const info = kitProbe(file);
+    const times = await frameTimes(info);
+    assert.equal(times.length, n, name);
+    for (let i = 1; i < n; i++) assert.ok(Math.abs(times[i] - times[0] - i / rate) < 1e-5, `${name}: frame ${i} at ${times[i]}`);
+    const [w, h] = [102, 180];
+    const keys = Array.from(times, (t, i) => [t, move(i) + 30 - w / 2, 90]);
+    const seen = await windowFrames(file, { shots: [{ n: 1, start: 0, end: times[n - 1] + 1 / rate, cut: "start", fade: 0, windows: { "9:16": { mode: "follow", w, h, path: keys } } }], place: "360x640" });
+    // The bar stays in the middle of the file, on every frame of the length
+    // the video states.
+    for (let k = 0; k < Math.round(info.duration * seen.rate); k++) {
+      let [sum, moment] = [0, 0];
+      for (let x = 0; x < 360; x++) {
+        const v = Math.max(0, seen.at(k, x, 320)[0] - 60);
+        sum += v;
+        moment += v * (x + 0.5);
+      }
+      assert.ok(Math.abs(moment / sum - 180) <= 2, `${name}: at frame ${k} the bar is at ${(moment / sum).toFixed(1)}`);
+    }
+  }
+});
+
+test("each line that moves a window has an end, without which ffmpeg goes over every line before it again for each frame", () => {
+  const { cropCommands } = require("../skills/reframekit/scripts/lib/render");
+  const seconds = 200;
+  const keys = Array.from({ length: seconds + 1 }, (_, i) => [i, 100 * (i % 2), 40 * (i % 3)]);
+  const shots = [{ n: 1, start: 0, end: seconds, cut: "start", fade: 0, windows: { "9:16": { mode: "follow", w: 102, h: 180, path: keys } } }];
+  const { files } = cropCommands(shots, "9:16", { fps: 30, end: seconds, picture: { x: 0, y: 0, w: 320, h: 180 }, width: 180, height: 320 });
+  assert.deepEqual(Object.keys(files), ["window.cmd", "window-b.cmd"]);
+  for (const text of Object.values(files)) {
+    const lines = text.split("\n").filter(Boolean);
+    assert.ok(lines.length > seconds * 10, `${lines.length} lines`);
+    for (const line of lines) {
+      const m = /^(\d+\.\d{4})-(\d+\.\d{4}) crop@(win|out) /.exec(line);
+      assert.ok(m && Number(m[2]) > Number(m[1]) && Number(m[2]) - Number(m[1]) < 0.034, line);
+    }
+  }
+  // Processor seconds of ffmpeg alone, from its own -benchmark.
+  const own = fs.mkdtempSync(path.join(dir, "lines-"));
+  const cost = (text) => {
+    fs.writeFileSync(path.join(own, "window.cmd"), text);
+    const r = spawnSync("ffmpeg", ["-hide_banner", "-nostdin", "-benchmark", "-filter_complex_threads", "1", "-filter_complex", `color=s=320x180:r=30:d=${seconds},format=yuv420p,sendcmd=f=window.cmd,crop@win=w=102:h=180:x=0:y=0,crop=16:16[v]`, "-map", "[v]", "-f", "null", "-"], { cwd: own, encoding: "utf8" });
+    assert.equal(r.status, 0, r.stderr);
+    const m = /bench: utime=([\d.]+)s stime=([\d.]+)s/.exec(r.stderr);
+    return Number(m[1]) + Number(m[2]);
+  };
+  const ended = cost(files["window.cmd"]);
+  const open = cost(files["window.cmd"].replace(/^([\d.]+)-[\d.]+/gm, "$1"));
+  assert.ok(ended * 2 < open, `${seconds * 30} frames took ${ended} s of the processor, and ${open} s with lines that have no end`);
+});
+
+// Videos of 640x360 with one light square, 40 pixels wide, `at(i)` its left
+// and top edge in frame i; spot() is where it is in a frame of a file and how
+// wide, from its light.
+const square = (name, { rate = 30, n, at }) =>
+  paintedVideo(path.join(dir, `${name}.mp4`), {
+    width: 640,
+    height: 360,
+    rate: String(rate),
+    n,
+    paint: (i, y) => {
+      y.fill(48);
+      const [left, top] = at(i);
+      for (let r = top; r < top + 40; r++) y.fill(220, r * 640 + left, r * 640 + left + 40);
+    },
+  });
+function spot(seen, k) {
+  const light = seen.luma(k);
+  let sum = 0;
+  let across = 0;
+  let down = 0;
+  for (let i = 0; i < light.length; i++) {
+    const v = light[i] - 60;
+    if (v <= 0) continue;
+    sum += v;
+    across += v * ((i % seen.width) + 0.5);
+    down += v * (Math.floor(i / seen.width) + 0.5);
+  }
+  return { x: across / sum, y: down / sum, side: Math.sqrt(sum / 160) };
+}
+const oneShot = (key, window, end = 2) => [{ n: 1, start: 0, end, cut: "start", fade: 0, windows: { [key]: { mode: "follow", ...window } } }];
+
+test("a window that zooms keeps what it is on where the path has it, at the picture's edge and while it follows too, and draws it at the size asked for", async () => {
+  const { windowPath } = require("../skills/reframekit/scripts/lib/plan");
+  const high = (w) => (w * 16) / 9;
+  const mid = (t, x, y, w) => [t, x - w / 2, y - high(w) / 2, w];
+  const still = square("zoom-still", { n: 60, at: () => [300, 160] });
+  const edge = square("zoom-edge", { n: 60, at: () => [596, 300] });
+  const moving = square("zoom-moving", { rate: 20, n: 40, at: (i) => [100 + 8 * i, 160] });
+  for (const [name, file, path, where] of [
+    ["round the middle", still, [mid(0, 300, 190, 180), mid(0.4, 300, 190, 180), mid(1.4, 330, 170, 90), mid(2, 330, 170, 90)], () => [320, 180]],
+    ["at the picture's edge", edge, [[0, 460, 40, 180], [0.4, 460, 40, 180], [1.4, 538, 360 - high(102), 102], [2, 538, 360 - high(102), 102]], () => [616, 320]],
+    ["while it follows, at 20 fps", moving, Array.from({ length: 40 }, (_, i) => mid(i / 20, 120 + 8 * i, 180, 180 - 78 * Math.min(1, i / 30))), (i) => [120 + 8 * i, 180]],
+  ]) {
+    const shots = oneShot("9:16", { w: 180, h: 320, path });
+    const seen = await windowFrames(file, { shots, place: "360x640" });
+    const at = windowPath(shots, "9:16");
+    for (let k = 0; k < seen.count; k++) {
+      let i = seen.times.length - 1;
+      while (i > 0 && Math.round(seen.times[i] * 30 + 1e-6) > k) i--;
+      const [x, y, w] = at(seen.times[i]);
+      const scale = 360 / w;
+      const [mx, my] = where(i);
+      const s = spot(seen, k);
+      const off = [s.x - (mx - x) * scale, s.y - (my - y) * scale];
+      assert.ok(Math.max(...off.map(Math.abs)) <= 1.8, `${name}, frame ${k}: ${off.map((v) => v.toFixed(2)).join(" and ")} pixels off`);
+      assert.ok(Math.abs(s.side / (40 * scale) - 1) < 0.012, `${name}, frame ${k}: ${s.side.toFixed(1)} pixels wide, not ${(40 * scale).toFixed(1)}`);
+    }
+  }
+});
+
+test("a picture that has the place's shape already can be zoomed into, in one shot beside one that shows it whole, and through a fade from the one to the other", async () => {
+  const file = square("zoom-same-shape", { n: 120, at: () => [300, 160] });
+  const shots = (fade) => [
+    { n: 1, start: 0, end: 2, cut: "start", fade: 0, windows: { "16:9": { mode: "full" } } },
+    { n: 2, start: 2, end: 4, cut: "given", fade, windows: { "16:9": { mode: "follow", w: 320, h: 180, path: [[2, 160, 90]] } } },
+  ];
+  const cut = await windowFrames(file, { shots: shots(0), key: "16:9", place: "640x360" });
+  for (const [k, side] of [[0, 40], [59, 40], [60, 80], [119, 80]]) assert.ok(Math.abs(spot(cut, k).side - side) < 0.6, `frame ${k}: the square is ${spot(cut, k).side.toFixed(1)} wide, not ${side}`);
+  // Nothing moves within a shot, so each window is one crop, whole.
+  assert.deepEqual(Object.keys(cut.commands), ["window-1.cmd"]);
+  const faded = await windowFrames(file, { shots: shots(0.5), key: "16:9", place: "640x360" });
+  const sides = Array.from({ length: faded.count }, (_, k) => spot(faded, k).side);
+  assert.ok(Math.abs(sides[59] - 40) < 1 && Math.abs(sides[76] - 80) < 1.2, sides.slice(56, 80).map((v) => v.toFixed(1)).join(" "));
+  for (let k = 1; k < sides.length; k++) assert.ok(sides[k] >= sides[k - 1] * 0.99 && sides[k] <= sides[k - 1] * 1.12, `from frame ${k - 1} to ${k} it goes from ${sides[k - 1].toFixed(1)} to ${sides[k].toFixed(1)}`);
+});
+
+test("windows that hold still, of one size or of two, keep the one crop they had, word for word", async () => {
+  const file = square("holds-still", { n: 120, at: () => [300, 160] });
+  const two = [
+    { n: 1, start: 0, end: 2, cut: "start", fade: 0, windows: { "9:16": { mode: "follow", w: 202, h: 360, path: [[0, 219, 0]] } } },
+    { n: 2, start: 2, end: 4, cut: "given", fade: 0, windows: { "9:16": { mode: "follow", w: 102, h: 180, path: [[2, 270, 90], [4, 270, 90]] } } },
+  ];
+  const seen = await windowFrames(file, { shots: two });
+  assert.match(seen.graph, /,sendcmd=f=window-1\.cmd,crop@win=w=202:h=360:x=220:y=0,setsar=1,scale=180:320:flags=lanczos,setsar=1,format=yuv420p,/);
+  assert.deepEqual(seen.commands, { "window-1.cmd": "0.0000-0.0167 crop@win w 202, crop@win h 360, crop@win x 220, crop@win y 0;\n1.9833-2.0167 crop@win w 102, crop@win h 180, crop@win x 270, crop@win y 90;\n" });
+  assert.ok(Math.abs(spot(seen, 59).side - (40 * 180) / 202) < 0.6 && Math.abs(spot(seen, 60).side - (40 * 180) / 102) < 0.8);
 });

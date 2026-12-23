@@ -410,7 +410,7 @@ test("an output folder under a folder that takes no new files is written all the
   try {
     const r = cli([fixture("twoShots"), "--for", "360x640", "--plan", "--out", out]);
     assert.equal(r.status, 0, r.stderr);
-    assert.deepEqual(fs.readdirSync(out).sort(), ["FORMATS.md", "crop.json", "sheet.png"]);
+    assert.deepEqual(fs.readdirSync(out).sort(), ["FORMATS.md", "crop.json", "look-2.png", "look.png", "sheet.png"]);
     const refused = cli([fixture("twoShots"), "--for", "360x640", "--plan", "--out", path.join(parent, "new")]);
     assert.equal(refused.status, 1);
     assert.match(refused.stderr, /Cannot write to .*new: permission denied/);
@@ -883,7 +883,7 @@ test("the system's own files are passed over: Finder's .DS_Store in a check's fo
   for (const name of ["desktop.ini", "Thumbs.db", "._360x640.mp4"]) fs.writeFileSync(path.join(win, name), "x");
   const w = cli([fixture("twoShots"), "--for", "360x640", "--plan", "--out", win]);
   assert.equal(w.status, 0, w.stderr);
-  assert.deepEqual(fs.readdirSync(win).sort(), ["._360x640.mp4", "FORMATS.md", "Thumbs.db", "crop.json", "desktop.ini", "sheet.png"]);
+  assert.deepEqual(fs.readdirSync(win).sort(), ["._360x640.mp4", "FORMATS.md", "Thumbs.db", "crop.json", "desktop.ini", "look-2.png", "look.png", "sheet.png"]);
 });
 
 test("a folder or a link named like a system's file counts as someone's: a check's folder that holds one is kept, with what is in it", () => {
@@ -1184,7 +1184,7 @@ fs.existsSync = (at) => !under(at) && there(at);
   const film = fixture("twoShots");
   const out = outDir("no-proc");
   assert.equal(cli([film, "--for", "180x320", "--plan", "--out", out], { env }).status, 0);
-  assert.deepEqual(fs.readdirSync(out).sort(), ["FORMATS.md", "crop.json", "sheet.png"]);
+  assert.deepEqual(fs.readdirSync(out).sort(), ["FORMATS.md", "crop.json", "look-2.png", "look.png", "sheet.png"]);
   // What a run killed there left.
   const stage = path.join(out, ".reframekit-0123abcd");
   fs.mkdirSync(path.join(stage, ".work", "read"), { recursive: true });

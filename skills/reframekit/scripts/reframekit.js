@@ -19,7 +19,8 @@ shot whose action is too wide for the crop is padded instead. Each file is
 cut at a shot change to the place's length, kept under its file size limit
 and set to -14 LUFS. Writes one MP4 and a cover per place, crop.json (a
 window per shot and shape, to edit), sheet.png (every window on its
-frames), formats.json and FORMATS.md.
+frames), formats.json and FORMATS.md. With focus the windows follow the
+thing pointed at instead: a ball, a person, a product, a corner.
 
 Options:
   --for <places>     any of tiktok, reels, shorts, youtube, x, linkedin,
@@ -41,6 +42,13 @@ Options:
                      found, so give them all (default: found)
   --steps <file>     easyscreenshotkit's steps.json, for a demo whose
                      steps.json is not next to it
+  --close <size>     how large the window is where focus points: medium
+                     (default), near, wide (the largest window of the
+                     shape) or its height in lines of the video, e.g. 480
+  --steady <time>    how calm it moves there: 0.2 to 3 seconds of smoothing
+                     (default: 0.6)
+  --look <times>     the moments look.png shows, up to 8, e.g. 3,12.5
+                     (default: one of each shot)
   --seconds <time>   keep at most this long in every file, cut at a shot
                      change, e.g. 30 or 1:30
   --no-trim          never cut a file to a place's length; say it is over
@@ -53,7 +61,8 @@ Options:
                      again: the files this run makes are replaced, the
                      other places' files kept, and a crop.json edited by
                      hand is only rendered with --crop, never planned over
-  --plan             only plan: crop.json, sheet.png and FORMATS.md, no MP4
+  --plan             only plan: crop.json, sheet.png, look.png and
+                     FORMATS.md, no MP4
   --json             print formats.json (or crop.json, or check.json)
   --dry-run          check the arguments and the folder, and say what would
                      be made or why the run would stop, without reading
@@ -83,22 +92,33 @@ Its members are command (reframe, the default, or check), video, target
 (what check measures), plan (true or false) and each option by its
 flag's name without the two dashes, as {"video": "film.mp4", "for":
 "tiktok,square", "lufs": -16}: for takes a text or a list of places,
-seconds, cover, lufs and fps a text or a number, and a switch true or
-false. On the command line -- ends the options: the word after it is the
-video, or what check measures, also one whose name starts with a dash.
+seconds, cover, lufs, fps, close and steady a text or a number, look
+those or a list, and a switch true or false. On the command line -- ends
+the options: the word after it is the video, or what check measures, also
+one whose name starts with a dash.
+
+focus is a member of the parameters only: a point, or a list of up to 40,
+each {"at": 2, "x": 1400, "y": 620}, a second of the video and a place in
+its picture, in pixels as look.png's ruler counts them. What is there is
+followed from that second on, back to the start of its shot too, to the
+shot's end or the next point. "w" and "h" give its size, x and y its
+middle; "hold": true stays on the place; "close" is that point's own.
+followed.png shows what was followed: where it went wrong, give one more
+point there and look again.
 
 Needs Node 22 or newer and ffmpeg 4.4 or newer in a build made with
 --enable-gpl, as Ubuntu's is; set FFMPEG_PATH and FFPROBE_PATH to pick them.`;
 
 // Each option by its flag's name without the two dashes, as the parameters
 // of --params name it too (see lib/params.js).
-const VALUED_NAMES = ["for", "mode", "pad", "brand", "crop", "cuts", "steps", "seconds", "lufs", "fps", "cover", "out", "captions"];
+const VALUED_NAMES = ["for", "mode", "pad", "brand", "crop", "cuts", "steps", "close", "steady", "look", "seconds", "lufs", "fps", "cover", "out", "captions"];
 const SWITCH_NAMES = ["plan", "json", "dry-run", "no-trim"];
 const VALUED = new Set(VALUED_NAMES.map((n) => `--${n}`));
 const SWITCHES = new Set(SWITCH_NAMES.map((n) => `--${n}`));
 // The options whose value the parameters may give as a JSON number too: a
-// time as seconds, the loudness and the frame rate as that number.
-const NUMBERS = new Set(["seconds", "cover", "lufs", "fps"]);
+// time as seconds, the loudness, the frame rate and the window's lines as
+// that number.
+const NUMBERS = new Set(["seconds", "cover", "lufs", "fps", "close", "steady"]);
 const MODES = ["follow", "center", "pad", "fit"];
 const COMMANDS = ["reframe", "check"];
 // The longest path a value may give: no file's path is longer, as Linux's
@@ -138,6 +158,7 @@ function parseTime(name, value) {
 // (lib/json.js).
 const { UNPRINTABLE, escaped, terminal } = require("./lib/text");
 const { toJson } = require("./lib/json");
+const { readFocus, readClose, readSteady, readLook, asGiven, focusWords, pageWords, howWords, names } = require("./lib/focus");
 
 // What a character of UNPRINTABLE is, in the words makersmcp says it in.
 const kindOf = (c) => (/[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/.test(c) ? "a bidi control" : /[\u{e0000}-\u{e007f}]/u.test(c) ? "a tag character" : /\p{Cs}/u.test(c) ? "a lone half of a surrogate pair" : "a line break or a control character");
@@ -337,6 +358,7 @@ function readArgv(argv) {
     const name = arg.startsWith("--") && eq > 0 ? arg.slice(0, eq) : arg;
     if (arg === "-h" || arg === "--help") r.help = true;
     else if (arg === "-v" || arg === "--version") r.version = true;
+    else if (name === "--focus") throw new Error("focus holds points, so it is given in the parameters (--params), not on the command line");
     else if (SWITCHES.has(arg)) r.switches.add(arg.slice(2));
     else if (VALUED.has(name)) {
       const value = name !== arg ? arg.slice(eq + 1) : argv[++i];
@@ -359,7 +381,7 @@ function readArgv(argv) {
 // What each member of the parameters takes: the command, the video, what a
 // check measures, an option's value or a switch. A Map, so __proto__,
 // constructor and toString are no members (kit lessons 3.5).
-const MEMBERS = new Map([["command", "command"], ["video", "input"], ["target", "input"], ...VALUED_NAMES.map((n) => [n, n === "for" ? "list" : NUMBERS.has(n) ? "number" : "text"]), ...SWITCH_NAMES.map((n) => [n, "switch"])]);
+const MEMBERS = new Map([["command", "command"], ["video", "input"], ["target", "input"], ["focus", "given"], ["look", "given"], ...VALUED_NAMES.filter((n) => n !== "look").map((n) => [n, n === "for" ? "list" : NUMBERS.has(n) ? "number" : "text"]), ...SWITCH_NAMES.map((n) => [n, "switch"])]);
 
 // A value of the parameters as a message shows it: as JSON writes it, a
 // number as JavaScript writes it, cut.
@@ -393,6 +415,10 @@ function readObject(object) {
     } else if (kind === "switch") {
       if (typeof value !== "boolean") throw new Error(`${label} takes true or false, not ${shown(value)}`);
       if (value) r.switches.add(name);
+    } else if (kind === "given") {
+      // The points of focus and the moments of look, as they are: build()
+      // reads them (lib/focus.js).
+      r.raw.set(name, value);
     } else {
       // --for takes a text of places or a list of them, --seconds, --cover,
       // --lufs and --fps a text or a finite number, every other option a
@@ -475,6 +501,14 @@ function build(r) {
   }
   if (options.crop && raw.mode !== undefined && options.mode !== "fit") throw new Error("--crop already says each window's mode; leave out --mode, or give --mode fit to keep the picture's shape");
   if (options.crop && (options.cuts || options.steps)) throw new Error("--crop already holds the shots; leave out --cuts and --steps");
+  if (raw.focus !== undefined) {
+    options.focus = readFocus(raw.focus, parseTime);
+    if (options.crop) throw new Error("focus plans the windows and --crop gives them; leave one of them out");
+    if (options.mode !== "follow") throw new Error(`focus moves a window, and --mode ${options.mode} moves none; leave out --mode`);
+  } else if (raw.close !== undefined || raw.steady !== undefined) throw new Error("--close and --steady go with focus, so give focus too");
+  if (raw.close !== undefined) options.close = readClose(raw.close);
+  if (raw.steady !== undefined) options.steady = readSteady(raw.steady);
+  if (raw.look !== undefined) options.look = readLook(raw.look, parseTime);
   if (raw.seconds !== undefined) {
     options.seconds = parseTime("--seconds", raw.seconds);
     if (!(options.seconds >= 1 && options.seconds <= 43200)) throw new Error("--seconds takes 1 second to 12 hours");
@@ -501,6 +535,7 @@ function build(r) {
 const parse = (argv) => build(readArgv(argv));
 
 const { size: bytes, limitSize, madeBefore, quote, paramsLine, runWith } = require("./lib/report");
+const { moves } = require("./lib/plan");
 const sec = (t) => `${Number(t).toFixed(2)} s`;
 // A path the summary says to read, as it names it: after ./ when it is
 // relative and starts with no ./ or ../, so no folder's name reads as an
@@ -590,6 +625,8 @@ function dryRunPlan(options) {
     cuts: options.cuts || null,
     steps: options.steps || null,
     brand: options.brand || null,
+    ...(options.focus ? { focus: options.focus.map(asGiven), close: options.close ?? "medium", steady: options.steady ?? 0.6 } : {}),
+    ...(options.look ? { look: options.look } : {}),
   };
 }
 
@@ -598,13 +635,15 @@ function dryRunText(d) {
   if (d.command === "check") {
     lines.push(`reframekit would check ${d.target}${d.places ? ` against ${d.places.join(", ")}` : ""}${d.captions ? `, with ${d.captions}` : ""}, and write CHECK.md to ${d.out}.`);
   } else {
-    lines.push(`reframekit would ${d.command === "plan" ? "plan" : "reframe"} ${d.video} in ${d.out}${d.command === "plan" ? " (crop.json, sheet.png and FORMATS.md)" : ""}:`);
+    const looks = d.look || (d.mode === "follow" && !d.crop) ? ", look.png" : "";
+    lines.push(`reframekit would ${d.command === "plan" ? "plan" : "reframe"} ${d.video} in ${d.out}${d.command === "plan" ? ` (crop.json, sheet.png${looks}${d.focus ? ", followed.png" : ""} and FORMATS.md)` : ""}:`);
     for (const p of d.places) {
       const limits = [p.seconds ? `${p.seconds} s` : "", p.bytes ? limitSize(p.bytes) : ""].filter(Boolean).join(" and ");
       lines.push(`  ${p.name.padEnd(10)} ${`${p.width}x${p.height}`}${limits ? `, at most ${limits}` : ""}`);
     }
     const behind = d.pad === "blur" ? "a blurred copy" : d.pad === "brand" ? "the brand's background" : d.pad;
     lines.push(`  mode ${d.mode}, padded shots on ${behind}, loudness ${d.lufs} LUFS${d.seconds ? `, at most ${d.seconds} s` : ""}${d.trim ? "" : ", no cutting to length"}`);
+    if (d.focus) lines.push(`  focus on ${d.focus.map((p) => `${p.x}, ${p.y} from ${p.at} s`).join("; ")}, ${typeof d.close === "number" ? `${d.close} lines high` : d.close}, ${d.steady} s steady`);
   }
   for (const n of d.notes || []) lines.push(`  Note: ${n}`);
   if (d.refused) lines.push(`  The ${d.command === "check" ? "check" : "run"} would stop: ${d.refused}`);
@@ -624,9 +663,7 @@ function shotRuns(shots, key) {
     // One of the three modes, or no word of the file's own.
     const mode = String(w.mode || "follow");
     if (mode !== "follow") return ["pad", "full"].includes(mode) ? mode : "in a mode reframekit does not know";
-    const p = Array.isArray(w.path) ? w.path.filter(Array.isArray) : [];
-    const moves = p.length > 1 && p.some((k) => k[1] !== p[0][1] || k[2] !== p[0][2]);
-    return moves ? "follows" : "holds";
+    return moves({ path: Array.isArray(w.path) ? w.path.filter(Array.isArray) : [] }) ? "follows" : "holds";
   };
   const runs = [];
   for (const s of shots) {
@@ -647,12 +684,16 @@ function summary(result) {
     lines.push(`Planned ${c.video} (${c.width}x${c.height}, ${sec(c.duration)}, ${c.shots.length} ${c.shots.length === 1 ? "shot" : "shots"}) in ${result.dir}`);
     for (const key of Object.keys(c.shapes)) if (c.shots.every((s) => s.windows[key])) lines.push(`  ${key.padEnd(5)} ${shotRuns(c.shots, key)}`);
     if (c.mode === "fit") lines.push("  With --mode fit the windows are not used: every file keeps the picture's shape.");
+    if (c.focus) for (const w of focusWords(c.focus)) lines.push(`  ${w}`);
+    for (const p of result.look) lines.push(`  ${pageWords(p)}`);
+    if (result.unlooked) lines.push(`  ${result.unlooked} more ${result.unlooked === 1 ? "shot has" : "shots have"} no look page: give their seconds, up to 8, in look to see them.`);
     for (const n of c.notes) lines.push(`  Note: ${n}`);
     if (result.sheetNote) lines.push(`  Note: ${result.sheetNote}`);
     if (result.kept.length) lines.push(`  Kept from an earlier render in the folder: ${result.kept.join(", ")}`);
     if (result.keptBefore.length) lines.push(`  Made before ${c.video} changed: ${result.keptBefore.join(", ")}`);
     if (result.removed.length) lines.push(`  Removed from the earlier run: ${result.removed.join(", ")}`);
-    lines.push("", `Look at ${result.sheets.map((s) => readable(path.join(result.dir, s))).join(", ")}, then render it, from the folder this plan was started in: write these parameters to a new file and run ${runWith(result.program || "reframekit")}.`, `  ${paramsLine(result.next)}`);
+    if (result.look.length) lines.push("", howWords(result.look, { x: c.picture[0], y: c.picture[1], w: c.picture[2], h: c.picture[3] }, c.focus, (page) => readable(path.join(result.dir, page))));
+    lines.push("", `Look at ${names([...result.sheets, ...(result.followed ? ["followed.png"] : [])].map((s) => readable(path.join(result.dir, s))))}, then render it, from the folder this plan was started in: write these parameters to a new file and run ${runWith(result.program || "reframekit")}.`, `  ${paramsLine(result.next)}`);
     return terminal(lines);
   }
   const f = result.formats;
@@ -688,10 +729,12 @@ function summary(result) {
   }
   if (padded.crop.length && f.mode !== "fit") lines.push(`  Padded  ${padded.crop.join("; ")}, as crop.json says`);
   if (padded.found.length && f.mode !== "fit") lines.push(`  Padded  ${padded.found.join("; ")}: a crop would cut off part of what matters there`);
+  if (f.focus) for (const w of focusWords(f.focus)) lines.push(`  ${w}`);
+  for (const p of f.look || []) lines.push(`  ${pageWords(p)}`);
   for (const n of f.notes) lines.push(`  Note: ${n}`);
   if (result.removed.length) lines.push(`  Removed from the earlier run: ${result.removed.join(", ")}`);
   if (!made.length) lines.push("  Nothing was made.");
-  lines.push("", `Read ${readable(path.join(result.dir, "FORMATS.md"))} and look at ${readable(path.join(result.dir, "sheet.png"))}. After editing ${readable(path.join(result.dir, "crop.json"))}, render it again, from the folder this run was started in: write these parameters to a new file and run ${runWith(result.program || "reframekit")}.`, `  ${paramsLine(result.next)}`);
+  lines.push("", `Read ${readable(path.join(result.dir, "FORMATS.md"))} and look at ${names(["sheet.png", ...(result.followed ? ["followed.png"] : [])].map((s) => readable(path.join(result.dir, s))))}. After editing ${readable(path.join(result.dir, "crop.json"))}, render it again, from the folder this run was started in: write these parameters to a new file and run ${runWith(result.program || "reframekit")}.`, `  ${paramsLine(result.next)}`);
   return terminal(lines);
 }
 

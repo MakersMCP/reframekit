@@ -623,11 +623,11 @@ test("an object of more than 64 members is refused before JSON.parse meets it, b
   assert.equal(over.stderr, "reframekit: What --params - read on stdin holds more than 64 members, more than any parameters have\n");
 });
 
-test("SKILL.md and README name the members that take a number, the ones the parameters take one for, seconds, cover, lufs and fps, and README says a lone - on the command line is a video", () => {
+test("SKILL.md and README name the members that take a number, the ones the parameters take one for, seconds, cover, lufs, fps, close, steady and look, and README says a lone - on the command line is a video", () => {
   const { readObject } = require("../skills/reframekit/scripts/reframekit");
   // Each option that takes a value, given a number: read, or refused as
   // a member that takes a text.
-  const valued = ["for", "mode", "pad", "brand", "crop", "cuts", "steps", "seconds", "lufs", "fps", "cover", "out", "captions"];
+  const valued = ["for", "mode", "pad", "brand", "crop", "cuts", "steps", "close", "steady", "look", "seconds", "lufs", "fps", "cover", "out", "captions"];
   const numbers = valued.filter((member) => {
     try {
       readObject({ video: "a.mp4", [member]: 5 });
@@ -636,11 +636,11 @@ test("SKILL.md and README name the members that take a number, the ones the para
       return !/takes a text/.test(err.message);
     }
   });
-  assert.deepEqual(numbers, ["seconds", "lufs", "fps", "cover"]);
+  assert.deepEqual(numbers, ["close", "steady", "look", "seconds", "lufs", "fps", "cover"]);
   const skill = fs.readFileSync(path.join(__dirname, "..", "skills", "reframekit", "SKILL.md"), "utf8").replace(/\s+/g, " ");
-  assert.ok(skill.includes("Each option below is the member named by its flag without the two dashes, its value as text (`seconds`, `cover`, `lufs` and `fps` also as a number, `for` also as a list of places), a switch as true"), "SKILL.md");
+  assert.ok(skill.includes("Each option below is the member named by its flag without the two dashes, its value as text (`seconds`, `cover`, `lufs`, `fps`, `close`, `steady` and `look` also as a number, `for` and `look` also as a list), a switch as true"), "SKILL.md");
   const readme = fs.readFileSync(path.join(__dirname, "..", "README.md"), "utf8").replace(/\s+/g, " ");
-  assert.ok(readme.includes("`seconds`, `cover`, `lufs` and `fps` as text or a number"), "README's members");
+  assert.ok(readme.includes("`seconds`, `cover`, `lufs`, `fps`, `close`, `steady` and `look` as text or a number"), "README's members");
   assert.ok(readme.includes("any other name that starts with a dash is refused as an option reframekit does not know, but a lone `-`, which is a video of that name."), "README's lone -");
   const lone = kit(["-", "--dry-run", "--json"]);
   assert.equal(JSON.parse(lone.stdout).video, "-");

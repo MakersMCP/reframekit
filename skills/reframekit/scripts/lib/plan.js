@@ -11,6 +11,7 @@
 const { shapeOf } = require("./places");
 
 const even = (n) => 2 * Math.round(n / 2);
+const r1 = (x) => Math.round(x * 10) / 10;
 const r3 = (x) => Math.round(x * 1000) / 1000;
 const clamp = (x, lo, hi) => Math.min(hi, Math.max(lo, x));
 
@@ -472,8 +473,12 @@ function follow(shot, geo, data, { presses = [], box = null, afps = 10 } = {}) {
   // Detail wider than the window but not all over the picture, like the
   // words of a title, a page or a slide, would be cut by a crop.
   const cutsDetail = detailWide > share * 0.9 && detailWide < 0.85 && detailShare < KEEP;
+  // What moves wider than the window: the one padding that naming a thing to
+  // follow (focus) would spare, as look.png shows.
+  let apart = false;
   if (!still && !camera && spread !== null && spread > share && keeps < KEEP) {
     mode = "pad";
+    apart = true;
     why.push(`what moves spreads over ${Math.round(spread * 100)}% of the ${side}, and a ${Math.round(share * 100)}% window would keep ${Math.round(keeps * 100)}% of it`);
   } else if (cutsDetail) {
     mode = "pad";
@@ -495,6 +500,7 @@ function follow(shot, geo, data, { presses = [], box = null, afps = 10 } = {}) {
     keeps: Math.round(keeps * 100) / 100,
     spread: spread === null ? null : Math.round(spread * 100) / 100,
     why: why.join("; "),
+    ...(apart ? { apart } : {}),
   };
 }
 
@@ -547,7 +553,7 @@ function coverTime(data, shots, duration) {
 
 // ─── crop.json ─────────────────────────────────────────────────────────────
 
-function cropJson({ version, video, source = null, info, data, shots, shapes, cover, mode = "follow", notes = [] }) {
+function cropJson({ version, video, source = null, info, data, shots, shapes, cover, mode = "follow", notes = [], focus = null, look = [] }) {
   return {
     reframekit: version,
     video,
@@ -560,10 +566,15 @@ function cropJson({ version, video, source = null, info, data, shots, shapes, co
     // fit keeps the picture's shape and uses no window; every other mode
     // is in the windows themselves.
     mode: mode === "fit" ? "fit" : "windows",
+    // What the windows were pointed at and what became of it, and what the
+    // look pages show (focus.js): told to who reads the plan, and read by no
+    // run.
+    ...(focus ? { focus } : {}),
+    ...(look.length ? { look } : {}),
     shapes: Object.fromEntries(Object.entries(shapes).map(([key, s]) => [key, { places: s.places, width: s.width, height: s.height }])),
     shots,
     notes,
-    help: "Each window's path is [seconds, x, y] of its top left corner in the video's pixels. One point holds it still; more points glide through them. mode is follow, pad (the whole picture on a blurred copy or a color) or full (the picture already has the shape). A shot lasts at least 0.4 s. The top mode is windows, or fit to keep the picture's shape in every file. FORMATS.md, written with it, gives the command that renders it again. source is where the video is from this folder, and its size; written gives the other files of this folder reframekit made, with their sizes, and hashes a digest of each, so a run replaces only those still as it made them; digest tells whether this file was edited since, and edited that a render of an edited crop.json wrote it, so that no run without --crop plans over it.",
+    help: "Each window's path is [seconds, x, y] of its top left corner in the video's pixels. One point holds it still; more points glide through them. A fourth number is the window's width at that moment; its height follows from the shape. mode is follow, pad (the whole picture on a blurred copy or a color) or full (the picture already has the shape). A shot lasts at least 0.4 s. The top mode is windows, or fit to keep the picture's shape in every file. FORMATS.md, written with it, gives the command that renders it again. source is where the video is from this folder, and its size; written gives the other files of this folder reframekit made, with their sizes, and hashes a digest of each, so a run replaces only those still as it made them; digest tells whether this file was edited since, and edited that a render of an edited crop.json wrote it, so that no run without --crop plans over it.",
   };
 }
 
@@ -576,6 +587,9 @@ function cropJson({ version, video, source = null, info, data, shots, shapes, co
 // the planner writes (one each 0.04 s at most).
 const MIN_SHOT = 0.4;
 const POINTS_PER_SECOND = 30;
+// The least width a point of a path gives a window: a narrower one shows a
+// blur of a few pixels.
+const WIDTH_LEAST = 16;
 
 function readCrop(raw, { width, height, duration, shapes }) {
   const fail = (why) => {
@@ -618,12 +632,15 @@ function readCrop(raw, { width, height, duration, shapes }) {
         windows[key] = { mode };
         continue;
       }
-      if (!geo.axis) {
+      const w = even(Number(win.w) || geo.w);
+      const h = even(Number(win.h) || geo.h);
+      // A picture of that shape already needs no window but one that zooms
+      // into it, all along or for a part of its path.
+      const zooms = w < picture.w || h < picture.h || (Array.isArray(win.path) && win.path.some((k) => Array.isArray(k) && k.length > 3 && k[3] !== null && !(Number(k[3]) >= w)));
+      if (!geo.axis && (mode === "pad" || !zooms)) {
         windows[key] = { mode: mode === "pad" ? "pad" : "full" };
         continue;
       }
-      const w = even(Number(win.w) || geo.w);
-      const h = even(Number(win.h) || geo.h);
       if (w < 2 || h < 2) fail(`shot ${i + 1}, ${key}: the window ${w}x${h} is too small`);
       if (w > picture.w || h > picture.h) fail(`shot ${i + 1}, ${key}: the window ${w}x${h} is larger than the picture (${picture.w}x${picture.h})`);
       if (Math.abs(w / h - shape.width / shape.height) / (shape.width / shape.height) > 0.01 && Math.abs(Math.round((w * shape.height) / shape.width / 2) * 2 - h) > 2) fail(`shot ${i + 1}, ${key}: a ${w}x${h} window is not ${key}`);
@@ -632,7 +649,13 @@ function readCrop(raw, { width, height, duration, shapes }) {
       if (path.length > most) fail(`shot ${i + 1}, ${key}: its path has ${path.length} points; a ${r3(end - start)} s shot takes at most ${most}`);
       const keys = path.map((k, j) => {
         if (!Array.isArray(k) || k.length < 3 || k.slice(0, 3).some((n) => !Number.isFinite(Number(n)))) fail(`shot ${i + 1}, ${key}: path point ${j + 1} is [seconds, x, y]`);
-        return [clamp(Number(k[0]), start, end), clamp(Math.round(Number(k[1])), picture.x, picture.x + picture.w - w), clamp(Math.round(Number(k[2])), picture.y, picture.y + picture.h - h)];
+        // The window's width at that moment, where the point gives one.
+        const sized = k.length > 3 && k[3] !== null;
+        if (sized && !Number.isFinite(Number(k[3]))) fail(`shot ${i + 1}, ${key}: path point ${j + 1}'s fourth number is the window's width at that moment`);
+        if (sized && Number(k[3]) < Math.min(WIDTH_LEAST, w)) fail(`shot ${i + 1}, ${key}: path point ${j + 1}'s fourth number, the window's width at that moment, is at least ${Math.min(WIDTH_LEAST, w)}`);
+        const width = sized ? r1(Math.min(Number(k[3]), w)) : w;
+        const at = [clamp(Number(k[0]), start, end), r1(clamp(Number(k[1]), picture.x, picture.x + picture.w - width)), r1(clamp(Number(k[2]), picture.y, picture.y + picture.h - (width * h) / w))];
+        return sized ? [...at, width] : at;
       });
       keys.sort((a, b) => a[0] - b[0]);
       windows[key] = { mode, w, h, path: keys, keeps: win.keeps ?? null, spread: win.spread ?? null, why: String(win.why || "") };
@@ -645,27 +668,57 @@ function readCrop(raw, { width, height, duration, shapes }) {
   return { picture, shots: out, cover: r3(cover), mode: top };
 }
 
+// The shot a frame shown at `t` is of: the last one that starts by then. A
+// start is kept to the millisecond, and one given by hand to the hundredth,
+// so the first frame of a shot can come a little before it (1.66667 s for
+// 1.667 or 1.67): `slack` seconds count as none, less than a third of a frame
+// at `fps`.
+const slackAt = (fps) => Math.min(0.006, 0.3 / (fps > 0 ? fps : 30));
+function shotAt(shots, t, slack = slackAt(30)) {
+  let i = shots.length - 1;
+  while (i > 0 && shots[i].start > t + slack) i--;
+  return i;
+}
+
+// Whether a window moves or changes its size within its shot, by its path.
+const moves = (win) => Boolean(win && Array.isArray(win.path) && win.path.some((k) => Array.isArray(k) && k.slice(1).some((n, i) => n !== win.path[0][i + 1])));
+
+// Whether a shape's window changes anywhere in the video: within a shot, or
+// from one shot to the next.
+function changes(shots, key) {
+  const start = (win) => JSON.stringify([win.mode, win.w, win.h, win.mode === "follow" && win.path ? win.path[0].slice(1) : null]);
+  return shots.some((s, i) => (s.windows[key].mode === "follow" && moves(s.windows[key])) || (i > 0 && start(s.windows[key]) !== start(shots[i - 1].windows[key])));
+}
+
 // Where a shape's window is over time: a function of t that returns
-// [x, y]. Inside a cut's fade the window glides from where the shot before
-// left it to where this one is once the fade is over.
-function windowPath(shots, key) {
+// [x, y, width, height]. Inside a cut's fade the window glides from where the
+// shot before left it to where this one is once the fade is over. With
+// `picture`, a shot whose picture has the shape already (mode full) is a
+// window of the whole of it; without, it has none.
+function windowPath(shots, key, { fps = 30, picture = null } = {}) {
   const fns = shots.map((s) => {
     const w = s.windows[key];
+    if (w && w.mode === "full" && picture) return () => [picture.x, picture.y, picture.w, picture.h];
     if (!w || !w.path) return null;
-    const fx = pchip(w.path.map((k) => [k[0], k[1]]));
-    const fy = pchip(w.path.map((k) => [k[0], k[2]]));
-    return (t) => [fx(t), fy(t)];
+    const along = (i) => pchip(w.path.map((k) => [k[0], k[i]]));
+    const [fx, fy] = [along(1), along(2)];
+    const fw = w.path.some((k) => k.length > 3) ? pchip(w.path.map((k) => [k[0], k.length > 3 ? k[3] : w.w])) : () => w.w;
+    return (t) => {
+      const width = fw(t);
+      return [fx(t), fy(t), width, (width * w.h) / w.w];
+    };
   });
+  const moving = (i) => fns[i] && shots[i].windows[key].mode !== "pad";
+  const slack = slackAt(fps);
   return (t) => {
-    let i = shots.length - 1;
-    while (i > 0 && shots[i].start > t) i--;
+    const i = shotAt(shots, t, slack);
     const shot = shots[i];
     if (!fns[i]) return null;
-    if (i > 0 && shot.fade > 0 && t < shot.start + shot.fade && fns[i - 1] && shots[i - 1].windows[key].mode === "follow" && shot.windows[key].mode === "follow") {
+    if (i > 0 && shot.fade > 0 && t < shot.start + shot.fade && moving(i - 1) && moving(i)) {
       const from = fns[i - 1](shot.start);
       const to = fns[i](shot.start + shot.fade);
       const u = smoothstep((t - shot.start) / shot.fade);
-      return [from[0] + (to[0] - from[0]) * u, from[1] + (to[1] - from[1]) * u];
+      return from.map((v, j) => v + (to[j] - v) * u);
     }
     return fns[i](t);
   };
@@ -682,4 +735,4 @@ function shapesFor(places) {
   return shapes;
 }
 
-module.exports = { shotsOf, windowOf, follow, planWindows, coverTime, cropJson, readCrop, windowPath, shapesFor, pchip, keyframesOf, spreadOf, STILL, KEEP, MIN_SHOT };
+module.exports = { shotsOf, shotAt, slackAt, windowOf, follow, planWindows, coverTime, cropJson, readCrop, moves, changes, windowPath, shapesFor, pchip, keyframesOf, spreadOf, STILL, KEEP, MIN_SHOT, WIDTH_LEAST };

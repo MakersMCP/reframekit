@@ -914,6 +914,76 @@ async function gapsOf(info, name = info.file) {
   return { picture: picture.found, sound, fps: total > 0 && picture.most > 0 ? { avg: kept.length / total, base: 1 / picture.most } : null };
 }
 
+// When each frame of the picture is shown, in seconds from the video's
+// origin, rising: what a window that moves is asked for by, since a file at
+// 30 frames a second made of a video at 20 shows most frames at another
+// moment than their own. The times are those the filter graph counts by:
+// setpts takes the origin off and drops what is left under a tick of the
+// file's own clock, so they are counted in ticks here too, not in the six
+// digits ffprobe prints, which put every second frame one place off in a
+// video whose start is no whole number of microseconds. Where a packet states
+// no time, as in an AVI or an MPEG-PS with B-frames, the frames are read
+// instead (notedTimes()). null when none has a time there either. ffprobe
+// lists the packets through run(), as in gapsOf(), and a list that fails
+// stops the run with how ffprobe ended.
+async function frameTimes(info, name = info.file) {
+  const ticks = [];
+  let timeless = 0;
+  let clockRate = null;
+  const take = (line) => {
+    const text = line.trim();
+    const rate = /^(\d+)\/(\d+)/.exec(text);
+    if (rate) clockRate = Number(rate[1]) / Number(rate[2]);
+    else if (/^-?\d+/.test(text)) ticks.push(Number.parseInt(text, 10));
+    else if (text) timeless++;
+  };
+  let rest = "";
+  const r = await run(["-v", "error", "-select_streams", String(info.video.index), "-show_entries", "packet=pts:stream=time_base", "-of", "csv=p=0", ...opening(info)], {
+    tool: ffprobePath(),
+    held: info.held,
+    onStdout: (chunk) => {
+      const lines = (rest + chunk.toString("latin1")).split("\n");
+      rest = lines.pop();
+      for (const line of lines) take(line);
+    },
+  });
+  if (rest) take(rest);
+  if (r.code !== 0) {
+    const what = `Reading when the frames of ${name} are shown: ffprobe`;
+    if (stops(r.signal)) throw Object.assign(new Error(`${what} ${endedBy(r.signal)}`), { stopped: r.signal });
+    const said = r.signal ? "" : reasonIn(r.stderr, [info.held ? info.held.at : path.resolve(info.file), info.file]);
+    throw new Error(`${what} ${r.signal ? endedBy(r.signal) : `failed${said ? `: ${said}` : ""}`}`);
+  }
+  const off = Math.round(SHIFT / clockRate) - Number(fromOrigin(info)) / clockRate;
+  const times = (timeless || !ticks.length || !(clockRate > 0) ? Float64Array.from(await notedTimes(info, name, clockRate)) : Float64Array.from(ticks, (n) => Math.trunc(n + off) * clockRate)).sort();
+  let kept = 0;
+  for (const t of times) if (t >= 0 && (kept === 0 || t > times[kept - 1])) times[kept++] = t;
+  return kept ? times.slice(0, kept) : null;
+}
+
+// The same from the frames themselves, each read once, as ffmpeg's metadata
+// filter prints them: in ticks of the file's own clock where they agree with
+// the seconds beside them, which some versions round to six digits.
+async function notedTimes(info, name, clockRate) {
+  const times = [];
+  let rest = "";
+  const take = (line) => {
+    const note = /^frame:\d+\s+pts:(-?\d+)\s+pts_time:(-?[\d.]+(?:e[-+]?\d+)?)/.exec(line);
+    if (!note) return;
+    const [exact, printed] = [Number(note[1]) * clockRate, Number(note[2])];
+    times.push(Math.abs(exact - printed) < 0.01 ? exact : printed);
+  };
+  await mustRun(["-v", "error", "-nostats", "-max_error_rate", "1", ...openVideo(info), "-map", `0:${info.video.index}`, "-vf", `setpts=PTS-${fromOrigin(info)}/TB,metadata=mode=add:key=rk:value=1,metadata=mode=print:file=-`, "-f", "null", "-"], `Reading when the frames of ${name} are shown`, {
+    onStdout: (chunk) => {
+      const lines = (rest + chunk.toString("latin1")).split("\n");
+      rest = lines.pop();
+      for (const line of lines) take(line);
+    },
+  });
+  take(rest);
+  return times;
+}
+
 // The H.264 encoder this ffmpeg has, best first: x264 where it is built in
 // (Homebrew, most Linux packages), then the Mac's own, Cisco's and
 // Windows' own, which take a bit rate instead of a quality.
@@ -932,4 +1002,4 @@ function pickEncoder() {
   return encoder;
 }
 
-module.exports = { MISSING, ffmpegPath, ffprobePath, checkTools, unanswered, run, mustRun, unfinished, SHORT_FILE, sameGiven, withGiven, opening, probe, measureLength, pickEncoder, rational, ratesOf, lastLine, ownLines, saidBy, unsaid, failure, refusal, endedBy, stops, stopAll, stoppedLately, openVideo, fromOrigin, shownPicture, SHIFT, unindexed, readableCopy, gapsOf };
+module.exports = { MISSING, ffmpegPath, ffprobePath, checkTools, unanswered, run, mustRun, unfinished, SHORT_FILE, sameGiven, withGiven, opening, probe, measureLength, pickEncoder, rational, ratesOf, lastLine, ownLines, saidBy, unsaid, failure, refusal, endedBy, stops, stopAll, stoppedLately, openVideo, fromOrigin, shownPicture, SHIFT, unindexed, readableCopy, gapsOf, frameTimes };
