@@ -124,6 +124,25 @@ test("a given file that was saved again as it was, or only touched, is told of, 
   }
 });
 
+// Two writes within one tick of the system's clock have one time, and a memory card's
+// clock ticks every two seconds: of two pictures of one length written in a row the
+// second passed for the first on GitHub's Ubuntu 22.04. A time still to come, as of a
+// disk whose clock runs ahead, tells as little.
+test("a given file written again with the length and the time it had is told of where that time is too near to the look, or after it, to tell", () => {
+  for (const ahead of [0, 60]) {
+    forgetGiven();
+    const { file } = place();
+    const time = Math.ceil(Date.now() / 1000) + ahead;
+    fs.utimesSync(file, time, time);
+    assert.equal(keepGiven(file), null);
+    assert.equal(keepGiven(file), null);
+    fs.writeFileSync(file, "the talk");
+    fs.utimesSync(file, time, time);
+    assert.equal(keepGiven(file), WRITTEN);
+    assert.deepEqual(changedGiven(), { file, why: WRITTEN });
+  }
+});
+
 test("a given file that has another number by a later look, as its disk can give it, is the same where it holds what it held at its size and time, and a film past 64 MiB where its size and time are", () => {
   const { at, file } = place();
   const put = (to, make, time = 1700000000) => {

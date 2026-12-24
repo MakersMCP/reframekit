@@ -694,14 +694,16 @@ test("a refusal of 500 KB asked for as JSON reaches a reader that reads stdout s
 });
 
 // A reader of stdin, a pipe that does not wait, in a process of its own: it
-// starts after the ms of its first argument, then takes 4 KiB each time the
-// ms of its second have passed, and prints how much it took.
+// prints a line once it runs, starts after the ms of its first argument,
+// then takes 4 KiB each time the ms of its second have passed, and prints how
+// much it took.
 const SLOW_READER = `
 const fs = require("node:fs");
 const [start, every] = process.argv.slice(1).map(Number);
 const buf = Buffer.alloc(4096);
 const pause = new Int32Array(new SharedArrayBuffer(4));
 let got = 0;
+fs.writeSync(1, "reading\\n");
 Atomics.wait(pause, 0, 0, start);
 for (;;) {
   let n;
@@ -746,8 +748,15 @@ test("writeAll, which the last words before a signal ends the run go through, wr
   const child = spawn(process.execPath, ["-e", SLOW_READER, "100", "20"], { stdio: [reader, "pipe", "inherit"] });
   fs.closeSync(reader);
   let took = "";
-  child.stdout.on("data", (d) => (took += d));
   const ended = new Promise((resolve) => child.on("close", resolve));
+  // Its start is no part of the wait: on a busy machine it took longer than that.
+  await new Promise((resolve, reject) => {
+    child.stdout.on("data", (d) => {
+      took += d;
+      if (took.startsWith("reading\n")) resolve();
+    });
+    child.on("close", () => reject(new Error("the reader ended before it read")));
+  });
   const text = "w".repeat(400000);
   const began = Date.now();
   let wrote;
@@ -762,7 +771,7 @@ test("writeAll, which the last words before a signal ends the run go through, wr
   assert.equal(wrote, true);
   assert.ok(spent > 1000, `${spent} ms`);
   assert.equal(await ended, 0);
-  assert.equal(Number(took), filled + text.length);
+  assert.equal(Number(took.slice("reading\n".length)), filled + text.length);
 });
 
 // What becomes of a --params-once file, and of what takes its name, when it
