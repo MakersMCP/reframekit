@@ -107,7 +107,11 @@ function changed(at, one) {
   if (!now) return null;
   const own = alike(now, one.was) || !alike(now, look(at));
   if (now.size !== one.was.size || now.mtimeNs !== one.was.mtimeNs) return own ? WRITTEN : OTHER;
-  if ((!own || one.near) && one.sum && holds(at) !== one.sum) return own ? WRITTEN : OTHER;
+  if ((!own || one.near) && one.sum) {
+    const sum = holds(at);
+    if (!sum && own) return null;
+    if (sum !== one.sum) return own ? WRITTEN : OTHER;
+  }
   one.was = now;
   one.near = near(now, asked);
   return null;

@@ -129,13 +129,12 @@ test("a given file that was saved again as it was, or only touched, is told of, 
 // second passed for the first on GitHub's Ubuntu 22.04. A time still to come, as of a
 // disk whose clock runs ahead, tells as little.
 test("a given file written again with the length and the time it had is told of where that time is too near to the look, or after it, to tell", () => {
-  for (const ahead of [0, 60]) {
+  for (const [ahead, looks] of [[-1.5, 1], [0, 1], [0, 2], [60, 1]]) {
     forgetGiven();
     const { file } = place();
-    const time = Math.ceil(Date.now() / 1000) + ahead;
+    const time = Math.round(Date.now() + ahead * 1000) / 1000;
     fs.utimesSync(file, time, time);
-    assert.equal(keepGiven(file), null);
-    assert.equal(keepGiven(file), null);
+    for (let n = 0; n < looks; n++) assert.equal(keepGiven(file), null);
     fs.writeFileSync(file, "the talk");
     fs.utimesSync(file, time, time);
     assert.equal(keepGiven(file), WRITTEN);
@@ -322,4 +321,20 @@ test("the folder a given file was in is kept from the first look at it, and a pi
   assert.equal(changedGiven(), null);
   forgetGiven();
   assert.equal(homeOf(file), null);
+});
+
+// Another program can hold a file, or its rights, for a moment.
+const unread = { skip: process.platform === "win32" || process.getuid() === 0 ? "no file can be made here that cannot be read" : false };
+
+test("a given file that cannot be read in the moment it is looked at again is not told as changed while the look at it is the same", unread, () => {
+  const { file } = place();
+  const now = Date.now() / 1000;
+  fs.utimesSync(file, now, now);
+  assert.equal(keepGiven(file), null);
+  fs.chmodSync(file, 0);
+  try {
+    assert.equal(changedGiven(), null);
+  } finally {
+    fs.chmodSync(file, 0o600);
+  }
 });
