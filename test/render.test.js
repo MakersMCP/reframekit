@@ -185,6 +185,41 @@ test("a video at 29.97 fps whose shot change falls on the first frame after the 
   assert.match(fs.readFileSync(path.join(out, "FORMATS.md"), "utf8"), /^- 320x180\.mp4 ends at 3\.97 s, just before the shot change at 4\.00 s: --seconds asked for 4 s at most\.$/m);
 });
 
+test("FORMATS.md says what a place does after posting that no limit of a file holds, X's 512 MB, and each day its pages were read on, and the README's table names the same pages and days", () => {
+  const { formatsMarkdown } = require("../skills/reframekit/scripts/lib/report");
+  const { PLACES, SOURCES } = require("../skills/reframekit/scripts/lib/places");
+  const keys = ["reels", "shorts", "tiktok", "x"];
+  const used = [...new Set(keys.flatMap((key) => Object.values(PLACES[key].limits).map((rule) => rule.source)))];
+  const md = formatsMarkdown({
+    video: "film.mp4",
+    source: { width: 1080, height: 1920, fps: 30, seconds: 4, sound: null, bytes: 1000 },
+    mode: "follow",
+    lufs: -14,
+    trim: true,
+    cover: 1,
+    limits: Object.fromEntries(keys.map((key) => [key, PLACES[key].limits])),
+    sources: Object.fromEntries(used.map((key) => [key, SOURCES[key]])),
+    notes: [],
+    shots: [{ n: 1, start: 0, end: 4, windows: {} }],
+    shotsFull: [],
+    files: keys.map((key) => ({ place: key, label: PLACES[key].label, file: `${key}.mp4`, width: 1080, height: 1920, seconds: 4, fps: 30, bytes: 1000, bitRate: 2000, sound: null, pass: true, checks: [], notes: [] })),
+  });
+  for (const words of [
+    "Instagram Reels: over 3 minutes it is not recommended to people who do not follow the account, as Instagram's page for creators says.",
+    "YouTube Shorts: longer than 3 minutes, or wider than square, it is a regular video, not a Short. Over 1 minute it is blocked while a Content ID claim on it is active.",
+    "X's API page gives 20 minutes and 512 MB for the same accounts; the stricter help page is kept.",
+    "Each page was read on 2026-11-07 or 2026-12-23.",
+    "(https://developers.tiktok.com/doc/content-posting-api-media-requirements)",
+  ]) assert.ok(md.includes(words), `${words}\n\n${md}`);
+  const readme = fs.readFileSync(path.join(__dirname, "..", "README.md"), "utf8");
+  for (const [key, name] of [["tiktok", "TikTok"], ["instagram", "Instagram Reels"], ["shorts", "YouTube Shorts"], ["youtubeLength", "YouTube"], ["x", "X"], ["linkedin", "LinkedIn"]]) {
+    const row = readme.split("\n").find((line) => line.startsWith(`| ${name} |`));
+    assert.ok(row.endsWith(`[${SOURCES[key].name}](${SOURCES[key].url}) |`), `${name}: ${row}`);
+  }
+  const days = [...new Set(Object.values(SOURCES).map((source) => source.read))].sort().join(" or ");
+  assert.equal(readme.split(` on ${days}`).length, 3, `the README says twice that the pages were read on ${days}`);
+});
+
 test("a file that ends before the cover time has its cover from before its fade, as bright as the frames before it, and FORMATS.md and the summary say only what that file holds", () => {
   const out = outDir("cover-cut");
   const run = cli([fixture("twoShots"), "--for", "180x180", "--seconds", "3", "--cover", "3.5", "--out", out, "--json"]);
@@ -918,6 +953,35 @@ test("the first frame of a shot has that shot's window, and its padding, at 24, 
     assert.equal(shown.size, 8, `${name}: every shot is in the file`);
     assert.deepEqual(wrong, [], `${name} fps, ${seen.count} frames`);
   }
+});
+
+test("in a recording that holds a picture only where something changed the window glides on by the file's own time, and no shot's window or padding comes before its picture", async () => {
+  // Pictures at 0, 1.5, 3 and 4.5 s, each on for a second and a half; the
+  // third is a new shot, and so is the fourth, which a fade leads into.
+  const file = ramps("stands", { rate: "2/3", n: 4, cuts: [2, 3] });
+  const window = (path) => ({ "9:16": { mode: "follow", w: 102, h: 180, path } });
+  const glide = [[0, 0, 0], [0.4, 0, 0], [1.2, 200, 0], [1.9, 200, 0], [2.7, 20, 0], [3, 20, 0]];
+  const shots = [
+    { n: 1, start: 0, end: 3, cut: "start", fade: 0, windows: window(glide) },
+    { n: 2, start: 3, end: 4.5, cut: "picture", fade: 0, windows: { "9:16": { mode: "pad" } } },
+    { n: 3, start: 4.5, end: 6, cut: "timeline", fade: 0.4, windows: window([[4.5, 218, 0], [5, 218, 0], [5.6, 60, 0], [6, 60, 0]]) },
+  ];
+  const seen = await windowFrames(file, { shots });
+  const { windowPath } = require("../skills/reframekit/scripts/lib/plan");
+  const where = windowPath(shots, "9:16");
+  const [wrong, places] = [[], new Set()];
+  for (let k = 0; k < seen.count; k++) {
+    const t = k / seen.rate;
+    const shot = RAMP.shot(seen.at(k, 90, 160)[1]);
+    const is = seen.at(k, 90, 10)[2] > 200 ? "padded" : `${Math.round((seen.at(k, 90, 160)[0] - 40) * 2 - 51)}`;
+    // Padded until the middle of the fade out of the padded shot.
+    const want = t < 3 - 1e-6 || t > 4.7 - 1e-6 ? `${Math.round(where(t)[0])}` : "padded";
+    if (shot !== (t < 3 - 1e-6 ? 0 : t < 4.5 - 1e-6 ? 1 : 2)) wrong.push(`at ${t.toFixed(2)} s the picture of shot ${shot + 1}`);
+    if (is === "padded" || want === "padded" ? is !== want : Math.abs(is - want) > 6) wrong.push(`at ${t.toFixed(2)} s ${is}, not ${want}`);
+    places.add(is);
+  }
+  assert.deepEqual(wrong, [], `${seen.count} frames`);
+  assert.ok(places.size > 50, `the window stands in ${places.size} places`);
 });
 
 test("a file cut off at a shot change ends on the last frame of the shot before it, at every frame rate", async () => {

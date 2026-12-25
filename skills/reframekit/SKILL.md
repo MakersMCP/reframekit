@@ -99,6 +99,8 @@ Each change below is a new parameters file, written with your own file tool and 
 - "was lost", "was not found before", "left the picture" or "may be something else" after a run with `focus`: look at `followed.png` at that second, and give one more point where the box is on something else or the thing is seen again, at a second where it stands clear of others.
 - "outside the picture", "looks like shares of the picture" or "in the black bars" of a point: read it again from the ruler of a look page.
 - A shot padded that should be cropped, as a talking head next to a busy shelf: set its `mode` to `follow` in `crop.json`.
+- "the picture goes from padded to cropped or back": where two shots fade into each other and only one of them is padded, what fades there jumps in size. Give both the same `mode` in `crop.json`.
+- "The video is HDR": its files look flat, though the pictures of the plan show it in plain color. Tell the user, and ask for the video in SDR.
 - Words cut by a crop: set that shot's `mode` to `pad`.
 - Two shots planned as one, because a soft dissolve was not found: split the shot in `crop.json`, or give every cut as `cuts`, which replaces the cuts found.
 - A voice missing from the files: the video has more than one sound track and only the first is kept (FORMATS.md says so). Mix the tracks into one first.

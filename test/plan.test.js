@@ -13,7 +13,7 @@ const { probe, checkTools } = require("../skills/reframekit/scripts/lib/ffmpeg")
 const { analyze } = require("../skills/reframekit/scripts/lib/analyze");
 const { shotsOf, planWindows, shapesFor, windowPath, pchip, keyframesOf, windowOf } = require("../skills/reframekit/scripts/lib/plan");
 const { parsePlaces } = require("../skills/reframekit/scripts/lib/places");
-const { fixture, wordedVideo, cli, outDir, dir, TWO_SHOTS } = require("./helpers");
+const { fixture, frameAt, knows, paintedVideo, wordedVideo, cli, outDir, dir, TWO_SHOTS } = require("./helpers");
 
 async function planOf(name, places = "tiktok,feed,square") {
   checkTools();
@@ -85,6 +85,48 @@ test("what the analysis keeps of a long video holds in memory: each small frame'
   }
   assert.equal(a.detailCols.buffer.byteLength % 256, 0);
   assert.ok(data.frames.every((f) => f.detailCols.length === data.gw && f.tiny.length === (data.gw >> 2) * (data.gh >> 2)));
+});
+
+test("the pages of a plan show the picture on show at their second, not the next one, in a recording that holds one for seconds", () => {
+  // Three pictures, each on for four seconds: gray, lighter, lighter still.
+  const file = paintedVideo(path.join(dir, "holds.mp4"), { rate: "1/4", n: 3, paint: (i, y) => y.fill(60 + 60 * i) });
+  const run = cli([file, "--for", "180x320", "--cuts", "4,8", "--plan", "--out", outDir("holds"), "--json"]);
+  assert.equal(run.status, 0, run.stderr);
+  const gray = (i) => Math.round((255 * (44 + 60 * i)) / 219);
+  const sheet = frameAt(path.join(outDir("holds"), "sheet.png"), 0);
+  // Three moments of each shot, a row each, right of the window's outline.
+  for (let row = 0; row < 3; row++) for (let m = 0; m < 3; m++) {
+    const [r] = sheet.at(24 + m * 334 + 300, 92 + row * 232 + 30 + 60);
+    assert.ok(Math.abs(r - gray(row)) <= 3, `shot ${row + 1}, moment ${m + 1}: ${r}, not ${gray(row)}`);
+  }
+});
+
+test("a look page of a recording that holds its pictures shows the one its numbers are read in, at whatever second that came", () => {
+  // A red box somewhere else in each picture, at seconds that are no whole
+  // hundredths, and at 20 s, which a thousandth before is 19.999.
+  const [at, left] = [[0, 1.8267, 4.0344, 7.3344, 9.3344, 20], [40, 160, 280, 400, 520, 100]];
+  const file = paintedVideo(path.join(dir, "comes.mp4"), {
+    width: 640,
+    height: 360,
+    n: at.length,
+    paint: (i, y, u, v) => {
+      y.fill(60);
+      for (let r = 160; r < 220; r++) y.fill(90, r * 640 + left[i], r * 640 + left[i] + 60);
+      for (let r = 80; r < 110; r++) for (const [plane, value] of [[u, 90], [v, 220]]) plane.fill(value, r * 320 + left[i] / 2, r * 320 + left[i] / 2 + 30);
+    },
+    output: ["-vf", `settb=1/90000,setpts='${at.map((t, i) => `eq(N,${i})*${Math.round(t * 90000)}`).join("+")}'`, "-enc_time_base", "1:90000", "-video_track_timescale", "90000", "-bf", "0", ...(knows("-fps_mode") ? ["-fps_mode", "passthrough"] : ["-vsync", "0"])],
+  });
+  const run = cli([file, "--for", "180x320", "--look", "1,3,5,8,12,20.02", "--plan", "--out", outDir("comes"), "--json"]);
+  assert.equal(run.status, 0, run.stderr);
+  const pages = JSON.parse(run.stdout).look;
+  assert.deepEqual(pages.map((page) => page.at), [0, 1.82, 4.03, 7.33, 9.33, 20], "each page at the second its picture comes");
+  for (const [i, page] of pages.entries()) {
+    assert.deepEqual(page.things.map((t) => Math.abs(t.x - left[i] - 30) <= 4), [true], `${page.page}: ${JSON.stringify(page.things)}`);
+    // The picture is 1280 wide, 12 from the page's right and lower edges.
+    const png = frameAt(path.join(outDir("comes"), page.page), 0);
+    const [r, g] = png.at(png.width - 12 - 1280 + 2 * page.things[0].x + 9, png.height - 12 - 720 + 2 * page.things[0].y + 9);
+    assert.ok(r > 120 && g < 80, `${page.page}: ${r}, ${g} where the number says the box is`);
+  }
 });
 
 test("windows fit the picture and slide along the free axis only", () => {

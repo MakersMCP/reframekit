@@ -48,6 +48,7 @@
 
 const { windowOf, pchip, WIDTH_LEAST } = require("./plan");
 const { shapeOf } = require("./places");
+const { onShow, STANDS } = require("./ffmpeg");
 const { cut, cutJson } = require("./params");
 
 const even = (n) => 2 * Math.round(n / 2);
@@ -149,7 +150,8 @@ function readPoint(raw, i, name, time) {
   if (typeof raw.at !== "number" && typeof raw.at !== "string") throw new Error(`${name}'s at takes a second of the video, such as 12.5, not ${shown(raw.at)}`);
   const at = time(`${name}'s at`, raw.at);
   const [x, y] = [number("x"), number("y")];
-  if (x >= 0 && y >= 0 && raw.x < 1 && raw.y < 1 && Number(raw.x) + Number(raw.y) > 0) throw new Error(`${name} is at ${raw.x}, ${raw.y}, which looks like shares of the picture; give pixels, as look.png's ruler shows them`);
+  if (Number(raw.x) < 0 || Number(raw.y) < 0) throw new Error(`${name} is at ${Number(raw.x)}, ${Number(raw.y)}, outside the picture: x counts its pixels from the left edge and y from the top, from 0 on`);
+  if (raw.x < 1 && raw.y < 1 && Number(raw.x) + Number(raw.y) > 0) throw new Error(`${name} is at ${raw.x}, ${raw.y}, which looks like shares of the picture; give pixels, as look.png's ruler shows them`);
   if (given("w") !== given("h")) throw new Error(`${name} has ${given("w") ? "w and no h" : "h and no w"}; give both, the thing's size in pixels, or neither`);
   const [w, h] = given("w") ? [number("w"), number("h")] : [null, null];
   if (w !== null && (w < 4 || h < 4)) throw new Error(`${name}'s w and h are at least 4 pixels`);
@@ -368,29 +370,40 @@ function middles({ from, to, sure, side, area, steady }) {
 // video, and how close together they come.
 const OFF = 0.5;
 const EACH = 0.04;
+// How long before a frame the window leaves the one that stood before it.
+const LEAVES = 0.002;
 
 // The few points of a path that redraw it: x, y and the width share their
 // moments. Each round adds, between every two points, the moment furthest
-// off. `way` holds the window's corner and width each STEP from `start`.
-function pointsOn(way, start) {
+// off. `way` holds the window's corner and width each STEP from `start`,
+// `read` gives them between, and `steps` are the seconds it jumps at.
+function pointsOn(way, start, read, steps) {
   const { x, y, w } = way;
   const n = x.length;
   const every = Math.round(EACH / STEP);
-  const at = [];
-  for (let i = 0; i < n - every / 2; i += every) at.push(i);
-  if (at[at.length - 1] !== n - 1) at.push(n - 1);
   const time = (i) => start + i * STEP;
-  let keys = [0, at.length - 1];
+  const grid = [];
+  for (let i = 0; i < n - every / 2; i += every) grid.push(time(i));
+  if (grid[grid.length - 1] !== time(n - 1)) grid.push(time(n - 1));
+  // Both sides of a step are points from the start, in place of a moment
+  // right beside them.
+  const sides = new Set(steps.flatMap((t) => [t - LEAVES, t]));
+  let next = 0;
+  const at = [...sides, ...grid.filter((t) => {
+    while (next < steps.length && steps[next] <= t - LEAVES) next++;
+    return !(next < steps.length && steps[next] < t + 2 * LEAVES);
+  })].sort((a, b) => a - b);
+  let keys = at.map((t, k) => (!k || k === at.length - 1 || sides.has(t) ? k : -1)).filter((k) => k >= 0);
   for (let round = 0; round < 60; round++) {
-    const lines = [x, y, w].map((v) => [v, pchip(keys.map((k) => [time(at[k]), v[at[k]]]))]);
+    const lines = [x, y, w].map((v) => [v, pchip(keys.map((k) => [at[k], read(v, at[k])]))]);
     const added = [];
     for (let k = 0; k + 1 < keys.length; k++) {
       let worst = OFF;
       let best = -1;
       for (let j = keys[k] + 1; j < keys[k + 1]; j++) {
-        const t = time(at[j]);
+        const t = at[j];
         for (const [v, line] of lines) {
-          const off = Math.abs(line(t) - v[at[j]]);
+          const off = Math.abs(line(t) - read(v, t));
           if (off > worst) [worst, best] = [off, j];
         }
       }
@@ -399,18 +412,24 @@ function pointsOn(way, start) {
     if (!added.length) break;
     keys = [...keys, ...added].sort((a, b) => a - b);
   }
-  return keys.map((k) => time(at[k]));
+  return keys.map((k) => at[k]);
 }
 
 // A path of crop.json from the window's way: [seconds, x, y], with the
 // width where it varies, to a tenth of a pixel. One point when it stands
 // still. At the end every frame of the shot is looked at, and where the
 // points would cut the thing by a pixel more than the way does one is added.
-function pathOf(way, { start, end, geo, picture, varies, boxes, times }) {
+// The window goes over at once at each of `steps`, where a new frame comes
+// after one that stood (standsOf()).
+function pathOf(way, { start, end, geo, picture, varies, boxes, times, steps }) {
   const last = way.x.length - 1;
+  // The step between each value and the next.
+  const between = new Map(steps.map((t) => [Math.ceil((t - start - 1e-6) / STEP) - 1, t]));
   const read = (v, t) => {
     const at = clamp((t - start) / STEP, 0, last);
     const i = Math.min(last - 1, Math.floor(at));
+    const step = between.get(i);
+    if (step !== undefined) return t < step ? v[i] : v[i + 1];
     return v[i] + (v[i + 1] - v[i]) * (at - i);
   };
   const point = (t) => {
@@ -421,7 +440,7 @@ function pathOf(way, { start, end, geo, picture, varies, boxes, times }) {
   };
   const spans = (v) => v.reduce((m, n) => Math.max(m, n), -Infinity) - v.reduce((m, n) => Math.min(m, n), Infinity);
   if (!varies && spans(way.x) <= OFF && spans(way.y) <= OFF) return [point(start)];
-  let path = pointsOn(way, start).map(point);
+  let path = pointsOn(way, start, read, steps).map(point);
   const frames = times ? times.filter((t) => t >= start && t < end) : Float64Array.from({ length: last + 1 }, (_, i) => start + i * STEP);
   for (let round = 0; round < 4; round++) {
     const [x, y] = [1, 2].map((j) => pchip(path.map((k) => [k[0], k[j]])));
@@ -471,11 +490,36 @@ function boxesOver(looks, count, start) {
   return { edges, sure };
 }
 
+// The frames of a shot that stand (ffmpeg.js STANDS), as [from, to], each to
+// the millisecond before it. The window goes by the file's own time there
+// (render.js shownTimes()), and a thing it follows stands with the frame.
+function standsOf(times, { start, end }) {
+  if (!times) return [];
+  const floor = (t) => Math.floor(t * 1000 + 1e-6) / 1000;
+  return Array.from(times, (t, i) => [t, i + 1 < times.length ? times[i + 1] : Math.max(t, end)]).filter(([a, b]) => b - a > STANDS && a < end && b > start + 2 * LEAVES).map((span) => span.map(floor));
+}
+
+// A way along one axis, a value each STEP from `start`, held over each frame
+// that stands where the thing is in that frame.
+function holdOver(way, start, stands) {
+  const own = Float64Array.from(way);
+  for (const [a, b] of stands) {
+    const from = Math.max(0, (a - start) / STEP);
+    const first = Math.max(0, Math.ceil(from - 1e-6));
+    if (first >= way.length) continue;
+    const u = first - from;
+    const value = own[first] + (first ? (own[first - 1] - own[first]) * u : 0);
+    for (let i = first; i < way.length && start + i * STEP < b - 1e-6; i++) way[i] = value;
+  }
+  return way;
+}
+
 // One shape's window over a shot. Between two points that met it goes on on
 // one way, and only its size glides, when they ask for another one; to one
 // that is something else it glides over, to be there at that point's second.
 function windowOver({ shot, turns, widths, geo, picture, steady, times }) {
   const count = Math.max(2, Math.round((shot.end - shot.start) / STEP) + 1);
+  const stands = standsOf(times, shot);
   const ratio = geo.h / geo.w;
   // The width at each moment, within one stretch and over the whole shot.
   const over = (from, to) => {
@@ -508,7 +552,7 @@ function windowOver({ shot, turns, widths, geo, picture, steady, times }) {
     const [x, y] = [
       [edges[0], edges[2], w, [picture.x, picture.x + picture.w]],
       [edges[1], edges[3], w.map((v) => v * ratio), [picture.y, picture.y + picture.h]],
-    ].map(([a, b, side, area]) => middles({ from: a, to: b, sure, side, area, steady }));
+    ].map(([a, b, side, area]) => holdOver(middles({ from: a, to: b, sure, side, area, steady }), shot.start + from * STEP, stands));
     if (!done) done = { x: new Float64Array(count), y: new Float64Array(count) };
     if (!first) {
       done.x.set(x);
@@ -524,7 +568,7 @@ function windowOver({ shot, turns, widths, geo, picture, steady, times }) {
       const d = Math.min(turn.glide, turn.at - turn.before);
       turn.leaves = Math.min(turn.leaves, turn.at - d);
       for (const [axis, way] of [["x", x], ["y", y]]) {
-        const speed = way.length > 1 ? (way[1] - way[0]) / STEP : 0;
+        const speed = way.length > 1 && !stands.some(([a, b]) => a <= turn.at && turn.at < b) ? (way[1] - way[0]) / STEP : 0;
         const area = axis === "x" ? [picture.x, picture.x + picture.w] : [picture.y, picture.y + picture.h];
         const half = (widths[first] * (axis === "x" ? 1 : ratio)) / 2;
         for (let i = 0; i < from; i++) {
@@ -556,7 +600,7 @@ function windowOver({ shot, turns, widths, geo, picture, steady, times }) {
     const u = b.t > a.t ? clamp((t - a.t) / (b.t - a.t), 0, 1) : 0;
     return a.box.map((v, e) => v + (b.box[e] - v) * u);
   };
-  return pathOf(way, { start: shot.start, end: shot.end, geo, picture, varies, boxes, times });
+  return pathOf(way, { start: shot.start, end: shot.end, geo, picture, varies, boxes, times, steps: stands.map(([, b]) => b).filter((b) => b < shot.end) });
 }
 
 // ─── the shots ─────────────────────────────────────────────────────────────
@@ -793,17 +837,34 @@ function restWords(shots, own) {
 // frame of each shot that is padded because what moves in it is far apart,
 // and in a plan one of every other shot, those without a point first and the
 // longest first. `rest` is how many shots of a plan have none.
-function pagesFor({ shots, look = null, plan = false, seen = [], held = null, fps = 30 }) {
+function pagesFor({ shots, look = null, plan = false, seen = [], held = null, fps = 30, times = null }) {
   const wanted = [];
+  const put = (shot, at, from) => {
+    if (wanted.length < LOOKS_MOST && !wanted.some((p) => p.shot === shot && Math.abs(p.at - at) < 0.05)) wanted.push({ shot, at, ...from });
+  };
   const add = (shot, at) => {
-    const t = Math.round(at * 100) / 100;
-    if (wanted.length < LOOKS_MOST && !wanted.some((p) => p.shot === shot && Math.abs(p.at - t) < 0.05)) wanted.push({ shot, at: t });
+    // Where a frame stands then its own second, from which on what moves is
+    // read (things.js), so that it is read in the frame the page shows. The
+    // page is drawn from that second too (`from`), as to the hundredth it can
+    // lie before the frame, where the one before is on show.
+    const own = onShow(times, at);
+    if (own < at && own >= shot.start - 0.003) put(shot, Math.floor((own + 0.001) * 100 + 1e-6) / 100, { from: own });
+    else put(shot, own < at ? shot.start : Math.round(at * 100) / 100, {});
   };
   // A frame is taken from its second on, so one asked for past a shot's last
   // frame would be the next shot's, or none, as where the picture ends
-  // before the sound does: the last frame it is there.
+  // before the sound does: the last frame it is there, by `times` where they
+  // are known, as a frame that stands can come long before the end.
   const late = 1.5 / (fps > 0 ? fps : 30);
-  const within = (s, t) => Math.max(s.start, Math.min(t, Math.floor((Math.min(s.end, held ? held.from : s.end) - late) * 100 + 1e-6) / 100));
+  const lastOf = (s) => {
+    const end = Math.min(s.end, held ? held.from : s.end);
+    return Math.max(end - late, (times && times.findLast((t) => t < end - 0.003)) || 0);
+  };
+  const within = (s, t) => {
+    const last = lastOf(s);
+    const cap = Math.floor(last * 100 + 1e-6) / 100;
+    return Math.max(s.start, t <= cap ? t : onShow(times, last) < last ? last : cap);
+  };
   if (look) {
     for (const t of look) {
       const shot = shots.findLast((s, i) => !i || s.start <= t + 0.005);

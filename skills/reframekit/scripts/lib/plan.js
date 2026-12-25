@@ -694,7 +694,9 @@ function changes(shots, key) {
 // [x, y, width, height]. Inside a cut's fade the window glides from where the
 // shot before left it to where this one is once the fade is over. With
 // `picture`, a shot whose picture has the shape already (mode full) is a
-// window of the whole of it; without, it has none.
+// window of the whole of it; without, it has none. The shot is the one of `t`,
+// or `shot`, its place in the list, where the frame on show is of another: its
+// window then holds where its path starts or ends.
 function windowPath(shots, key, { fps = 30, picture = null } = {}) {
   const fns = shots.map((s) => {
     const w = s.windows[key];
@@ -710,8 +712,7 @@ function windowPath(shots, key, { fps = 30, picture = null } = {}) {
   });
   const moving = (i) => fns[i] && shots[i].windows[key].mode !== "pad";
   const slack = slackAt(fps);
-  return (t) => {
-    const i = shotAt(shots, t, slack);
+  return (t, i = shotAt(shots, t, slack)) => {
     const shot = shots[i];
     if (!fns[i]) return null;
     if (i > 0 && shot.fade > 0 && t < shot.start + shot.fade && moving(i - 1) && moving(i)) {

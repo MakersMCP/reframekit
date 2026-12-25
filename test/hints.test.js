@@ -63,6 +63,38 @@ test("a timeline and a steps.json beside the video that nest their lists thousan
   assert.equal(stepsFor(video, { duration: 4, width: 640, height: 360 }), null);
 });
 
+test("a fade from a padded shot to a cropped one, or back, is named with its second and its shapes, as what shows then jumps in size, and no other fade is", () => {
+  const { jumpNote } = require("../skills/reframekit/scripts/lib/reframe");
+  const shot = (start, fade, tall, square) => ({ start, fade, windows: { "9:16": { mode: tall }, "1:1": { mode: square } } });
+  const shots = [shot(0, 0, "pad", "follow"), shot(3, 0.4, "pad", "pad"), shot(13, 0.4, "follow", "follow"), shot(16, 0.4, "follow", "follow"), shot(20, 0, "pad", "pad"), shot(22, 1, "follow", "pad")];
+  const says = (where) => [`In the middle of a fade the picture goes from padded to cropped or back, so what shows then jumps in size: ${where}. Where that is seen, give the two shots the same mode in crop.json.`];
+  assert.deepEqual(jumpNote(shots), says("at 3.20 s in 1:1 (shots 1 and 2), at 13.20 s in 9:16 and 1:1 (shots 2 and 3), at 22.50 s in 9:16 (shots 5 and 6)"));
+  assert.deepEqual(jumpNote(shots.map((s) => ({ ...s, fade: 0 }))), []);
+  // A picture that has the shape already is as large whole as padded.
+  assert.deepEqual(jumpNote([shot(0, 0, "full", "pad"), shot(3, 0.4, "pad", "pad")]), []);
+  // None that a shape's files end before.
+  assert.deepEqual(jumpNote(shots, (key) => (key === "9:16" ? 13.1 : 14)), says("at 3.20 s in 1:1 (shots 1 and 2), at 13.20 s in 1:1 (shots 2 and 3)"));
+  assert.match(jumpNote(Array.from({ length: 12 }, (_, i) => shot(i, 0.4, i % 2 ? "pad" : "follow", "pad")))[0], /at 8\.20 s in 9:16 \(shots 8 and 9\), and at 3 more\./);
+});
+
+test("a plan and a render of a crop.json with a fade from a padded shot to a cropped one say where the picture jumps in size, but for a render whose files end before it", () => {
+  const out = outDir("jump");
+  const video = fixture("twoShots");
+  assert.equal(cli([video, "--for", "180x320", "--plan", "--out", out]).status, 0);
+  const file = path.join(dir, "jump.json");
+  const crop = JSON.parse(fs.readFileSync(path.join(out, "crop.json"), "utf8"));
+  assert.equal(crop.shots.length, 2);
+  crop.shots[1].fade = 0.4;
+  crop.shots.forEach((s, i) => (s.windows["9:16"].mode = i ? "follow" : "pad"));
+  fs.writeFileSync(file, JSON.stringify(crop));
+  const at = `at ${(crop.shots[1].start + 0.2).toFixed(2)} s in 9:16 (shots 1 and 2)`;
+  for (const [more, said] of [[["--plan"], true], [[], true], [["--seconds", "1.5"], false]]) {
+    const run = cli([video, "--for", "180x320", "--crop", file, "--out", outDir(`jump-${more.length}`), ...more]);
+    assert.equal(run.status, 0, run.stderr);
+    assert.equal(run.stdout.includes("jumps in size") && run.stdout.includes(at), said, `${more}: ${run.stdout}`);
+  }
+});
+
 test("launch-film's timeline next to its film gives the shots, with the crossfade, in place of the cuts found in the picture", () => {
   const film = path.join(dir, "lf", "film.mp4");
   fs.mkdirSync(path.dirname(film), { recursive: true });

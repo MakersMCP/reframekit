@@ -12,7 +12,7 @@
 
 const fs = require("node:fs");
 const path = require("node:path");
-const { run, mustRun, unfinished, SHORT_FILE, opening, pickEncoder, probe, failure, refusal, saidBy, endedBy, openVideo, fromOrigin, shownPicture } = require("./ffmpeg");
+const { run, mustRun, unfinished, SHORT_FILE, opening, pickEncoder, probe, failure, refusal, saidBy, endedBy, openVideo, fromOrigin, shownPicture, colorOf, colorIn, STANDS } = require("./ffmpeg");
 const { wayIn, NEW } = require("./folder");
 const { windowPath, windowOf, shotAt, slackAt } = require("./plan");
 const { shapeOf, OWNERS } = require("./places");
@@ -125,18 +125,30 @@ function fitSize(picture, place) {
 // before it is shown there; before the first, the first is. `times` are the
 // frames' own (ffmpeg.js frameTimes()). Without them, as for a video that
 // states none, a frame of the file shows its own moment.
-function shownTimes(times, fps) {
-  if (!times || !times.length) return (k) => k / fps;
+//
+// Each comes back as { shown, at }: which shot a frame is of goes by the
+// frame of the video it shows, `shown`, and where the window is by `at`. The
+// two are one while the frames of the video follow each other, so that a
+// window goes on with what it is on and does not tremble round it. Where a
+// frame stands (ffmpeg.js STANDS), as in a recording of a screen, the window
+// goes by the file's own time, to its `end`.
+function shownTimes(times, fps, end) {
+  if (!times || !times.length) return (k) => ({ shown: k / fps, at: k / fps });
   let i = 0;
   return (k) => {
     if (Math.round(times[i] * fps + 1e-6) > k) i = 0;
     while (i + 1 < times.length && Math.round(times[i + 1] * fps + 1e-6) <= k) i++;
-    return times[i];
+    const shown = times[i];
+    // The first frame is on show before its own time as well.
+    const lead = !i && k / fps < shown;
+    const from = lead ? 0 : shown;
+    const to = lead ? shown : i + 1 < times.length ? times[i + 1] : Math.max(shown, end);
+    return { shown, at: to - from > STANDS ? Math.min(to, Math.max(from, k / fps)) : shown };
   };
 }
 
-// Whether the frame shown at `t`, of shot `i`, shows its shot padded: from
-// the middle of the fade that leads into it.
+// Whether a frame of shot `i` shows its shot padded, at `t`: from the middle
+// of the fade that leads into it.
 const paddedAt = (shots, key, i, t, slack) => {
   const shown = i > 0 && t + slack < shots[i].start + shots[i].fade / 2 ? i - 1 : i;
   return shots[shown].windows[key].mode === "pad";
@@ -183,19 +195,19 @@ function commandFile(name, fps) {
 function cropCommands(shots, key, { fps, end, times = null, picture, width, height, file = "window.cmd", second = "window-b.cmd" }) {
   const where = windowPath(shots, key, { fps, picture });
   const slack = slackAt(fps);
-  const shown = shownTimes(times, fps);
+  const moment = shownTimes(times, fps, end);
   const frames = Math.ceil(end * fps - 1e-6);
   const wins = [];
   const moves = [false, false, false];
   let covered = null;
   let last = null;
   for (let k = 0; k < frames; k++) {
-    const t = shown(k);
-    const win = where(t);
+    const { shown, at } = moment(k);
+    const shot = shotAt(shots, shown, slack);
+    const win = where(at, shot);
     if (!win) continue;
-    const shot = shotAt(shots, t, slack);
     // Under a padded shot no window shows, so it sets nothing there.
-    if (paddedAt(shots, key, shot, t, slack)) {
+    if (paddedAt(shots, key, shot, at, slack)) {
       covered = covered || [k, ...win];
       continue;
     }
@@ -276,13 +288,13 @@ const sumOf = (terms) => (terms.length < 3 ? terms.join("+") : `(${sumOf(terms.s
 // happens halfway through it.
 function padExpression(shots, key, { fps, end, times = null }) {
   const slack = slackAt(fps);
-  const shown = shownTimes(times, fps);
+  const moment = shownTimes(times, fps, end);
   const frames = Math.ceil(end * fps - 1e-6);
   const spans = [];
   let open = false;
   for (let k = 0; k < frames; k++) {
-    const t = shown(k);
-    const padded = paddedAt(shots, key, shotAt(shots, t, slack), t, slack);
+    const { shown, at: t } = moment(k);
+    const padded = paddedAt(shots, key, shotAt(shots, shown, slack), t, slack);
     if (padded === open) continue;
     const at = k === 0 ? 0 : (k - 0.5) / fps;
     if (padded) spans.push([at, 1e9]);
@@ -293,8 +305,15 @@ function padExpression(shots, key, { fps, end, times = null }) {
   return sumOf(spans.map(([a, b]) => `gte(t,${a.toFixed(4)})*lt(t,${b.toFixed(4)})`)) || "0";
 }
 
-const RGB_FORMATS = /^(rgb|bgr|argb|abgr|rgba|bgra|gbr|0rgb|0bgr|rgb0|bgr0|pal8|ya8|gray)/;
-const SD_MATRICES = /^(bt470bg|smpte170m|bt601)/;
+// A color as the files store it: BT.709's brightness and two color
+// differences in TV range, each rounded, as the film's own color is by what
+// made it. ffmpeg's conversion cuts them off instead, so that a band of
+// #eeeee9 came out as 238, 238, 231 beside a film's ground of 238, 238, 233.
+function storedColor(hex) {
+  const [r, g, b] = [1, 3, 5].map((at) => Number.parseInt(hex.slice(at, at + 2), 16) / 255);
+  const y = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  return [16 + 219 * y, 128 + (224 * (b - y)) / 1.8556, 128 + (224 * (r - y)) / 1.5748].map(Math.round);
+}
 
 // The picture part of a run's filter graph, ending in [v].
 function videoGraph(job, ctx) {
@@ -316,10 +335,16 @@ function videoGraph(job, ctx) {
   prep.push(`fps=${rateText(fps)}:start_time=0`);
   if (job.hold > 0) prep.push(`tpad=stop_mode=clone:stop_duration=${job.hold.toFixed(4)}`);
   if (trim) prep.push(`trim=end=${trim.end.toFixed(4)}`);
-  // The last scale also turns the colors into BT.709, which every output
-  // is tagged with, when the source is RGB or standard definition.
-  const color = RGB_FORMATS.test(v.pixFmt) ? ":out_color_matrix=bt709:out_range=tv" : SD_MATRICES.test(v.colorSpace) ? ":in_color_matrix=bt601:out_color_matrix=bt709" : "";
-  const scaleTo = (w, h, how = "") => `scale=${w}:${h}${how}:flags=lanczos${color}`;
+  // The last scale also turns the colors into BT.709 in TV range, which
+  // every output is tagged with, when the source stores them another way
+  // (ffmpeg.js colorOf()). One that does so and does not say it is said to:
+  // from version 7.1 on overlay gives its two pictures one matrix, and took
+  // it for BT.601 beside the ground of a padded one.
+  const stored = colorOf(v);
+  const asIs = !stored.rgb && stored.matrix === "bt709" && !stored.full;
+  const color = asIs ? "" : `${colorIn(stored)}:out_color_matrix=bt709:out_range=tv`;
+  if (asIs && !stored.named) prep.push("setparams=colorspace=bt709:range=tv");
+  const scaleTo = (w, h, how = "") => `scale=${w}:${h}${how}:flags=lanczos${color && `+accurate_rnd${color}`}`;
   const bars = picture.x || picture.y || picture.w !== v.displayWidth || picture.h !== v.displayHeight ? `crop=${picture.w}:${picture.h}:${picture.x}:${picture.y},` : "";
   // Every file is tagged BT.709 in the graph itself: ffmpeg 8 takes a
   // frame's own tags over -color_primaries and -color_trc, and writes
@@ -328,14 +353,15 @@ function videoGraph(job, ctx) {
   if (trim && !trim.atCut) finish.push(`fade=t=out:st=${Math.max(0, trim.end - 0.5).toFixed(4)}:d=0.5`);
 
   // A padded picture: the whole of it, as large as fits, on a blurred and
-  // darkened copy of itself or on a color. The color is drawn in RGB and
-  // turned into BT.709 by scale, as the files are tagged: ffmpeg 4.4's pad
-  // filter turns its color into YUV by BT.601, which shows a brand's
-  // background darker and greener than asked.
+  // darkened copy of itself or on a color. The color is given as the files
+  // store it (storedColor()): ffmpeg 4.4's pad and color filters turn a color
+  // into YUV by BT.601, which shows a brand's background darker and greener
+  // than asked.
   const padChain = (input, output) => {
     if (pad.kind === "color") {
+      const [y, u, v] = storedColor(pad.hex);
       return [
-        `color=c=0x${pad.hex.slice(1)}:s=${OW}x${OH}:r=${rateText(fps)},format=rgb24,scale=out_color_matrix=bt709:out_range=tv,format=yuv420p[${output}c]`,
+        `color=c=black:s=${OW}x${OH}:r=${rateText(fps)},format=yuv420p,lutyuv=y=${y}:u=${u}:v=${v},setparams=colorspace=bt709:range=tv[${output}c]`,
         `[${input}]${bars}${scaleTo(OW, OH, ":force_original_aspect_ratio=decrease")}[${output}s]`,
         `[${output}c][${output}s]overlay=x=(W-w)/2:y=(H-h)/2:shortest=1[${output}]`,
       ];
@@ -348,7 +374,7 @@ function videoGraph(job, ctx) {
     const bh = Math.max(16, even(OH / 8));
     return [
       `[${input}]${bars}split=2[${output}f][${output}b]`,
-      `[${output}b]scale=${bw}:${bh}:force_original_aspect_ratio=increase:flags=bilinear,crop=${bw}:${bh},gblur=sigma=5:threads=1,eq=brightness=-0.06:saturation=0.85,scale=${OW}:${OH}:flags=bicubic[${output}g]`,
+      `[${output}b]scale=${bw}:${bh}:force_original_aspect_ratio=increase:flags=bilinear${color},crop=${bw}:${bh},gblur=sigma=5:threads=1,eq=brightness=-0.06:saturation=0.85,scale=${OW}:${OH}:flags=bicubic[${output}g]`,
       `[${output}f]${scaleTo(OW, OH, ":force_original_aspect_ratio=decrease")}[${output}s]`,
       `[${output}g][${output}s]overlay=x=(W-w)/2:y=(H-h)/2[${output}]`,
     ];
@@ -599,6 +625,11 @@ async function encodeSound(job, ctx) {
   return { file, normalization: pick.normalization, why: pick.why || null, loudness: pick.loudness, ceiling: pick.ceiling, aim: pick.aim, tries: tries.length, firstTry, held };
 }
 
+// A picture of a finished file, which is BT.709 in TV range, as a JPEG stores
+// one: BT.601 in full range. Without it the file's numbers went into the
+// JPEG as they are, and its colors came out up to 18 of 255 off.
+const JPEG_COLOR = "scale=in_color_matrix=bt709:in_range=tv:out_color_matrix=bt601:out_range=pc:flags=bicubic+accurate_rnd,format=yuvj420p";
+
 // Encodes one job: the video, its sound, and the cover.
 async function encodeJob(job, ctx) {
   const { info, work, log, version } = ctx;
@@ -720,7 +751,7 @@ async function encodeJob(job, ctx) {
   const lastFrame = made.video && made.video.duration > 0 ? made.video.startTime + made.video.duration - 1.5 / rateValue(job.fps) : Infinity;
   const coverAt = Math.max(0, Math.min(ctx.cover, end - (fades ? 0.6 : 0.1), lastFrame));
   const takeCover = async (quality) => {
-    await mustRun(["-loglevel", "error", "-ss", coverAt.toFixed(3), "-f", "mov", "-i", job.file, "-frames:v", "1", "-q:v", quality, "-y", job.cover], `Taking the cover of ${job.file}`, { cwd: work, wrote: path.join(work, job.cover) });
+    await mustRun(["-loglevel", "error", "-ss", coverAt.toFixed(3), "-f", "mov", "-i", job.file, "-frames:v", "1", "-vf", JPEG_COLOR, "-q:v", quality, "-y", job.cover], `Taking the cover of ${job.file}`, { cwd: work, wrote: path.join(work, job.cover) });
     // ffmpeg 4.4 writes nothing, and says nothing, when no frame comes.
     if (!fs.existsSync(path.join(work, job.cover))) throw new Error(`Taking the cover of ${job.file}: ffmpeg found no frame at ${coverAt.toFixed(2)} s`);
   };

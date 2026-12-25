@@ -103,7 +103,7 @@ function debug(tool, args, held = null) {
 // depends on. scdet came in ffmpeg 4.3, every other one before it, so an
 // older ffmpeg stops here; the version itself is not checked. 4.4 is
 // Ubuntu 22.04's, and the oldest the kit is tested on.
-const FILTERS = ["scdet", "cropdetect", "metadata", "sendcmd", "crop", "scale", "color", "overlay", "gblur", "eq", "fps", "tpad", "trim", "fade", "split", "setsar", "setparams", "setpts", "settb", "format", "bwdif", "transpose", "hflip", "vflip", "rotate", "loudnorm", "ebur128", "aresample", "aformat", "afade", "atrim", "asetpts", "volume"];
+const FILTERS = ["scdet", "cropdetect", "metadata", "sendcmd", "crop", "scale", "color", "lutyuv", "overlay", "gblur", "eq", "fps", "tpad", "trim", "fade", "split", "setsar", "setparams", "setpts", "settb", "format", "bwdif", "transpose", "hflip", "vflip", "rotate", "loudnorm", "ebur128", "aresample", "aformat", "afade", "atrim", "asetpts", "volume"];
 const GPL_ONLY = new Set(["cropdetect", "eq"]);
 
 const lastLine = (text) => String(text || "").trim().split("\n").filter(Boolean).pop() || "";
@@ -665,6 +665,8 @@ function probe(file, name = file, held = null, given = false) {
       fieldOrder: v.field_order || "",
       colorTransfer: v.color_transfer || "",
       colorSpace: v.color_space || "",
+      colorPrimaries: v.color_primaries || "",
+      colorRange: v.color_range || "",
       startTime: Number(v.start_time) || 0,
       duration: ownLength(v),
       bitRate: Number(v.bit_rate) || 0,
@@ -840,6 +842,29 @@ function together(list, keys) {
 // The picture at the size it is shown, in square pixels, a frame of
 // another size scaled to it; `how` adds scale's own options.
 const shownPicture = (info, how = "") => `scale=${info.video.displayWidth}:${info.video.displayHeight}${how},setsar=1`;
+
+// The pixel formats that store a picture as red, green and blue, or gray.
+const RGB_FORMATS = /^(rgb|bgr|argb|abgr|rgba|bgra|gbr|0rgb|0bgr|rgb0|bgr0|pal8|ya8|gray)/;
+
+// How the picture's colors are stored: { rgb, matrix, named, full, hdr }, as
+// red, green and blue, or by the matrix `matrix`, bt601, bt709 or bt2020, in
+// full range or not, and as "hlg" or "pq" where it is HDR. One that does not
+// name its matrix has the one players take for it: BT.2020 for HDR or
+// BT.2020's colors, else BT.709 from 720 lines up and BT.601 below, where
+// ffmpeg takes BT.601 at every size. A matrix of another name counts as
+// BT.709.
+function colorOf(v) {
+  const rgb = RGB_FORMATS.test(v.pixFmt);
+  const hdr = /arib-std-b67/.test(v.colorTransfer) ? "hlg" : /smpte2084/.test(v.colorTransfer) ? "pq" : null;
+  const named = !/^(|unknown|reserved.*)$/.test(v.colorSpace || "");
+  const size = hdr || /bt2020/.test(v.colorPrimaries) ? "bt2020" : v.height >= 720 ? "bt709" : "bt601";
+  const matrix = rgb || !named ? size : /bt2020/.test(v.colorSpace) ? "bt2020" : /^(bt470bg|smpte170m|bt601)/.test(v.colorSpace) ? "bt601" : "bt709";
+  return { rgb, matrix, named, full: v.colorRange === "pc" || /^yuvj/.test(v.pixFmt), hdr };
+}
+
+// The options that have a scale read a picture so stored, `color` from
+// colorOf(): none for RGB, which has no matrix.
+const colorIn = (color) => (color.rgb ? "" : `:in_color_matrix=${color.matrix}:in_range=${color.full ? "pc" : "tv"}`);
 
 // An MPEG-TS or an MPEG-PS (.ts, .mts, .m2ts, .mpg, .vob) has no index:
 // a seek there lands on a packet, not on a key frame, so a frame of the
@@ -1038,6 +1063,28 @@ async function notedTimes(info, name) {
   return times;
 }
 
+// A frame on show for longer than this stands still, as in a recording of a
+// screen, which holds a frame only where something changed: from four frames a
+// second on they follow each other, as a film's do.
+const STANDS = 0.255;
+
+// The second to read the picture at for what is on show at `t`: `t`, or where
+// a frame stands then, by `times` (frameTimes()), that frame's own, a
+// thousandth before it. Read from `t` on, the next frame came, seconds later.
+// The last frame stands to the end.
+function onShow(times, t) {
+  if (!times || !times.length) return t;
+  let [lo, hi] = [0, times.length];
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (times[mid] <= t + 0.001) lo = mid + 1;
+    else hi = mid;
+  }
+  if (!lo) return t;
+  const until = lo < times.length ? times[lo] : Infinity;
+  return until - times[lo - 1] > STANDS ? Math.min(t, Math.max(0, times[lo - 1] - 0.001)) : t;
+}
+
 // The H.264 encoder this ffmpeg has, best first: x264 where it is built in
 // (Homebrew, most Linux packages), then the Mac's own, Cisco's and
 // Windows' own, which take a bit rate instead of a quality.
@@ -1056,4 +1103,4 @@ function pickEncoder() {
   return encoder;
 }
 
-module.exports = { MISSING, ffmpegPath, ffprobePath, checkTools, unanswered, run, mustRun, unfinished, SHORT_FILE, sameGiven, withGiven, opening, probe, measureLength, pickEncoder, rational, ratesOf, lastLine, ownLines, saidBy, unsaid, failure, refusal, endedBy, stops, stopAll, stoppedLately, openVideo, fromOrigin, seekTo, shownPicture, SHIFT, unindexed, readableCopy, gapsOf, packetTimes, together, frameTimes };
+module.exports = { MISSING, ffmpegPath, ffprobePath, checkTools, unanswered, run, mustRun, unfinished, SHORT_FILE, sameGiven, withGiven, opening, probe, measureLength, pickEncoder, rational, ratesOf, lastLine, ownLines, saidBy, unsaid, failure, refusal, endedBy, stops, stopAll, stoppedLately, openVideo, fromOrigin, seekTo, shownPicture, colorOf, colorIn, SHIFT, unindexed, readableCopy, gapsOf, packetTimes, together, frameTimes, STANDS, onShow };

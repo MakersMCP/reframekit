@@ -10,7 +10,7 @@
 
 const fs = require("node:fs");
 const path = require("node:path");
-const { checkTools, probe, measureLength, pickEncoder, stopAll, sameGiven, withGiven, unindexed, readableCopy, gapsOf, packetTimes, frameTimes, ratesOf } = require("./ffmpeg");
+const { checkTools, probe, measureLength, pickEncoder, stopAll, sameGiven, withGiven, unindexed, readableCopy, gapsOf, packetTimes, frameTimes, STANDS, ratesOf } = require("./ffmpeg");
 const { analyze } = require("./analyze");
 const { shotsOf, planWindows, coverTime, cropJson, readCrop, changes, shapesFor } = require("./plan");
 const { parseCuts, timelineFor, stepsFor, readSteps, brandColor, normHex } = require("./hints");
@@ -231,6 +231,24 @@ function heldPicture(info, data = null) {
   if (picture === null || sound === null) return null;
   const to = Math.min(sound, info.duration);
   return picture < to - 0.5 ? { from: r3(picture), to: r3(to) } : null;
+}
+
+// The note for the fades from a padded shot to a cropped one, or back: the
+// switch falls in the middle of the fade (render.js padExpression()), where
+// the pictures of both shots show, so they jump in size. At most eight places
+// are named, and only those a file runs to: `endOf` gives the second the
+// longest one of a shape ends at.
+function jumpNote(shots, endOf = () => Infinity) {
+  const jumps = [];
+  for (const [i, s] of shots.entries()) {
+    if (!i || !(s.fade > 0)) continue;
+    const [from, to] = [shots[i - 1].windows, s.windows];
+    const keys = Object.keys(to).filter((key) => from[key] && [from[key].mode, to[key].mode].sort().join() === "follow,pad" && s.start + s.fade / 2 < endOf(key));
+    if (keys.length) jumps.push(`at ${(s.start + s.fade / 2).toFixed(2)} s in ${keys.join(" and ")} (shots ${i} and ${i + 1})`);
+  }
+  if (!jumps.length) return [];
+  const rest = jumps.length > 8 ? `, and at ${jumps.length - 8} more` : "";
+  return [`In the middle of a fade the picture goes from padded to cropped or back, so what shows then jumps in size: ${jumps.slice(0, 8).join(", ")}${rest}. Where that is seen, give the two shots the same mode in crop.json.`];
 }
 
 // The note for a picture that ends before its sound (`held`, from
@@ -594,7 +612,7 @@ async function reframed(video, options) {
     if (v.sar !== "1:1") notes.push(`The video's pixels are not square (${v.sar}); the files have square ones.`);
     if (info.measured) notes.push(`The video does not state its length, so it was measured: ${info.duration.toFixed(2)} s.`);
     if (info.audioTracks > 1) notes.push(`The video has ${info.audioTracks} sound tracks; only the first is in the files. To keep a voice recorded on another track, mix the tracks into one first.`);
-    if (/smpte2084|arib-std-b67/.test(v.colorTransfer)) notes.push("The video is HDR. reframekit does not tone map, so the files' colors look flat; convert it to SDR first.");
+    if (/smpte2084|arib-std-b67/.test(v.colorTransfer)) notes.push("The video is HDR. reframekit does not tone map, so the files' colors look flat; convert it to SDR first. The pictures of the plan show it in plain color, so they do not tell how the files look.");
     const timeline = given ? null : timelineFor(source, info.duration);
     if (timeline && timeline.ignored) notes.push(`${path.basename(timeline.file)} was left out: ${timeline.ignored}.`);
     const steps = given ? null : stepsFor(source, { given: options.steps || "", read: args.steps, duration: info.duration, width: v.displayWidth, height: v.displayHeight });
@@ -658,6 +676,7 @@ async function reframed(video, options) {
       }
       cover = options.cover !== undefined ? r3(Math.min(info.duration, options.cover)) : coverTime(data, shots, info.duration);
     }
+    if (mode !== "fit" && options.plan) notes.push(...jumpNote(shots));
     // A picture that ends before the sound does: a file that runs that far
     // holds its last frame from there to the end of the sound (render.js),
     // as the files hold its first frame where the sound starts before it,
@@ -668,9 +687,19 @@ async function reframed(video, options) {
     // A --cover at or past the end, as frames given as seconds, is said.
     if (options.cover !== undefined && options.cover >= info.duration) notes.push(`--cover asked for ${options.cover} s, at or past the end of the ${info.duration.toFixed(2)} s video, so the covers are from near its end.`);
 
+    // When each frame is shown, where some may stand for longer than others:
+    // the pages show the one on show at their second, not the next (ffmpeg.js
+    // onShow()). A list that fails leaves them the next.
+    if (!times && (v.variable || v.fps < 1 / STANDS)) {
+      try {
+        ({ times } = await packets());
+      } catch (err) {
+        if (!err.unlisted) throw err;
+      }
+    }
     log("Drawing sheet.png");
     const title = `REFRAMEKIT  ${path.basename(video)}  ${v.displayWidth}X${v.displayHeight}  ${info.duration.toFixed(2)} S  ${shots.length} SHOT${shots.length === 1 ? "" : "S"}`;
-    const sheets = await drawSheets({ info, picture, shots, shapes, work, title, held: held ? held.from : null });
+    const sheets = await drawSheets({ info, picture, shots, shapes, work, title, held: held ? held.from : null, times });
     for (const s of sheets.pages) fs.writeFileSync(path.join(sure(stage), s.file), s.png, NEW);
     const sheetFiles = sheets.pages.map((s) => s.file);
 
@@ -679,7 +708,7 @@ async function reframed(video, options) {
     // apart, or where focus needs one more point, and each those look asks
     // for.
     let looks = [];
-    const looking = options.look || (!given && mode === "follow") ? pagesFor({ shots, look: options.look, plan: Boolean(options.plan), seen, held, fps: v.fps }) : { pages: [], rest: 0 };
+    const looking = options.look || (!given && mode === "follow") ? pagesFor({ shots, look: options.look, plan: Boolean(options.plan), seen, held, fps: v.fps, times }) : { pages: [], rest: 0 };
     if (looking.pages.length) {
       log(`Drawing ${looking.pages.map((p) => p.file).join(", ")}`);
       looks = await lookAt(looking.pages, { info, name: video, work, picture, times, keyTimes, log, eyes: options.eyes });
@@ -769,6 +798,7 @@ async function reframed(video, options) {
     const jobs = jobsFor(places, ctx);
     const holding = held ? heldNote(path.basename(video), held, jobs) : null;
     if (holding) notes.push(holding);
+    if (mode !== "fit") notes.push(...jumpNote(shots, (key) => Math.max(...jobs.filter((job) => job.key === key).map((job) => (job.trim ? job.trim.end : info.duration)))));
     // The sound measured once for each length the files are cut to.
     const measured = new Map();
     for (const job of jobs) {
@@ -895,4 +925,4 @@ async function reframed(video, options) {
   }
 }
 
-module.exports = { reframe, slug, defaultOut, cutsFrom, givenCuts, pickFolder, readArguments, variableNote, gapNotes, heldPicture, heldNote };
+module.exports = { reframe, slug, defaultOut, cutsFrom, givenCuts, pickFolder, readArguments, variableNote, gapNotes, heldPicture, heldNote, jumpNote };

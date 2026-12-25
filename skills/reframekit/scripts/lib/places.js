@@ -13,19 +13,20 @@
 const { cut } = require("./params");
 
 const READ = "2026-11-07";
+const AGAIN = "2026-12-23";
 
 const SOURCES = {
   tiktok: {
-    name: "TikTok's media transfer guide",
-    title: "TikTok for Developers, Content Posting API, media transfer guide",
-    url: "https://developers.tiktok.com/docs/en/content-posting-api-media-transfer-guide",
-    read: READ,
+    name: "TikTok's media requirements",
+    title: "TikTok for Developers, Content Posting API, media requirements",
+    url: "https://developers.tiktok.com/doc/content-posting-api-media-requirements",
+    read: AGAIN,
   },
   instagram: {
     name: "Instagram's Graph API reference",
     title: "Instagram Platform, Graph API reference, IG User Media (reels)",
     url: "https://developers.facebook.com/docs/instagram-platform/instagram-graph-api/reference/ig-user/media",
-    read: READ,
+    read: AGAIN,
   },
   metaReels: {
     name: "Meta's ads guide for Reels",
@@ -37,7 +38,7 @@ const SOURCES = {
     name: "YouTube Help on Shorts",
     title: "YouTube Help, three-minute YouTube Shorts",
     url: "https://support.google.com/youtube/answer/15424877",
-    read: READ,
+    read: AGAIN,
   },
   youtube: {
     name: "YouTube Help on encoding",
@@ -59,15 +60,15 @@ const SOURCES = {
   },
   xApi: {
     name: "X API docs",
-    title: "X API, media upload introduction",
-    url: "https://docs.x.com/x-api/media/introduction",
-    read: READ,
+    title: "X API, media upload best practices",
+    url: "https://docs.x.com/x-api/media/quickstart/best-practices",
+    read: AGAIN,
   },
   linkedin: {
     name: "LinkedIn Help",
     title: "LinkedIn Help, video sharing troubleshooting",
     url: "https://www.linkedin.com/help/linkedin/answer/a548372",
-    read: READ,
+    read: AGAIN,
   },
 };
 
@@ -83,7 +84,7 @@ const KB = 1e3;
 
 // What Instagram's API asks of a reel, for reels and the 4:5 feed version.
 const INSTAGRAM = {
-  seconds: { min: 3, max: 900, hard: true, source: "instagram" },
+  seconds: { min: 3, max: 900, hard: true, source: "instagram", note: "Over 3 minutes it is not recommended to people who do not follow the account, as Instagram's page for creators says." },
   bytes: { max: 300 * MB, hard: true, source: "instagram" },
   fps: { min: 23, max: 60, hard: true, source: "instagram" },
   width: { max: 1920, hard: true, source: "instagram" },
@@ -138,7 +139,7 @@ const PLACES = {
     height: 1920,
     limits: {
       ...YOUTUBE,
-      seconds: { max: 180, hard: true, source: "shorts", note: "Longer than 3 minutes, or wider than square, it is a regular video, not a Short." },
+      seconds: { max: 180, hard: true, source: "shorts", note: "Longer than 3 minutes, or wider than square, it is a regular video, not a Short. Over 1 minute it is blocked while a Content ID claim on it is active." },
       shape: { maxAspect: 1, hard: true, source: "shorts", what: "square or vertical" },
     },
   },
@@ -156,7 +157,7 @@ const PLACES = {
     width: 1920,
     height: 1080,
     limits: {
-      seconds: { max: 140, hard: true, source: "x", note: "Without a subscription. X's API page gives 20 minutes and 8 GB for the same accounts and says they match the app; the stricter help page is kept." },
+      seconds: { max: 140, hard: true, source: "x", note: "Without a subscription. X's API page gives 20 minutes and 512 MB for the same accounts; the stricter help page is kept." },
       bytes: { max: 512 * MB, hard: true, source: "x" },
     },
   },

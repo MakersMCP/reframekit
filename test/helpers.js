@@ -264,7 +264,9 @@ function paintedVideo(file, { width = 320, height = 180, rate = "30", n, paint, 
     const at = i * ((size * 3) / 2);
     paint(i, all.subarray(at, at + size), all.subarray(at + size, at + (size * 5) / 4), all.subarray(at + (size * 5) / 4, at + (size * 3) / 2));
   }
-  const args = ["-hide_banner", "-v", "error", "-y", ...input, "-f", "rawvideo", "-pix_fmt", "yuv420p", "-s", `${width}x${height}`, "-framerate", rate, "-i", "pipe:0", "-c:v", "libx264", "-preset", "veryfast", "-qp", "2", "-g", "30", "-pix_fmt", "yuv420p", ...output, file];
+  // Said to be BT.709, so that the files hold the values painted here.
+  const said = output.includes("-c:v") ? [] : ["-x264-params", "colorprim=bt709:transfer=bt709:colormatrix=bt709"];
+  const args = ["-hide_banner", "-v", "error", "-y", ...input, "-f", "rawvideo", "-pix_fmt", "yuv420p", "-s", `${width}x${height}`, "-framerate", rate, "-i", "pipe:0", "-c:v", "libx264", "-preset", "veryfast", "-qp", "2", "-g", "30", "-pix_fmt", "yuv420p", ...said, ...output, file];
   const r = spawnSync("ffmpeg", args, { input: all, timeout: 120_000, maxBuffer: 1 << 26 });
   if (r.status !== 0) throw new Error(`ffmpeg ${args.join(" ")}\n${r.stderr}`);
   return file;

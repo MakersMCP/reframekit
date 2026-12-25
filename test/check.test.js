@@ -1225,6 +1225,9 @@ test("a file given to a check that is written over while it is measured, or righ
   // looks, before the next step.
   for (const look of [3, 6]) {
     fs.copyFileSync(fixture("twoShots"), file);
+    // Written a while ago: one written just now is opened once more at each
+    // look, for what it holds.
+    fs.utimesSync(file, new Date(Date.now() - 60_000), new Date(Date.now() - 60_000));
     let looks = 0;
     fs.openSync = (at, ...rest) => {
       const fd = openSync(at, ...rest);

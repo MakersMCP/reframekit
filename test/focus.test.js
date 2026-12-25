@@ -108,6 +108,10 @@ test("focus takes a point or a list of up to 40, and each refusal says what to g
     [other({ close: "closer" }), "focus 2's close takes wide, medium, near or the window's height in lines, 16 at least, such as 480, not \"closer\""],
     [[{ ...P, at: 4.2 }, P, { ...P, at: 4.2 }], "focus 1 and focus 3 are both at 4.2 s; give one for each second"],
     [[{ ...P, at: 4.2 }, { ...P, at: 4.23 }], "focus 1 and focus 2 are at 4.2 and 4.23 s, on the same frame or the next one; give one of them"],
+    // Below zero is outside of any picture, so no video is needed to say so.
+    [other({ x: -5, y: 40 }), "focus 2 is at -5, 40, outside the picture: x counts its pixels from the left edge and y from the top, from 0 on"],
+    [other({ y: "-0.01" }), "focus 2 is at 1400, -0.01, outside the picture: x counts its pixels from the left edge and y from the top, from 0 on"],
+    [["2 1400,620", "3 1400,-620"], "focus 2 is at 1400, -620, outside the picture: x counts its pixels from the left edge and y from the top, from 0 on"],
     [[{ at: 2, x: 0.5, y: 0.4 }], "focus 1 is at 0.5, 0.4, which looks like shares of the picture; give pixels, as look.png's ruler shows them"],
   ]) assert.throws(() => points(focus), { message: said }, said);
   // A value the refusal shows is cut, and its line breaks do not act.
@@ -181,7 +185,7 @@ test("a point past the video's end or outside its picture, and a moment to look 
   assert.doesNotThrow(at({ at: 12.04, x: 1920, y: 0 }));
   assert.throws(at({ at: 31 }), { message: "focus 2 is at 31 s, and the video lasts 12.00 s" });
   assert.throws(at({ x: 2600, y: 300 }), { message: "focus 2 is at 2600, 300, outside the picture, which is 1920x1080 as shown" });
-  assert.throws(at({ x: 5, y: -1 }), { message: "focus 2 is at 5, -1, outside the picture, which is 1920x1080 as shown" });
+  assert.throws(at({ x: 5, y: 1081 }), { message: "focus 2 is at 5, 1081, outside the picture, which is 1920x1080 as shown" });
   assert.throws(at({ w: 40, h: 1200 }), { message: "focus 2 is 40 by 1200 pixels, larger than the picture, which is 1920x1080 as shown" });
   const turned = { video: { displayWidth: 1080, displayHeight: 1920, rotation: 90 }, duration: 12 };
   assert.throws(() => fitFocus({ points: points(P) }, turned), { message: "focus is at 1400, 620, outside the picture, which is 1080x1920 as shown: the video is stored turned by 90 degrees, and its pixels are counted upright" });
@@ -843,6 +847,76 @@ test("followed.png shows twelve moments of what was followed, one more for a dou
     const lines = 2 * 3 * (Math.max(...xs) - Math.min(...xs) + Math.max(...ys) - Math.min(...ys) + 2);
     assert.ok(inside.length > 0.2 * lines && inside.length < 0.85 * lines, `${box}: ${inside.length} of ${lines} pixels of the frame`);
   }
+});
+
+test("followed.png shows the thing where it is in a video whose pixels are not square, as a disc's 720x576 shown 1024 wide", async () => {
+  const { probe: kitProbe } = require("../skills/reframekit/scripts/lib/ffmpeg");
+  // A red box stored from x 540 to 580, 768 to 825 as shown: past the 720
+  // pixels a line is stored in.
+  const file = paintedVideo(path.join(dir, "disc.mp4"), {
+    width: 720,
+    height: 576,
+    rate: "25",
+    n: 10,
+    paint: (i, y, u, v) => {
+      y.fill(60);
+      for (let r = 300; r < 360; r++) y.fill(90, r * 720 + 540, r * 720 + 580);
+      for (let r = 150; r < 180; r++) for (const [plane, value] of [[u, 90], [v, 220]]) plane.fill(value, r * 360 + 270, r * 360 + 290);
+    },
+    output: ["-vf", "setsar=64/45"],
+  });
+  const info = kitProbe(file);
+  assert.deepEqual([info.video.displayWidth, info.video.displayHeight], [1024, 576]);
+  const box = [768, 300, 825, 360];
+  const { png } = await drawFollowed({ info, picture: { x: 0, y: 0, w: 1024, h: 576 }, seen: [{ shot: { n: 1, start: 0, end: 0.4 }, looks: Array.from({ length: 10 }, (_, i) => ({ t: i / 25, box, point: 1, state: "sure" })), doubts: [], still: true, points: [], guessed: [] }], work: dir, title: "disc.mp4" });
+  const p = pictureOf(png);
+  // The part is 2.2 times as high as the box, which fills all of its frame.
+  const k = 240 / 132;
+  for (const [dx, dy] of [[0, 0], [-24, -26], [24, 26]]) assert.ok(red(p.at(Math.round(24 + 120 + dx * k), Math.round(84 + 120 + dy * k))), `${dx}, ${dy} from its middle: ${p.at(Math.round(24 + 120 + dx * k), Math.round(84 + 120 + dy * k))}`);
+  for (const dx of [-36, 36]) assert.ok(!red(p.at(Math.round(24 + 120 + dx * k), 84 + 120)), `${dx} from its middle`);
+});
+
+test("a window that follows a thing goes on with it from frame to frame of the video, and holds it where a frame stands, in a video of few frames, at uneven times and in a recording that holds them", async () => {
+  const { shownTimes } = require("../skills/reframekit/scripts/lib/render");
+  const steady = (n, fps) => Array.from({ length: n }, (_, i) => i / fps);
+  const recorded = [...steady(1, 1), ...steady(60, 60).map((t) => t + 2.0134), ...steady(30, 60).map((t) => t + 5.5), 8.1267, 9.4];
+  const along = (t) => ({ x: 300 + 90 * t, y: 500, w: 160, h: 200 });
+  // Still, then somewhere else at once.
+  const jumps = (t) => ({ x: t < 4 ? 300 : t < 8 ? 1000 : 1500, y: 500, w: 160, h: 200 });
+  for (const [name, times, thing, most] of [
+    ["3 fps", steady(36, 3), along, 10],
+    ["8 fps", steady(96, 8), along, 6],
+    ["uneven", steady(50, 4.3).flatMap((t) => [t, t + 0.1]), along, 6],
+    ["recorded", recorded, along, 30],
+    ["jumps", [0, 2.0134, 4.0567, 6.3, 8.1267], jumps, Infinity],
+  ]) {
+    const eyes = eyesOn({ thing });
+    const { follow } = eyes;
+    // Its looks are at the video's own frames.
+    eyes.follow = async (...asked) => ({ ...(await follow(...asked)), looks: times.map((t) => ({ t, point: 1, state: "sure", box: around(thing(t)) })) });
+    const { shots } = await focusOn({ at: 0, x: 300, y: 500, w: 160, h: 200 }, { thing }, { eyes, times: Float64Array.from(times) });
+    // Again as crop.json holds it.
+    const where = windowPath(JSON.parse(JSON.stringify(shots)), "9:16");
+    const moment = shownTimes(times, 30, 12);
+    const places = Array.from({ length: 360 }, (_, k) => {
+      const { shown, at } = moment(k);
+      const win = where(at);
+      assert.ok(outside(around(thing(shown)), win) <= 1, `${name}: at ${(k / 30).toFixed(2)} s the thing of the frame at ${shown.toFixed(3)} s is not in ${win}`);
+      return thing(shown).x - win[0];
+    });
+    const step = Math.max(...places.slice(1).map((x, i) => Math.abs(x - places[i])));
+    assert.ok(step <= most, `${name}: the thing goes ${step.toFixed(1)} pixels in the window from one frame to the next`);
+  }
+});
+
+test("between two places held the window glides on over a frame that stands", async () => {
+  const { shownTimes } = require("../skills/reframekit/scripts/lib/render");
+  const times = Float64Array.from([0, 2.5, 9]);
+  const { shots } = await focusOn([{ at: 0, x: 400, y: 500, hold: true }, { at: 6, x: 1500, y: 500, hold: true }], {}, { times });
+  const [where, moment] = [windowPath(shots, "9:16"), shownTimes(times, 30, 12)];
+  const lefts = Array.from({ length: 360 }, (_, k) => where(moment(k).at)[0]);
+  assert.ok(lefts[179] > lefts[0] + 1000 && new Set(lefts.map(Math.round)).size > 20, `${new Set(lefts.map(Math.round)).size} places`);
+  assert.ok(Math.max(...lefts.slice(1).map((x, i) => Math.abs(x - lefts[i]))) < 120);
 });
 
 // ─── whole runs ────────────────────────────────────────────────────────────

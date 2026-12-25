@@ -12,7 +12,7 @@
 // video's pixels and a number on each thing that moves, and followed.png
 // shows what focus followed, square by square (focus.js).
 
-const { mustRun, openVideo, fromOrigin, seekTo } = require("./ffmpeg");
+const { mustRun, openVideo, fromOrigin, seekTo, shownPicture, colorOf, colorIn, onShow } = require("./ffmpeg");
 const { canvas, png } = require("./draw");
 const { moves, windowPath } = require("./plan");
 
@@ -39,11 +39,46 @@ const INK = { ground: "#111114", text: "#f4f1ea", dim: "#8b8a93", panel: "#1c1c2
 // ended (ffmpeg.js mustRun()), never taken for a moment with no picture,
 // and is said to be for `page`, the sheet the frame is drawn on. With
 // `part`, { x, y, w, h } in even pixels of the picture as shown, only that
-// part of it.
+// part of it: cut out of the picture once its pixels are square, as a part of
+// 1024x576 is not in the 720x576 it can be stored in. Its colors are read as
+// they are stored (ffmpeg.js colorOf()), each value rounded, and HDR is
+// turned into plain color.
 async function frameAt(info, t, w, h, work, page, part = null) {
   const at = Math.max(0, t);
-  const r = await mustRun(["-v", "error", "-max_error_rate", "1", "-threads", "2", ...seekTo(info, at), ...openVideo(info), "-map", `0:${info.video.index}`, "-frames:v", "1", "-vf", `setpts=PTS-${fromOrigin(info)}/TB,settb=AVTB,trim=start=${at.toFixed(4)},${part ? `crop=${part.w}:${part.h}:${part.x}:${part.y},` : ""}scale=${w}:${h}:flags=area,format=rgb24`, "-f", "rawvideo", "pipe:1"], `Taking the frame at ${at.toFixed(2)} s for ${page}`, { cwd: work, collect: true });
-  return r.stdout && r.stdout.length >= w * h * 3 ? r.stdout.subarray(0, w * h * 3) : null;
+  const color = colorOf(info.video);
+  const r = await mustRun(["-v", "error", "-max_error_rate", "1", "-threads", "2", ...seekTo(info, at), ...openVideo(info), "-map", `0:${info.video.index}`, "-frames:v", "1", "-vf", `setpts=PTS-${fromOrigin(info)}/TB,settb=AVTB,trim=start=${at.toFixed(4)},${part ? `${shownPicture(info)},crop=${part.w}:${part.h}:${part.x}:${part.y},` : ""}scale=${w}:${h}:flags=area+accurate_rnd+full_chroma_int${colorIn(color)},format=rgb24`, "-f", "rawvideo", "pipe:1"], `Taking the frame at ${at.toFixed(2)} s for ${page}`, { cwd: work, collect: true });
+  if (!r.stdout || r.stdout.length < w * h * 3) return null;
+  const pixels = r.stdout.subarray(0, w * h * 3);
+  return color.hdr ? plainColor(pixels, color.hdr) : pixels;
+}
+
+// An HDR picture's pixels, red, green and blue as BT.2100's HLG or PQ stores
+// them, turned into plain ones (sRGB) where they lie: white is the 203 cd/m2
+// that ITU-R BT.2408 gives it, HLG as on a screen of 1000 cd/m2, BT.2020's
+// primaries are turned into BT.709's, and what is brighter or outside of them
+// is cut off. ffmpeg before 8 has no such options in scale.
+function plainColor(pixels, kind) {
+  const light = Float64Array.from({ length: 256 }, (_, i) => {
+    const v = i / 255;
+    if (kind === "hlg") return v <= 0.5 ? (v * v) / 3 : (Math.exp((v - 0.55991073) / 0.17883277) + 0.28466892) / 12;
+    const p = v ** (1 / 78.84375);
+    return (10000 * (Math.max(0, p - 0.8359375) / (18.8515625 - 18.6875 * p)) ** (1 / 0.1593017578125)) / 203;
+  });
+  const STEPS = 8192;
+  const stored = Uint8Array.from({ length: STEPS + 1 }, (_, i) => {
+    const v = i / STEPS;
+    return Math.round(255 * (v <= 0.0031308 ? 12.92 * v : 1.055 * v ** (1 / 2.4) - 0.055));
+  });
+  const store = (v) => stored[Math.round(STEPS * Math.min(1, Math.max(0, v)))];
+  for (let o = 0; o + 2 < pixels.length; o += 3) {
+    const [r, g, b] = [light[pixels[o]], light[pixels[o + 1]], light[pixels[o + 2]]];
+    const scene = 0.2627 * r + 0.678 * g + 0.0593 * b;
+    const k = kind === "hlg" ? (1000 / 203) * scene ** 0.2 : 1;
+    pixels[o] = store(k * (1.6605 * r - 0.5876 * g - 0.0728 * b));
+    pixels[o + 1] = store(k * (-0.1246 * r + 1.1329 * g - 0.0083 * b));
+    pixels[o + 2] = store(k * (-0.0182 * r - 0.1006 * g + 1.1187 * b));
+  }
+  return pixels;
 }
 
 // fn() for each item, `jobs` at a time, the results in the items' order.
@@ -108,10 +143,12 @@ function windowLabel(win) {
 // Draws the sheets, one page at a time, fetching only that page's frames.
 // `held` is the moment the picture ends at, when it ends before the sound
 // and a file that runs that far holds its last frame from there
-// (reframe.js): a moment past it shows that frame, marked HELD. Returns { pages: [{ file, png,
+// (reframe.js): a moment past it shows that frame, marked HELD. `times` are
+// when the video's frames are shown, where some may stand (ffmpeg.js
+// onShow()). Returns { pages: [{ file, png,
 // shots: [first, last] }], drawn, note }: the shots drawn, and what the
 // sheets leave out, if anything.
-async function drawSheets({ info, picture, shots: all, shapes, work, title, held = null }) {
+async function drawSheets({ info, picture, shots: all, shapes, work, title, held = null, times = null }) {
   const video = info.video;
   const isHeld = (t) => held !== null && t >= held - 1e-6;
   // The picture's last frame, from a frame and a half before its end.
@@ -183,7 +220,7 @@ async function drawSheets({ info, picture, shots: all, shapes, work, title, held
     const rows = shots.slice(first, first + SHOTS_PER_PAGE);
     const name = first === 0 ? "sheet.png" : `sheet-${first / SHOTS_PER_PAGE + 1}.png`;
     const wanted = rows.flatMap((s, r) => (many ? [moments[first + r][0]] : moments[first + r]).map((t) => ({ i: first + r, t })));
-    const got = await grabAll(wanted, ({ t }) => frameAt(info, isHeld(t) ? lastAt : t, tw, th, work, name), grabsAtOnce(video));
+    const got = await grabAll(wanted, ({ t }) => frameAt(info, isHeld(t) ? lastAt : onShow(times, t), tw, th, work, name), grabsAtOnce(video));
     frames = new Map(wanted.map((w, k) => [`${w.i} ${w.t}`, got[k]]));
     // A row per shot, or, for a video of many shots, three shots to a row.
     const perRow = many ? 3 : 1;
@@ -238,7 +275,8 @@ function rulerStep(k) {
   for (let ten = 10; ; ten *= 10) for (const n of [5, 10, 20]) if (n * ten * k >= RULER_APART) return { step: n * ten, tick: (n * ten) / (n === 20 ? 4 : 5) };
 }
 
-// The look pages: `pages` is a list of { file, shot, at, things, more }, with
+// The look pages: `pages` is a list of { file, shot, at, from, things, more },
+// with `from` the second its picture is read from where that is not `at`,
 // things { n, x, y, w, h } in the video's pixels, x and y the middle, and how
 // many smaller ones have no number. Each
 // comes back with its PNG. `held` as for the sheets.
@@ -249,8 +287,8 @@ async function drawLooks({ info, pages, work, held = null }) {
   const k = Math.min(LOOK_LARGER, LOOK_LONG / Math.max(W, H));
   const [w, h] = [Math.max(2, Math.round(W * k)), Math.max(2, Math.round(H * k))];
   const { step, tick } = rulerStep(k);
-  const shownAt = (t) => (held !== null && t >= held - 1e-6 ? Math.max(0, held - 1.5 / (video.fps > 0 ? video.fps : 30)) : t);
-  const got = await grabAll(pages, (page) => frameAt(info, shownAt(page.at), w, h, work, page.file), grabsAtOnce(video));
+  const shownAt = ({ at, from = at }) => (held !== null && at >= held - 1e-6 ? Math.max(0, held - 1.5 / (video.fps > 0 ? video.fps : 30)) : from);
+  const got = await grabAll(pages, (page) => frameAt(info, shownAt(page), w, h, work, page.file), grabsAtOnce(video));
   // The bands: the title and what the page is for, the ruler above the
   // picture and the one on its left, as wide as its longest number.
   const digits = String(Math.floor(H / step) * step).length;
