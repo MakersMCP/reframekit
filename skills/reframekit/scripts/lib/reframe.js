@@ -15,7 +15,7 @@ const { analyze } = require("./analyze");
 const { shotsOf, planWindows, coverTime, cropJson, readCrop, changes, shapesFor } = require("./plan");
 const { parseCuts, timelineFor, stepsFor, readSteps, brandColor, normHex } = require("./hints");
 const { outputRate, rateText, rateValue, jobsFor, encodeJob, measureLoudness, loudnessOf } = require("./render");
-const { drawSheets, drawLooks, drawFollowed } = require("./sheet");
+const { drawSheets, drawLooks, drawFollowed, sheetTitle, followedTitle } = require("./sheet");
 const { fitFocus, focusShots, pagesFor, lookAt, apartWords, pagesAsJson } = require("./focus");
 const { checkFile, layoutOf } = require("./check");
 const { cutText } = require("./mp4");
@@ -698,7 +698,7 @@ async function reframed(video, options) {
       }
     }
     log("Drawing sheet.png");
-    const title = `REFRAMEKIT  ${path.basename(video)}  ${v.displayWidth}X${v.displayHeight}  ${info.duration.toFixed(2)} S  ${shots.length} SHOT${shots.length === 1 ? "" : "S"}`;
+    const title = sheetTitle(path.basename(video), v, info.duration, shots.length);
     const sheets = await drawSheets({ info, picture, shots, shapes, work, title, held: held ? held.from : null, times });
     for (const s of sheets.pages) fs.writeFileSync(path.join(sure(stage), s.file), s.png, NEW);
     const sheetFiles = sheets.pages.map((s) => s.file);
@@ -725,7 +725,7 @@ async function reframed(video, options) {
     if (given && handMade(given.raw)) crop.edited = true;
     if (focus) {
       log("Drawing followed.png");
-      const followed = await drawFollowed({ info, picture, seen, work, title: path.basename(video) });
+      const followed = await drawFollowed({ info, picture, seen, work, title: followedTitle(path.basename(video)) });
       fs.writeFileSync(path.join(sure(stage), followed.file), followed.png, NEW);
     }
     // The parameters that render crop.json again, the video, the folder and

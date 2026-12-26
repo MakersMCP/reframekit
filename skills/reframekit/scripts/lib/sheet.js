@@ -13,7 +13,7 @@
 // shows what focus followed, square by square (focus.js).
 
 const { mustRun, openVideo, fromOrigin, seekTo, shownPicture, colorOf, colorIn, onShow } = require("./ffmpeg");
-const { canvas, png } = require("./draw");
+const { canvas, png, bare, drawnName } = require("./draw");
 const { moves, windowPath } = require("./plan");
 
 const SHOTS_PER_PAGE = 12;
@@ -140,6 +140,21 @@ function windowLabel(win) {
   return `${moves(win) ? "MOVES" : "STILL"}${keeps}`;
 }
 
+// The titles of the pages, with the video's name as far as the small letters
+// can draw it (draw.js drawnName()). A sheet of a video whose name they
+// cannot draw at all goes without it, and followed.png has the kit's there.
+function sheetTitle(name, video, duration, shots) {
+  const size = `${video.displayWidth}X${video.displayHeight}`;
+  return ["REFRAMEKIT", drawnName(name), size, `${duration.toFixed(2)} S`, `${shots} SHOT${shots === 1 ? "" : "S"}`].filter(Boolean).join("  ");
+}
+
+const followedTitle = (name) => drawnName(name) || "REFRAMEKIT";
+
+// As much of a title as `room` pixels hold, counted in the letters that are
+// drawn, 18 pixels each, as an Æ is two of them.
+const TITLE_SCALE = 3;
+const cutTitle = (title, room) => Array.from(bare(title)).slice(0, Math.floor(room / (6 * TITLE_SCALE))).join("");
+
 // Draws the sheets, one page at a time, fetching only that page's frames.
 // `held` is the moment the picture ends at, when it ends before the sound
 // and a file that runs that far holds its last frame from there
@@ -227,7 +242,7 @@ async function drawSheets({ info, picture, shots: all, shapes, work, title, held
     const cellH = many ? 26 + th + 22 : 30 + th + 22;
     const height = head + Math.ceil(rows.length / perRow) * cellH + 40;
     const c = canvas(width, height, INK.ground);
-    c.text(pad, 22, title.slice(0, Math.floor((width - 2 * pad) / 18)), INK.text, 3);
+    c.text(pad, 22, cutTitle(title, width - 2 * pad), INK.text, TITLE_SCALE);
     // The legend: one color per shape.
     let lx = pad;
     for (const [j, key] of keys.entries()) {
@@ -405,7 +420,7 @@ async function drawFollowed({ info, picture, seen, work, title }) {
   const across = Math.min(SQUARES_ACROSS, Math.max(4, moments.length));
   const width = 2 * pad + across * SQUARE + (across - 1) * gap;
   const c = canvas(width, head + Math.ceil(moments.length / across) * (SQUARE + 26) + 12, INK.ground);
-  c.text(pad, 18, title.slice(0, Math.floor((width - 2 * pad) / 18)), INK.text, 3);
+  c.text(pad, 18, cutTitle(title, width - 2 * pad), INK.text, TITLE_SCALE);
   c.text(pad, 52, "WHAT FOCUS FOLLOWED. DASHED WITH ?: NOT SURE.", INK.dim, 2);
   for (const [i, { look, part, k, tw, th }] of moments.entries()) {
     const left = pad + (i % across) * (SQUARE + gap);
@@ -441,4 +456,4 @@ async function drawFollowed({ info, picture, seen, work, title }) {
   return { file, png: png(c, { Software: "reframekit" }) };
 }
 
-module.exports = { drawSheets, drawLooks, drawFollowed, momentsOf, rulerStep, windowLabel, COLORS };
+module.exports = { drawSheets, drawLooks, drawFollowed, sheetTitle, followedTitle, cutTitle, momentsOf, rulerStep, windowLabel, COLORS };

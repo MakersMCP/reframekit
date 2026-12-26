@@ -73,10 +73,12 @@ function canvas(width, height, background) {
         }
       }
     },
+    // Words in the font's letters, those with an accent as the bare ones, and
+    // a question mark for one the font has no shape for.
     text(x, y, string, color, scale = 2) {
       const col = rgb(color);
       let cx = Math.round(x);
-      for (const ch of String(string).toUpperCase()) {
+      for (const ch of bare(string)) {
         const glyph = FONT[ch] || FONT["?"];
         for (let row = 0; row < 7; row++) {
           for (let k = 0; k < 5; k++) {
@@ -88,7 +90,7 @@ function canvas(width, height, background) {
       }
       return cx;
     },
-    textWidth: (string, scale = 2) => String(string).length * 6 * scale - scale,
+    textWidth: (string, scale = 2) => Array.from(bare(string)).length * 6 * scale - scale,
   };
   return c;
 }
@@ -153,6 +155,110 @@ for (const line of GLYPHS.trim().split("\n")) {
   FONT[ch] = rows;
 }
 
+// ─── words the font can draw ───────────────────────────────────────────────
+
+// The letters no accent comes off of, as the plain ones they are read as, and
+// the signs names often have in another shape: dashes, quotes, brackets. The
+// signs stand by their code points, as many look alike in an editor.
+const PLAIN = {
+  "Ø": "O", "Æ": "AE", "Œ": "OE", "Ł": "L", "Đ": "D", "Ð": "D", "Þ": "TH", "Ħ": "H", "Ŧ": "T", "Ŋ": "N", "Ŀ": "L", "Ĳ": "IJ",
+  "ẞ": "SS", "Ə": "E", "Ǝ": "E", "Ɛ": "E", "Ɔ": "O", "Ɓ": "B", "Ɗ": "D", "Ɖ": "D", "Ƒ": "F", "Ɣ": "G", "Ɨ": "I", "Ƙ": "K",
+  "Ɲ": "N", "Ʉ": "U", "Ʋ": "V", "Ƴ": "Y", "Ƶ": "Z", "\u2026": "...",
+};
+const SIGNS = {
+  "-": "\u2010\u2011\u2012\u2013\u2014\u2015\u2212",
+  "'": '"\u2018\u2019\u201b\u201c\u201d\u201e\u201f\u2032\u2033\u02bb\u02bc',
+  "<": "\u00ab\u2039",
+  ">": "\u00bb\u203a",
+  "(": "[{",
+  ")": "]}",
+  "/": "\u2044\u29f8",
+  ",": "\u201a",
+  ".": "\u00b7\u2022",
+  X: "\u00d7",
+};
+for (const [plain, others] of Object.entries(SIGNS)) for (const other of others) PLAIN[other] = plain;
+
+// The letters that are a fraction, as a half.
+const FRACTION = /(\p{Nd}?)([\u00bc-\u00be\u2150-\u215f\u2189])/gu;
+
+// A text in the font's letters: capitals without their accents (ş as S), the
+// letters and signs above as their plain ones, and a wide letter, as Japanese
+// keyboards write them, or a blank of another width as the usual one. A
+// fraction comes apart, with a blank after a digit: "1½" is "1 1/2", not
+// "11/2". What no screen shows is left out, and a letter the font has no
+// shape for stays.
+function bare(text) {
+  const apart = String(text).normalize("NFD").replace(FRACTION, (all, digit, part) => (digit && `${digit} `) + part.normalize("NFKD"));
+  const plain = Array.from(apart, (ch) => {
+    const usual = ch.normalize("NFKD");
+    const one = Array.from(usual).length === 1 ? usual : ch;
+    return PLAIN[one.toUpperCase()] ?? one;
+  });
+  return plain.join("").replace(/[\p{M}\p{Default_Ignorable_Code_Point}]/gu, "").toUpperCase();
+}
+
+// Stands for a letter that cannot be drawn: no file name holds it.
+const GAP = "\0";
+// Double quotes in all their shapes. They stand as " here and as “ and ” once
+// they are a pair, and are drawn as ' like the single ones.
+const DOUBLE_QUOTE = /["\u201c\u201d\u201e\u201f\uff02]/;
+// A quote opens after a blank or a sign, or right before what is left out,
+// and closes the other way round. One between two letters is an apostrophe,
+// and a double one after a word and before a blank stands for inches (55").
+const DOUBLE_PAIR = /(?:(?<![A-Z0-9])"|"(?! ))([^"]*)"/g;
+const SINGLE_PAIR = /(?:(?<![A-Z0-9])'|'(?=\0))([^']*(?:(?<=[A-Z0-9])'(?=[A-Z0-9])[^']*)*)(?:(?<=\0)'|'(?![A-Z0-9]))/g;
+// What an apostrophe ties to a word that is left out: 's after it, l' before
+// it, a Turkish ending of up to five letters. The 's is looked for before the
+// pairs of quotes, as "Kids'" behind it would make one with it.
+const POSSESSIVE = /(?<=\0)'S(?![A-Z0-9'\0])/g;
+const TIED = /(?<=\0)'[A-Z]{0,5}(?![A-Z0-9])|(?<![A-Z0-9])[A-Z]{0,2}'(?=\0)/g;
+// The blanks and signs that part words, without the brackets and quotes, which
+// belong to the words inside of them.
+const BETWEEN = "[ _.,:+=/-]*";
+const INSIDE = `[ _.,:+=/${GAP}-]*`;
+const EMPTY_PAIR = new RegExp(["()", "<>", "“”"].map(([open, close]) => `\\${open}${INSIDE}${GAP}${INSIDE}\\${close}`).join("|"), "g");
+const GAPS = new RegExp(`(${BETWEEN})${GAP}(?:${INSIDE}${GAP})?(${BETWEEN})`, "g");
+const OPENS = ["(", "<", "“", undefined];
+const CLOSES = [")", ">", "”", undefined];
+
+// A name in the font's letters, with a GAP for each it has no shape for and
+// the double quotes apart from the single ones, which may be apostrophes.
+function withGaps(name) {
+  const drawable = (part) => Array.from(bare(part), (ch) => (FONT[ch] ? ch : GAP)).join("");
+  return String(name).split(DOUBLE_QUOTE).map(drawable).join('"');
+}
+
+// Takes out the brackets and quotes with nothing but gaps in them, and those
+// round them.
+function withoutEmptyPairs(text) {
+  const less = text.replace(EMPTY_PAIR, GAP);
+  return less === text ? text : withoutEmptyPairs(less);
+}
+
+// A file's name for a title, in the font's letters. Those it has no shape for
+// are left out, and the blanks and signs round them made one: "tour - 金色 -
+// teaser.mp4" is "TOUR - TEASER.MP4". A name of which no letter and no digit
+// is left before its extension is "".
+function drawnName(name) {
+  const letters = withGaps(name);
+  if (!letters.includes(GAP)) return bare(name);
+  const [extension] = /\.[A-Z0-9]+$/.exec(letters) || [""];
+  const paired = letters
+    .slice(0, letters.length - extension.length)
+    .replace(POSSESSIVE, "")
+    .replace(DOUBLE_PAIR, "“$1”")
+    .replace(SINGLE_PAIR, "“$1”")
+    .replace(TIED, "");
+  const stem = withoutEmptyPairs(paired)
+    .replace(GAPS, (all, before, after, at, whole) => {
+      const outermost = OPENS.includes(whole[at - 1]) || CLOSES.includes(whole[at + all.length]);
+      return outermost ? "" : before || after || " ";
+    })
+    .replace(/[“”"]/g, "'");
+  return /[A-Z0-9]/.test(stem) ? stem + extension : "";
+}
+
 const CRC_TABLE = Array.from({ length: 256 }, (_, n) => {
   let c = n;
   for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
@@ -196,4 +302,4 @@ function png(c, text = {}) {
   return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk("IHDR", header), ...notes, chunk("IDAT", zlib.deflateSync(raw, { level: 9 })), chunk("IEND", Buffer.alloc(0))]);
 }
 
-module.exports = { canvas, png, rgb };
+module.exports = { canvas, png, rgb, bare, drawnName };
