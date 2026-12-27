@@ -39,7 +39,8 @@ function checkFile(file, place, { info = null, layout = null } = {}) {
   const L = place.limits || {};
   const rows = [];
   const add = (name, status, expected, found, rule) => rows.push({ name, status, expected, found, source: rule && rule.source ? rule.source : null });
-  const level = (rule) => (rule && rule.hard ? "fail" : "warn");
+  // `hard: "max"`: only what goes over is refused.
+  const level = (rule, over = true) => (rule && (rule.hard === true || (rule.hard === "max" && over)) ? "fail" : "warn");
   const v = i.video;
   if (!/mp4|mov/.test(i.formatName)) add("container", "fail", "MP4", i.formatName || "unknown");
   else add("container", "pass", "MP4", "MP4");
@@ -101,7 +102,7 @@ function checkFile(file, place, { info = null, layout = null } = {}) {
   if (L.seconds) {
     const ok = (L.seconds.min === undefined || d >= L.seconds.min) && (L.seconds.max === undefined || d <= L.seconds.max);
     const want = L.seconds.min !== undefined && L.seconds.max !== undefined ? `${L.seconds.min} to ${L.seconds.max} s` : L.seconds.max !== undefined ? `${L.seconds.max} s at most` : `${L.seconds.min} s at least`;
-    add("length", ok ? "pass" : level(L.seconds), want, secs(d), L.seconds);
+    add("length", ok ? "pass" : level(L.seconds, L.seconds.max !== undefined && d > L.seconds.max), want, secs(d), L.seconds);
   } else add("length", "info", "", secs(d), null);
   if (L.bytes) {
     const ok = (L.bytes.min === undefined || i.bytes >= L.bytes.min) && (L.bytes.max === undefined || i.bytes <= L.bytes.max);
@@ -163,7 +164,8 @@ function checkCaptions(captions, place, duration, frame = null) {
     if (b.x + b.w > 1 - safe.right + 0.002) sides.push("right");
     if (sides.length) outside.push({ start: c.start, end: c.end, text: c.text, sides });
   }
-  const area = `clear of the top ${Math.round(safe.top * 100)}%, bottom ${Math.round(safe.bottom * 100)}% and sides ${Math.round(safe.left * 100)}%${safe.standIn ? ` (Meta's margins for Reels, standing in: ${place.label} publishes none)` : ""}`;
+  const share = (part) => `${Math.round(part * 100)}%`;
+  const area = `clear of the top ${share(safe.top)}, bottom ${share(safe.bottom)}${safe.left === safe.right ? ` and sides ${share(safe.left)}` : `, left ${share(safe.left)} and right ${share(safe.right)}`}${safe.standIn ? ` (Meta's margins for Reels, standing in: ${place.label} publishes none)` : ""}`;
   rows.push({ name: "captions in the safe area", status: outside.length ? "fail" : "pass", expected: area, found: outside.length ? `${outside.length} of ${captions.cues.length} reach into the ${[...new Set(outside.flatMap((o) => o.sides))].join(", ")} margin, by an estimate from the ASS styles that errs wide` : `all ${captions.cues.length}, by an estimate from the ASS styles`, source: safe.source });
   return { rows, outside };
 }

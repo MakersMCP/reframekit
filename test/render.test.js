@@ -14,7 +14,7 @@ const test = require("node:test");
 const { spawnSync } = require("node:child_process");
 const { fixture, ffmpeg, probe, loudness, frameAt, cli, outDir, dir, CLI, TWO_SHOTS, paintedVideo, windowFrames, knows } = require("./helpers");
 const { layoutOf } = require("../skills/reframekit/scripts/lib/check");
-const { encodeJob, jobsFor, outputRate } = require("../skills/reframekit/scripts/lib/render");
+const { encodeJob, jobsFor, outputRate, sizeLimit } = require("../skills/reframekit/scripts/lib/render");
 const { probe: kitProbe } = require("../skills/reframekit/scripts/lib/ffmpeg");
 const { parsePlaces } = require("../skills/reframekit/scripts/lib/places");
 
@@ -382,7 +382,8 @@ test("a file over a place's size limit is encoded again in two passes to fit it"
   const ctx = { info, picture: { x: 0, y: 0, w: 640, h: 360 }, shots, mode: "follow", pad: { kind: "blur" }, trim: true, lufs: -14, fps: outputRate(info.video), cover: 1, work, log: () => {}, version: "test" };
   const [job] = jobsFor([place], ctx);
   job.measured = null;
-  const made = await encodeJob(job, ctx);
+  const [made, ...more] = await encodeJob(job, ctx);
+  assert.deepEqual(more, []);
   assert.ok(made.twoPass, "it took two passes");
   assert.ok(made.size <= 300 * 1024, `${made.size} bytes`);
   assert.ok(made.size > 200 * 1024, `${made.size} bytes is far under the limit`);
@@ -398,8 +399,43 @@ test("a file over a place's size limit is encoded again in two passes to fit it"
   assert.equal(resizedText({ file: "x.mp4", twoPass: { bitrate: 8.7e6, rounds: 2, passes: 2, firstBytes: 6e8, limit: 5.12e8, place: "X", by: "X" } }), "x.mp4 came out at 600.0 MB, over the 512 MB X takes, so it was encoded again in two passes at a lower bit rate, twice in all as it still came out over, the last at 8.70 Mb/s.");
   assert.equal(resizedText({ file: "feed.mp4", twoPass: { bitrate: 20e6, rounds: 1, passes: 2, firstBytes: 3.2e8, limit: 3e8, place: "Feeds (4:5)", by: "Instagram" } }), "feed.mp4 came out at 320.0 MB, over the 300 MB Instagram takes, so it was encoded again in two passes at a lower bit rate, 20.00 Mb/s.");
   assert.equal(resizedText({ file: "tiktok.mp4", twoPass: { bitrate: 20e6, rounds: 3, passes: 2, firstBytes: 2.97e8, limit: 3e8, place: "Instagram Reels", by: "Instagram" } }), "tiktok.mp4 came out at 297.0 MB, within 2% of the 300 MB Instagram takes, so it was encoded again in two passes at a lower bit rate, three times in all as it then came out over, the last at 20.00 Mb/s.");
-  const [feed] = jobsFor(parsePlaces("feed"), ctx);
-  assert.deepEqual([feed.maxFor, feed.maxBy], ["Feeds (4:5)", "Instagram"]);
+  assert.deepEqual(sizeLimit(parsePlaces("feed")[0]), { max: 300_000_000, place: "Feeds (4:5)", by: "Instagram" });
+  assert.deepEqual(sizeLimit(parsePlaces("360x640")[0]), { max: 0, place: "360x640", by: "360x640" });
+});
+
+test("places that share an encode keep it where it is within their file size limits, and each smaller limit gets a file of its own, so one place's limit makes no other's file poor", async () => {
+  // Noise in the picture and in the sound, which AAC gives all the bits it is asked for.
+  const file = path.join(dir, "noisy-both.mp4");
+  ffmpeg(["-i", fixture("noisy"), "-f", "lavfi", "-i", "anoisesrc=r=48000:d=3:a=0.3:seed=7", "-f", "lavfi", "-i", "anoisesrc=r=48000:d=3:a=0.3:seed=8", "-filter_complex", "[1:a][2:a]amerge=inputs=2[a]", "-map", "0:v", "-map", "[a]", "-c:v", "copy", "-c:a", "aac", "-b:a", "256k", file]);
+  const info = kitProbe(file);
+  const shots = [{ n: 1, start: 0, end: 3, cut: "start", fade: 0, windows: { "9:16": { mode: "follow", w: 202, h: 360, path: [[0, 219, 0]] } } }];
+  const place = (name, max) => ({ ...parsePlaces("360x640")[0], name, label: name, limits: max ? { bytes: { max, hard: true } } : {} });
+  const encode = async (...places) => {
+    const work = fs.mkdtempSync(path.join(dir, "limits-"));
+    const said = [];
+    const ctx = { info, picture: { x: 0, y: 0, w: 640, h: 360 }, shots, mode: "follow", pad: { kind: "blur" }, trim: true, lufs: -14, fps: outputRate(info.video), cover: 1, work, log: (line) => said.push(line), version: "test" };
+    const [job, ...jobs] = jobsFor(places, ctx);
+    assert.deepEqual(jobs, [], "one job");
+    job.measured = null;
+    const made = await encodeJob(job, ctx);
+    const there = fs.readdirSync(work).filter((name) => /\.(mp4|jpg)$/.test(name)).sort();
+    assert.deepEqual(there, made.flatMap((one) => [one.file, one.cover]).sort());
+    for (const one of made) assert.equal(one.size, fs.statSync(path.join(work, one.file)).size);
+    return { made, said: said.join("\n"), work };
+  };
+  // The place with the small limit is asked for first, as the one the first
+  // encode is named after.
+  const { made, said, work } = await encode(place("small", 200 * 1024), place("open"), place("large", 5e9), place("middle", 300 * 1024), place("small-too", 200 * 1024));
+  assert.deepEqual(made.map((one) => [one.file, one.places.map((p) => p.name).join(" "), Boolean(one.twoPass)]), [["open.mp4", "open large", false], ["small.mp4", "small small-too", true], ["middle.mp4", "middle", true]]);
+  const [open, small, middle] = made;
+  assert.ok(open.size > 300 * 1024 && small.size <= 200 * 1024 && middle.size <= 300 * 1024 && middle.size > 200 * 1024, made.map((one) => one.size).join(" "));
+  assert.deepEqual([small.twoPass.firstBytes, small.twoPass.limit, middle.twoPass.limit, middle.twoPass.by], [open.size, 200 * 1024, 300 * 1024, "middle"]);
+  assert.match(said, /small\.mp4 came out at .* over 205 KB: encoding again/);
+  // Their sound is made smaller with them, and the others keep theirs.
+  const rate = (one) => Number(spawnSync("ffprobe", ["-v", "error", "-select_streams", "a", "-show_entries", "stream=bit_rate", "-of", "csv=p=0", path.join(work, one.file)], { encoding: "utf8" }).stdout);
+  assert.deepEqual(made.map((one) => (rate(one) > 165_000 ? 192 : 128)), [192, 128, 128], made.map(rate).join(" "));
+  // One place alone, and places whose limits the encode keeps to: one file.
+  assert.deepEqual((await encode(place("open"), place("large", 5e9))).made.map((one) => [one.file, one.places.length, one.twoPass]), [["open.mp4", 2, null]]);
 });
 
 test("a file two passes leave over its place's size limit, as x264 of ffmpeg 4.4 leaves one, is encoded again at a lower rate", { skip: process.platform === "win32" }, async () => {
@@ -434,7 +470,7 @@ exec "${real}" "$@"
   process.env.FFMPEG_PATH = path.join(bin, "ffmpeg");
   let made;
   try {
-    made = await encodeJob(job, ctx);
+    [made] = await encodeJob(job, ctx);
   } finally {
     if (was === undefined) delete process.env.FFMPEG_PATH;
     else process.env.FFMPEG_PATH = was;

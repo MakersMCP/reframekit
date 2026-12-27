@@ -826,16 +826,15 @@ async function reframed(video, options) {
     // FORMATS.md, with the loudness range measured: kept out of
     // formats.json.
     const loudnorm = {};
-    for (const job of jobs) {
-      const made = await encodeJob(job, ctx);
+    for (const job of jobs) for (const made of await encodeJob(job, ctx)) {
       // The copies for the other places this file serves.
-      for (const [i, place] of job.places.entries()) {
+      for (const [i, place] of made.places.entries()) {
         const file = `${place.name}.mp4`;
         const coverFile = `${place.name}-cover.jpg`;
         if (i > 0) {
           const own = wayIn(work);
-          fs.copyFileSync(path.join(own, job.file), path.join(own, file));
-          fs.copyFileSync(path.join(own, job.cover), path.join(own, coverFile));
+          fs.copyFileSync(path.join(own, made.file), path.join(own, file));
+          fs.copyFileSync(path.join(own, made.cover), path.join(own, coverFile));
         }
         const checks = checkFile(path.join(work, file), place, { info: { ...made.made, file: path.join(work, file) }, layout: layoutOf(path.join(work, file)) });
         loudnorm[file] = { why: made.dynamicWhy || null, first: (made.firstTry && made.firstTry.why) || null, lra: job.measured && Number.isFinite(job.measured.lra) ? job.measured.lra : null };
@@ -869,7 +868,7 @@ async function reframed(video, options) {
           // end for a file that ends before it.
           coverAt: made.coverAt,
           short: made.made.duration < planned - 1.5 / rateValue(fps) ? r3(planned) : null,
-          sameAs: i > 0 ? job.file : null,
+          sameAs: i > 0 ? made.file : null,
           videoBytes: sourceBytes,
           pass: !checks.some((c) => c.status === "fail"),
           checks,

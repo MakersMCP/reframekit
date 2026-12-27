@@ -88,7 +88,7 @@ function trimFor(place, { duration, shots, seconds, trim, fps, videoFps = fps })
   const lim = place.limits && place.limits.seconds;
   let max = Infinity;
   let why = null;
-  if (trim && lim && lim.max && lim.hard) {
+  if (trim && lim && lim.max && (lim.hard || lim.cut)) {
     max = lim.max;
     why = "place";
   }
@@ -639,14 +639,24 @@ async function encodeSound(job, ctx) {
 // JPEG as they are, and its colors came out up to 18 of 255 off.
 const JPEG_COLOR = "scale=in_color_matrix=bt709:in_range=tv:out_color_matrix=bt601:out_range=pc:flags=bicubic+accurate_rnd,format=yuvj420p";
 
-// Encodes one job: the video, its sound, and the cover.
+// The most a place's file may be, and whose limit that is, as the notes name
+// it; 0 where it gives none.
+function sizeLimit(place) {
+  const { max = 0, source = "" } = (place.limits && place.limits.bytes) || {};
+  return { max, place: place.label, by: (Object.hasOwn(OWNERS, source || "") && OWNERS[source]) || place.label };
+}
+
+// Encodes one job: the video, its sound, and the cover. Comes back with a list
+// of the files it took. The places of a job share its first encode where that
+// keeps to their file size limits; for those it is too large for, it is encoded
+// again, once for each limit. A file made to the 5 MB of one place is no file
+// for another that takes 5 GB.
 async function encodeJob(job, ctx) {
   const { info, work, log, version } = ctx;
   const encoder = pickEncoder();
   const vg = videoGraph(job, ctx);
   for (const [name, lines] of Object.entries(vg.commands || {})) fs.writeFileSync(path.join(wayIn(work), name), lines, NEW);
   const end = job.trim ? job.trim.end : info.duration;
-  const out = path.join(work, job.file);
   log(`Encoding ${job.file} (${job.width}x${job.height}${job.places.length > 1 ? `, also for ${job.places.slice(1).map((p) => p.name).join(", ")}` : ""})`);
   const sound = await encodeSound(job, ctx);
   const graph = vg.graph;
@@ -671,12 +681,13 @@ async function encodeJob(job, ctx) {
       }
     };
   };
-  const encode = async (extra, what, { pass = 0, bitrate = 0, floor = false } = {}) => {
+  const encode = async (file, what, { pass = 0, bitrate = 0, floor = false, heard = sound } = {}) => {
+    const out = path.join(work, file);
     // A first pass only reads the picture and writes nothing.
     const first = pass === 1;
     const io = first ? ["-filter_complex", vg.graph, "-map", "[v]", "-an"] : ["-filter_complex", graph, ...maps];
-    const after = first ? ["-t", end.toFixed(4), "-f", "null", "-"] : [...tail, ...extra];
-    const inputs = [...openVideo(info), ...(sound && !first ? ["-f", "mov", "-i", sound.file] : [])];
+    const after = first ? ["-t", end.toFixed(4), "-f", "null", "-"] : [...tail, "-y", file];
+    const inputs = [...openVideo(info), ...(heard && !first ? ["-f", "mov", "-i", heard.file] : [])];
     // Its errors alone, without the tags of the video it reads.
     const args = ["-hide_banner", "-nostdin", "-nostats", "-loglevel", "error", "-progress", "pipe:1", ...inputs, ...io, ...videoArgs({ encoder, fps: job.fps, maxrate: job.maxrate, bitrate, floor, pass, passlog: `pass-${job.id}`, width: job.width, height: job.height }), ...after];
     const r = await run(args, { cwd: work, onStdout: progress(what) });
@@ -686,67 +697,90 @@ async function encodeJob(job, ctx) {
     if (r.code !== 0 || short) {
       // Ended by a signal, ffmpeg's last line is only a stream it was
       // reading, not why it ended.
-      if (r.signal) throw new Error(`Encoding ${job.file} failed: ffmpeg ${endedBy(r.signal)}`);
+      if (r.signal) throw new Error(`Encoding ${file} failed: ffmpeg ${endedBy(r.signal)}`);
       const said = short && !refusal(r.stderr) ? SHORT_FILE : failure(r.stderr, { telling: true });
-      throw Object.assign(new Error(`Encoding ${job.file} failed: ${said || `ffmpeg exited with ${r.code}`}`), { refused: refusal(r.stderr) });
+      throw Object.assign(new Error(`Encoding ${file} failed: ${said || `ffmpeg exited with ${r.code}`}`), { refused: refusal(r.stderr) });
     }
-    if (!first && !fs.existsSync(out)) throw new Error(`Encoding ${job.file} failed: ffmpeg ended without writing it`);
-    return r;
+    if (!first && !fs.existsSync(out)) throw new Error(`Encoding ${file} failed: ffmpeg ended without writing it`);
+    return first ? 0 : fs.statSync(out).size;
   };
-  await encode(["-y", job.file], job.file);
-  let twoPass = null;
-  let raised = null;
-  let size = fs.statSync(out).size;
-  // What the first encode came to, for the reports.
-  const firstBytes = size;
-  // The bits a second the sound takes, by the size of its own file, which
+  // What the first encode came to, for the reports too.
+  const firstBytes = await encode(job.file, job.file);
+  // The bits a second a sound takes, by the size of its own file, which
   // goes into the MP4 as it is: a silent track takes far less than the
   // rate it was encoded at.
-  const audioBits = sound ? (fs.statSync(path.join(work, sound.file)).size * 8) / Math.max(0.5, end) : 0;
-  if (job.maxBytes && size > job.maxBytes * 0.98) {
+  const bitsOf = (heard) => (heard ? (fs.statSync(path.join(work, heard.file)).size * 8) / Math.max(0.5, end) : 0);
+  // The places the first encode is good for, and those it is over the limit
+  // of, or within 2% of it: one more file for each of their limits.
+  const over = job.places.filter((place) => sizeLimit(place).max && firstBytes > sizeLimit(place).max * 0.98);
+  const keep = job.places.filter((place) => !over.includes(place));
+  const files = [...new Set(over.map((place) => sizeLimit(place).max))].map((max) => ({ places: over.filter((place) => sizeLimit(place).max === max), max }));
+  if (keep.length) files.unshift({ places: keep, size: firstBytes });
+  for (const made of files) Object.assign(made, { file: `${made.places[0].name}.mp4`, cover: `${made.places[0].name}-cover.jpg`, twoPass: null, raised: null });
+  if (keep.length && files[0].file !== job.file) fs.renameSync(path.join(wayIn(work), job.file), path.join(wayIn(work), files[0].file));
+  for (const made of files.filter((one) => one.max)) {
     // Over the place's file limit: two passes at the bit rate that fits,
     // with 5% to spare. An encoder can still go past the rate it was
     // asked for (x264 of ffmpeg 4.4 does, on grain), so a file still over
     // the limit is encoded again at a rate lowered by as much as it went
     // over, up to three rounds in all, and never under 200 kb/s.
-    let bitrate = Math.max(200_000, Math.floor((job.maxBytes * 0.95 * 8) / end - audioBits));
+    const { file, max } = made;
+    const { place, by } = sizeLimit(made.places[0]);
+    // A file of a few megabytes has no 192 kb/s to spare for its sound.
+    const less = sound && max < 10e6 && job.audioBitrate > 128_000;
+    const heard = less ? await encodeSound({ ...job, id: `${job.id}-less`, audioBitrate: 128_000 }, ctx) : sound;
+    let size = firstBytes;
+    let bitrate = Math.max(200_000, Math.floor((max * 0.95 * 8) / end - bitsOf(heard)));
     for (let round = 1; ; round++) {
-      log(`  ${job.file} came out at ${bytesText(size)}, ${round > 1 ? "still " : ""}${size > job.maxBytes ? "over" : "within 2% of"} ${bytesText(job.maxBytes)}: encoding again at ${(bitrate / 1e6).toFixed(2)} Mb/s`);
+      log(`  ${file} came out at ${bytesText(size)}, ${round > 1 ? "still " : ""}${size > max ? "over" : "within 2% of"} ${bytesText(max)}: encoding again at ${(bitrate / 1e6).toFixed(2)} Mb/s`);
       if (encoder.name === "libx264") {
-        await encode([], `${job.file} pass 1`, { pass: 1, bitrate });
-        await encode(["-y", job.file], `${job.file} pass 2`, { pass: 2, bitrate });
-      } else await encode(["-y", job.file], job.file, { bitrate });
+        await encode(file, `${file} pass 1`, { pass: 1, bitrate });
+        size = await encode(file, `${file} pass 2`, { pass: 2, bitrate, heard });
+      } else size = await encode(file, file, { bitrate, heard });
       const own = wayIn(work);
       for (const name of fs.readdirSync(own)) if (name.startsWith(`pass-${job.id}`)) fs.rmSync(path.join(own, name), { force: true });
-      size = fs.statSync(out).size;
-      twoPass = { bitrate, rounds: round, passes: encoder.name === "libx264" ? 2 : 1, firstBytes, limit: job.maxBytes, place: job.maxFor, by: job.maxBy };
-      if (size <= job.maxBytes || round === 3 || bitrate <= 200_000) break;
-      bitrate = Math.max(200_000, Math.floor((bitrate * job.maxBytes * 0.95) / size));
+      Object.assign(made, { size, heard, twoPass: { bitrate, rounds: round, passes: encoder.name === "libx264" ? 2 : 1, firstBytes, limit: max, place, by } });
+      if (size <= max || round === 3 || bitrate <= 200_000) break;
+      bitrate = Math.max(200_000, Math.floor((bitrate * max * 0.95) / size));
     }
-  } else if (job.minBytes && size < job.minBytes) {
+    if (less) fs.rmSync(path.join(wayIn(work), heard.file), { force: true });
+  }
+  if (!over.length && job.minBytes && firstBytes < job.minBytes) {
     // Under the place's least file size (LinkedIn takes 75 KB at least),
     // as a short still title card comes out: encoded again at a steady
     // bit rate that comes to about 1.2 times that with the sound. One that
     // still comes out under is encoded again at a rate raised by as much
     // as it fell short, up to three rounds in all.
-    let bitrate = Math.min(job.maxrate, Math.max(100_000, Math.ceil((job.minBytes * 1.2 * 8) / Math.max(0.5, end) - audioBits)));
+    const [made] = files;
+    let size = firstBytes;
+    let bitrate = Math.min(job.maxrate, Math.max(100_000, Math.ceil((job.minBytes * 1.2 * 8) / Math.max(0.5, end) - bitsOf(sound))));
     for (let round = 1; ; round++) {
       log(`  ${job.file} came out at ${bytesText(size)}, ${round > 1 ? "still " : ""}under ${bytesText(job.minBytes)}: encoding again at ${(bitrate / 1e6).toFixed(2)} Mb/s`);
-      await encode(["-y", job.file], job.file, { bitrate, floor: true });
-      size = fs.statSync(out).size;
-      raised = { bitrate, rounds: round, firstBytes, limit: job.minBytes, place: job.minFor, by: job.minBy };
+      size = await encode(job.file, job.file, { bitrate, floor: true });
+      Object.assign(made, { size, raised: { bitrate, rounds: round, firstBytes, limit: job.minBytes, place: job.minFor, by: job.minBy } });
       if (size >= job.minBytes || round === 3 || bitrate >= job.maxrate) break;
       bitrate = Math.min(job.maxrate, Math.ceil((bitrate * job.minBytes * 1.2) / size));
     }
   }
   if (sound) fs.rmSync(path.join(wayIn(work), sound.file), { force: true });
+  const all = [];
+  for (const { places, file, cover, size, twoPass, raised, heard = sound } of files) {
+    const { loudness = null, normalization = null, why: dynamicWhy = null, ceiling = null, aim = null, firstTry = null, held = false, tries: soundTries = 0 } = heard || {};
+    all.push({ places, file, cover, size, twoPass, raised, loudness, normalization, dynamicWhy, ceiling, aim, firstTry, held, soundTries, ...(await finishFile({ file, cover, end, job, ctx })) });
+  }
+  return all;
+}
+
+// What a finished file of a job measures, and its cover.
+async function finishFile({ file, cover, end, job, ctx }) {
+  const { work } = ctx;
   // The file is the run's own: one ffprobe cannot read is named so, not
   // by the hidden folder it is in.
   let made;
   try {
-    made = probe(out, job.file);
+    made = probe(path.join(work, file), file);
   } catch (err) {
-    throw err.why ? new Error(`Encoding ${job.file}: ffmpeg ended well, but the file it wrote cannot be read: ${err.why}`) : err;
+    throw err.why ? new Error(`Encoding ${file}: ffmpeg ended well, but the file it wrote cannot be read: ${err.why}`) : err;
   }
   // The cover: the frame at the cover time, from the file itself, so it
   // shows the crop the file has. A file that ends before then has it from
@@ -760,16 +794,16 @@ async function encodeJob(job, ctx) {
   const lastFrame = made.video && made.video.duration > 0 ? made.video.startTime + made.video.duration - 1.5 / rateValue(job.fps) : Infinity;
   const coverAt = Math.max(0, Math.min(ctx.cover, end - (fades ? 0.6 : 0.1), lastFrame));
   const takeCover = async (quality) => {
-    await mustRun(["-loglevel", "error", "-ss", coverAt.toFixed(3), "-f", "mov", "-i", job.file, "-frames:v", "1", "-vf", JPEG_COLOR, "-q:v", quality, "-y", job.cover], `Taking the cover of ${job.file}`, { cwd: work, wrote: path.join(work, job.cover) });
+    await mustRun(["-loglevel", "error", "-ss", coverAt.toFixed(3), "-f", "mov", "-i", file, "-frames:v", "1", "-vf", JPEG_COLOR, "-q:v", quality, "-y", cover], `Taking the cover of ${file}`, { cwd: work, wrote: path.join(work, cover) });
     // ffmpeg 4.4 writes nothing, and says nothing, when no frame comes.
-    if (!fs.existsSync(path.join(work, job.cover))) throw new Error(`Taking the cover of ${job.file}: ffmpeg found no frame at ${coverAt.toFixed(2)} s`);
+    if (!fs.existsSync(path.join(work, cover))) throw new Error(`Taking the cover of ${file}: ffmpeg found no frame at ${coverAt.toFixed(2)} s`);
   };
   await takeCover("2");
-  if (fs.statSync(path.join(work, job.cover)).size > 2_000_000) await takeCover("5");
-  return { size, made, loudness: sound ? sound.loudness : null, normalization: sound ? sound.normalization : null, dynamicWhy: sound ? sound.why : null, ceiling: sound ? sound.ceiling : null, aim: sound ? sound.aim : null, firstTry: sound ? sound.firstTry : null, held: Boolean(sound && sound.held), soundTries: sound ? sound.tries : 0, twoPass, raised, coverAt: r3(coverAt) };
+  if (fs.statSync(path.join(work, cover)).size > 2_000_000) await takeCover("5");
+  return { made, coverAt: r3(coverAt) };
 }
 
-// The jobs: one per distinct file, with the places it serves.
+// The jobs: one per picture and length, with the places it serves.
 function jobsFor(places, ctx) {
   const { info, picture, shots, mode, seconds, trim, lufs } = ctx;
   const fps = ctx.fps;
@@ -784,32 +818,30 @@ function jobsFor(places, ctx) {
     const holdTo = ctx.held ? Math.min(cut ? cut.end : info.duration, ctx.held.to) : 0;
     const hold = ctx.held && holdTo > ctx.held.from ? r3(holdTo - ctx.held.from) : 0;
     const limits = place.limits || {};
-    const maxBytes = limits.bytes && limits.bytes.max ? limits.bytes.max : 0;
+    const { by } = sizeLimit(place);
     const minBytes = limits.bytes && limits.bytes.min ? limits.bytes.min : 0;
-    // Whose limit it is, as the notes name it.
-    const by = (limits.bytes && Object.hasOwn(OWNERS, limits.bytes.source || "") && OWNERS[limits.bytes.source]) || place.label;
     const placeRate = limits.videoBitrate && limits.videoBitrate.max ? limits.videoBitrate.max : Infinity;
     const pixels = size.width * size.height;
     const maxrate = Math.round(Math.min(placeRate * 0.9, pixels > 2_200_000 ? 40_000_000 : pixels > 1_000_000 ? 20_000_000 : 12_000_000));
     // Instagram's API asks for 128 kb/s; the rest get 192.
     const audioBitrate = limits.audioCodec && limits.audioCodec.source === "instagram" ? 128_000 : 192_000;
-    // Places that need the same picture share one file, made to the
-    // strictest of their limits: the same window's shape, size and
+    // Places that need the same picture share one encode, made to the
+    // strictest of their bit rates: the same window's shape, size and
     // length, or in fit mode, which uses no window, the same size and
-    // length whatever the place's shape.
+    // length whatever the place's shape. Their file size limits are held to
+    // once it is made (encodeJob()).
     const same = jobs.find((j) => (mode === "fit" || j.key === key) && j.width === size.width && j.height === size.height && (j.trim ? j.trim.end : null) === (cut ? cut.end : null));
     if (same) {
       same.places.push(place);
-      if (maxBytes && (!same.maxBytes || maxBytes < same.maxBytes)) Object.assign(same, { maxBytes, maxFor: place.label, maxBy: by });
       if (minBytes > same.minBytes) Object.assign(same, { minBytes, minFor: place.label, minBy: by });
       same.maxrate = Math.min(same.maxrate, maxrate);
       same.audioBitrate = Math.min(same.audioBitrate, audioBitrate);
       continue;
     }
     const id = jobs.length + 1;
-    jobs.push({ id, key, width: size.width, height: size.height, mode, trim: cut, hold, fps, maxrate, audioBitrate, maxBytes, minBytes, maxFor: maxBytes ? place.label : null, maxBy: maxBytes ? by : null, minFor: minBytes ? place.label : null, minBy: minBytes ? by : null, places: [place], file: `${place.name}.mp4`, cover: `${place.name}-cover.jpg`, cmdFile: `window-${id}.cmd`, lufs });
+    jobs.push({ id, key, width: size.width, height: size.height, mode, trim: cut, hold, fps, maxrate, audioBitrate, minBytes, minFor: minBytes ? place.label : null, minBy: minBytes ? by : null, places: [place], file: `${place.name}.mp4`, cover: `${place.name}-cover.jpg`, cmdFile: `window-${id}.cmd`, lufs });
   }
   return jobs;
 }
 
-module.exports = { outputRate, rateText, rateValue, trimFor, fitSize, shownTimes, cropCommands, fineCrops, padExpression, videoGraph, audioGraph, loudnormInput, dynamicWhy, measureLoudness, loudnessOf, encodeSound, encodeJob, jobsFor, windowOf, bytesText };
+module.exports = { outputRate, rateText, rateValue, trimFor, fitSize, shownTimes, cropCommands, fineCrops, padExpression, videoGraph, audioGraph, loudnormInput, dynamicWhy, measureLoudness, loudnessOf, encodeSound, sizeLimit, encodeJob, jobsFor, windowOf, bytesText };

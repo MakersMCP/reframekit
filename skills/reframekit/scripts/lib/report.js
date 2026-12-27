@@ -246,11 +246,11 @@ function resizedText(f) {
 // The words for how a file was cut to length: at a shot change, just
 // before one that falls on its place's limit, on the frame of the video
 // after it or in its last tenth of a second (render.js trimFor()), or at
-// the limit with a fade.
-function trimText(f) {
+// the limit with a fade. `limits` are its place's.
+function trimText(f, { seconds = {}, bytes = {} } = {}) {
   const t = f.trimmed;
   const where = t.atCut ? (typeof t.before === "number" ? `at ${secs(t.end)}, just before the shot change at ${secs(t.before)}` : `at the shot change at ${secs(t.end)}`) : `at ${secs(t.end)}, with a half second fade, since no shot change fell in the last 30% of the time allowed`;
-  const why = t.why === "asked" ? `--seconds asked for ${t.limit} s at most` : `${f.label} takes ${t.limit} s at most`;
+  const why = t.why === "asked" ? `--seconds asked for ${t.limit} s at most` : seconds.cut ? `${f.label} recommends ${t.limit} s at most, and a longer video would look poor in the ${limitSize(bytes.max)} it takes` : `${f.label} takes ${t.limit} s at most`;
   return `${f.file} ends ${where}: ${why}.`;
 }
 
@@ -350,12 +350,15 @@ function formatsMarkdown(r, { modeNotes = [], next = null, program = "reframekit
 
   lines.push("## Length", "");
   const cut = made.filter((f) => f.trimmed && !f.sameAs);
-  const outside = made.filter((f) => f.checks.some((c) => c.name === "length" && c.status === "fail"));
-  for (const f of cut) lines.push(`- ${trimText(f)}`);
+  const outside = made.filter((f) => f.checks.some((c) => c.name === "length" && /^(fail|warn)$/.test(c.status)));
+  for (const f of cut) lines.push(`- ${trimText(f, r.limits[f.place])}`);
   for (const f of outside) {
     const c = f.checks.find((x) => x.name === "length");
-    const max = ((r.limits[f.place] || {}).seconds || {}).max;
-    lines.push(`- ${f.file} is ${secs(f.seconds)}, outside what ${f.label} takes (${c.expected})${r.trim === false && max !== undefined && f.seconds > max ? ", and --no-trim kept it whole" : ""}.`);
+    const { max, hard, cut: cuts } = (r.limits[f.place] || {}).seconds || {};
+    const over = max !== undefined && f.seconds > max;
+    // A length its place only recommends is not cut to, and none is filled up.
+    const why = !over ? "" : r.trim === false && (hard || cuts) ? ", and --no-trim kept it whole" : c.status === "warn" ? ". A file is not cut to a length its place only recommends; --seconds keeps it shorter" : "";
+    lines.push(`- ${f.file} is ${secs(f.seconds)}, ${c.status === "fail" ? `outside what ${f.label} takes` : `${over ? "longer" : "shorter"} than ${f.label} asks for`} (${c.expected})${why}.`);
   }
   for (const f of made.filter((x) => x.short && !x.sameAs)) lines.push(`- ${f.file} is ${secs(f.seconds)}, shorter than the ${secs(f.short)} planned: the video's picture or sound ends before its stated length.`);
   if (!cut.length && !outside.length) lines.push(r.trim === false ? "- No file was cut to its place's length (--no-trim), and every file is within it." : "- No file was cut: the video fits every place's length.");

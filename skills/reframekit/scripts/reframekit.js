@@ -620,7 +620,7 @@ function dryRunPlan(options) {
     notes: notes.map(escaped),
     mode: options.mode,
     pad: options.pad || (options.brand ? "brand" : "blur"),
-    places: options.places.map((p) => ({ name: p.name, width: p.width, height: p.height, ...(p.width ? {} : { shape: shapeWords(p) }), seconds: p.limits && p.limits.seconds ? p.limits.seconds.max || null : null, bytes: p.limits && p.limits.bytes ? p.limits.bytes.max || null : null })),
+    places: options.places.map((p) => ({ name: p.name, width: p.width, height: p.height, ...(p.width ? {} : { shape: shapeWords(p) }), ...lengthOf(p), bytes: p.limits && p.limits.bytes ? p.limits.bytes.max || null : null })),
     seconds: options.seconds ?? null,
     trim: options.trim,
     lufs: options.lufs ?? -14,
@@ -635,6 +635,13 @@ function dryRunPlan(options) {
   };
 }
 
+// The seconds a place's file is cut to, and those its place only recommends,
+// which it is not.
+function lengthOf({ limits }) {
+  const { max = null, hard, cut: cuts } = (limits && limits.seconds) || {};
+  return hard || cuts || !max ? { seconds: max } : { seconds: null, recommended: max };
+}
+
 function dryRunText(d) {
   const lines = [];
   if (d.command === "check") {
@@ -645,7 +652,7 @@ function dryRunText(d) {
     const wide = Math.max(10, ...d.places.map((p) => p.name.length));
     for (const p of d.places) {
       const limits = [p.seconds ? `${p.seconds} s` : "", p.bytes ? limitSize(p.bytes) : ""].filter(Boolean).join(" and ");
-      lines.push(`  ${p.name.padEnd(wide)} ${p.shape || `${p.width}x${p.height}`}${limits ? `, at most ${limits}` : ""}`);
+      lines.push(`  ${p.name.padEnd(wide)} ${p.shape || `${p.width}x${p.height}`}${limits ? `, at most ${limits}` : ""}${p.recommended ? `, ${p.recommended} s recommended` : ""}`);
     }
     const behind = d.pad === "blur" ? "a blurred copy" : d.pad === "brand" ? "the brand's background" : d.pad;
     lines.push(`  mode ${d.mode}, padded shots on ${behind}, loudness ${d.lufs} LUFS${d.seconds ? `, at most ${d.seconds} s` : ""}${d.trim ? "" : ", no cutting to length"}`);

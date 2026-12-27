@@ -135,6 +135,36 @@ const TITLE_SCALE = 3;
 const lettersIn = (room) => Math.floor(room / (6 * TITLE_SCALE));
 const cutTitle = (title, room) => Array.from(bare(title)).slice(0, lettersIn(room)).join("");
 
+// The legend's lines: `items` has a list of words for each shape, its name
+// first, and `room` is what a line holds in pixels, 12 a letter. A shape that
+// does not fit behind the one before begins a line, and one longer than a line
+// goes on in the next, without its color.
+const LEGEND_LINE = 22;
+function legendLines(items, room) {
+  const wide = (text) => 26 + 12 * text.length;
+  const lines = [[]];
+  let x = 0;
+  for (const [shape, words] of items.entries()) {
+    if (x && x + wide(words.join(" ")) > room) {
+      lines.push([]);
+      x = 0;
+    }
+    let text = "";
+    let first = true;
+    for (const word of words) {
+      const more = text ? `${text} ${word}` : word;
+      if (text && x + wide(more) > room) {
+        lines[lines.length - 1].push({ x, text, shape: first ? shape : null });
+        lines.push([]);
+        [x, text, first] = [0, word, false];
+      } else text = more;
+    }
+    lines[lines.length - 1].push({ x, text, shape: first ? shape : null });
+    x += wide(text) + 28;
+  }
+  return lines;
+}
+
 // Draws the sheets, one page at a time, fetching only that page's frames.
 // `held` is the moment the picture ends at, when it ends before the sound
 // and a file that runs that far holds its last frame from there
@@ -212,6 +242,10 @@ async function drawSheets({ info, picture, shots: all, shapes, work, title, held
   const head = 92;
   const gap = 14;
   const width = Math.max(pad * 2 + 3 * tw + 2 * gap, 960);
+  // The legend, one color per shape, in as many lines as its names need: the
+  // places of one shape can be more than a line holds.
+  const legend = legendLines(keys.map((key) => [key, ...shapes[key].places.map((name) => name.toUpperCase())]), width - 2 * pad);
+  const top = head + (legend.length - 1) * LEGEND_LINE;
   for (let first = 0; first < shots.length; first += SHOTS_PER_PAGE) {
     const rows = shots.slice(first, first + SHOTS_PER_PAGE);
     const name = first === 0 ? "sheet.png" : `sheet-${first / SHOTS_PER_PAGE + 1}.png`;
@@ -221,27 +255,25 @@ async function drawSheets({ info, picture, shots: all, shapes, work, title, held
     // A row per shot, or, for a video of many shots, three shots to a row.
     const perRow = many ? 3 : 1;
     const cellH = many ? 26 + th + 22 : 30 + th + 22;
-    const height = head + Math.ceil(rows.length / perRow) * cellH + 40;
+    const height = top + Math.ceil(rows.length / perRow) * cellH + 40;
     const c = canvas(width, height, INK.ground);
     c.text(pad, 22, cutTitle(title(width - 2 * pad), width - 2 * pad), INK.text, TITLE_SCALE);
-    // The legend: one color per shape.
-    let lx = pad;
-    for (const [j, key] of keys.entries()) {
-      c.rect(lx, 62, 18, 10, COLORS[j % COLORS.length]);
-      lx = c.text(lx + 26, 60, `${key} ${shapes[key].places.join(" ").toUpperCase()}`, INK.text, 2) + 28;
+    for (const [l, line] of legend.entries()) for (const { x, text, shape } of line) {
+      if (shape !== null) c.rect(pad + x, 62 + l * LEGEND_LINE, 18, 10, COLORS[shape % COLORS.length]);
+      c.text(pad + x + 26, 60 + l * LEGEND_LINE, text, INK.text, 2);
     }
     rows.forEach((s, r) => {
       const i = first + r;
       if (many) {
         const fx = pad + (r % perRow) * (tw + gap);
-        const y0 = head + Math.floor(r / perRow) * cellH;
+        const y0 = top + Math.floor(r / perRow) * cellH;
         const x = c.text(fx, y0 + 4, `${s.n}`, INK.text, 2) + 12;
         c.text(x, y0 + 4, `${s.start.toFixed(1)}-${s.end.toFixed(1)} S`, INK.dim, 2);
         drawFrame(c, s, i, moments[i][0], fx, y0 + 26);
         drawLabels(c, s, fx, y0 + 26 + th + 6, 1);
         return;
       }
-      const y0 = head + r * cellH;
+      const y0 = top + r * cellH;
       let x = c.text(pad, y0 + 6, `${s.n}`, INK.text, 2) + 16;
       x = c.text(x, y0 + 6, `${s.start.toFixed(2)}-${s.end.toFixed(2)} S`, INK.dim, 2) + 24;
       drawLabels(c, s, x, y0 + 6, 2);
@@ -437,4 +469,4 @@ async function drawFollowed({ info, picture, seen, work, title }) {
   return { file, png: png(c, { Software: "reframekit" }) };
 }
 
-module.exports = { drawSheets, drawLooks, drawFollowed, sheetTitle, followedTitle, cutTitle, momentsOf, rulerStep, windowLabel, COLORS };
+module.exports = { drawSheets, drawLooks, drawFollowed, sheetTitle, followedTitle, cutTitle, legendLines, momentsOf, rulerStep, windowLabel, COLORS };

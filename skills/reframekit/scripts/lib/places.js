@@ -8,7 +8,9 @@
 //
 // A limit with `hard` is one the place refuses a file over; the others are
 // what it recommends, and a file that misses them is warned about, not
-// failed.
+// failed. `hard: "max"` is hard at its upper end alone. A file is cut to a
+// length that is hard, and to one with `cut`, which the place only
+// recommends but whose file size holds no more.
 //
 // A place that takes more than one shape has no size of its own: its file
 // keeps the video's shape as far as the place takes it (`own`), or gets
@@ -298,7 +300,7 @@ const PLACES = {
     limits: {
       seconds: { min: 5, max: 15, hard: true, source: "etsyListing", note: "One of Etsy's pages says 3 to 15 seconds and the other 5 to 15; the stricter one is kept." },
       bytes: { max: 100 * MB, hard: true, source: "etsy" },
-      shape: { minAspect: 1 / 2, maxAspect: 2, hard: true, source: "etsy", what: "1:2 to 2:1" },
+      shape: { minAspect: 1 / 2, maxAspect: 2, hard: true, source: "etsy", what: "1:2 to 2:1", note: "Its page names the shapes 2:1 and 1:2, and that a camera's video most likely has one it takes, so those between the two are taken for good." },
       pixels: { shortMin: 500, hard: true, source: "etsy", what: "500 px at least on its short side" },
       about: { source: "etsy", note: "The sound is taken out there, and a listing takes two videos." },
     },
@@ -318,7 +320,7 @@ const PLACES = {
     label: "eBay",
     own: {},
     limits: {
-      seconds: { max: 60, source: "ebay", note: "The page says about one minute, and that shorter is better." },
+      seconds: { max: 60, source: "ebay", note: "One minute or less is what its page calls ideal; it names no length it refuses." },
       bytes: { max: 150 * MB, hard: true, source: "ebay" },
       pixels: { shortMax: 1080, longMax: 1920, hard: true, source: "ebay", what: "1080p at most" },
       videoCodec: { allowed: ["h264"], hard: true, source: "ebay" },
@@ -342,7 +344,7 @@ const PLACES = {
     label: "Amazon",
     own: {},
     limits: {
-      seconds: { min: 60, max: 720, source: "amazon", note: "The page gives 1 to 12 minutes, and says that the videos that sell best last 30 to 90 seconds." },
+      seconds: { min: 60, max: 720, hard: "max", source: "amazon", note: "The page asks for 1 to 12 minutes, and says that most videos that do well last 30 to 90 seconds, so one under a minute is only warned about." },
       bytes: { max: 5 * GB, hard: true, source: "amazon" },
       pixels: { shortMax: 1080, longMax: 1920, hard: true, source: "amazon", what: "1080p at most" },
     },
@@ -355,7 +357,7 @@ const PLACES = {
     limits: {
       seconds: { min: 8, max: 60, hard: true, source: "trendyol", note: "Its page for developers says up to 120 seconds; the stricter page for sellers is kept." },
       bytes: { max: 500 * MB, hard: true, source: "trendyolApi" },
-      about: { source: "trendyol", note: "It asks for an upright video, as the app shows it; a product takes one." },
+      about: { source: "trendyol", note: "Its page says that an upright video shows better in the app; a product takes one." },
     },
     shop: true,
   },
@@ -364,7 +366,7 @@ const PLACES = {
     width: 1080,
     height: 1080,
     limits: {
-      seconds: { min: 20, max: 60, source: "tiktokShopApi", note: "The 20 to 60 seconds and the square shape are what it recommends." },
+      seconds: { min: 20, max: 60, cut: true, source: "tiktokShopApi", note: "The 20 to 60 seconds and the square shape are what it recommends." },
       bytes: { max: 5 * MB, hard: true, source: "tiktokShop" },
       pixels: { shortMin: 720, source: "tiktokShopApi", what: "720p at least" },
       about: { source: "tiktokShop", note: "A listing takes one video." },
