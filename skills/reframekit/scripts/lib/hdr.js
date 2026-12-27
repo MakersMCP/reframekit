@@ -16,9 +16,11 @@
 // - PQ as it is up to 0.43 of the light of a white of 203 cd/m2, the one of
 //   BT.2408, and what is brighter bent, so that it stays under the file's white
 //   however bright it is.
-// A channel that is still outside of BT.709's colors is cut off, by lut3d too:
-// the table goes on past black and white, as colors between two of its points
-// come out wrong when one of them was cut.
+// A channel that is still outside of BT.709's colors is cut off.
+//
+// They are those colors as sRGB, which is how most players show a BT.709 file.
+// Apple's own draw every BT.709 file a little lighter in its middle tones, these
+// too: a gray of 109 as 122 (macOS 26.7).
 
 const fs = require("node:fs");
 const path = require("node:path");
@@ -55,26 +57,32 @@ function shownLight(kind, r, g, b) {
   return TO_709.map((m) => k * (m[0] * r + m[1] * g + m[2] * b));
 }
 
-// Light as a file stores it (sRGB), 0 to 1, and on along the same curve below
-// and above.
-const stored = (v) => (v < 0 ? -stored(-v) : v <= 0.0031308 ? 12.92 * v : 1.055 * v ** (1 / 2.4) - 0.055);
+// Light as a file stores it (sRGB), 0 to 1.
+const stored = (v) => (v <= 0.0031308 ? 12.92 * v : 1.055 * v ** (1 / 2.4) - 0.055);
 
-// The table lut3d reads (.cube): what each of POINTS values of red, green and
-// blue comes to with each other, red the fastest. ffmpeg's scale gives and
-// takes 16 bits with full light at WHITE, 255 times 256, where lut3d's is
-// 65535.
-const POINTS = 33;
+// The table lut3d reads (.cube): the light each of POINTS values of red, green
+// and blue comes to with each other, red the fastest. It goes on past black and
+// white, as colors between two of its points come out wrong when one of them
+// was cut. And it holds light, not what a file stores of it, as the curve from
+// one to the other is steep near black: the red of a strong cyan, between a
+// point under black and one above it, came out as 5 of 255 in place of 46.
+// ffmpeg's scale gives and takes 16 bits with full light at WHITE, 255 times
+// 256, where lut3d's is 65535.
+const POINTS = 49;
 const WHITE = 65280 / 65535;
 const tables = {};
 function tableOf(kind) {
   if (!tables[kind]) {
     const at = Array.from({ length: POINTS }, (_, i) => LIGHT[kind](i / (POINTS - 1) / WHITE));
     const rows = [`LUT_3D_SIZE ${POINTS}`];
-    for (const b of at) for (const g of at) for (const r of at) rows.push(shownLight(kind, r, g, b).map((v) => (WHITE * stored(v)).toFixed(5)).join(" "));
+    for (const b of at) for (const g of at) for (const r of at) rows.push(shownLight(kind, r, g, b).map((v) => (WHITE * v).toFixed(6)).join(" "));
     tables[kind] = `${rows.join("\n")}\n`;
   }
   return tables[kind];
 }
+
+// stored() for ffmpeg, of a value of 16 bits with full light at 65280.
+const STORED = "'if(lte(val,204),12.92*val,65280*(1.055*pow(min(val/65280,1),1/2.4)-0.055))+0.5'";
 
 // The filters that turn an HDR picture, "hlg" or "pq", into ordinary color,
 // after a scale that reads it as it is stored. The table is put into the work
@@ -83,7 +91,7 @@ function toPlain(work, kind) {
   const name = `${kind}.cube`;
   const file = path.join(wayIn(work), name);
   if (!fs.existsSync(file)) fs.writeFileSync(file, tableOf(kind), NEW);
-  return `format=gbrp16le,lut3d=file=${name}:interp=tetrahedral`;
+  return `format=gbrp16le,lut3d=file=${name}:interp=tetrahedral,lutrgb=r=${STORED}:g=${STORED}:b=${STORED}`;
 }
 
 // The same for the pixels of a picture of the plan, red, green and blue in 8

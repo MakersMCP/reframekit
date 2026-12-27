@@ -11,6 +11,7 @@ const path = require("node:path");
 const test = require("node:test");
 const { spawnSync } = require("node:child_process");
 const { probe: kitProbe } = require("../skills/reframekit/scripts/lib/ffmpeg");
+const { toPlain } = require("../skills/reframekit/scripts/lib/hdr");
 const { drawLooks } = require("../skills/reframekit/scripts/lib/sheet");
 const { dir, frameAt, paintedVideo, windowFrames, cli, outDir } = require("./helpers");
 
@@ -22,14 +23,14 @@ const PATCHES = [[238, 238, 233], [255, 255, 255], [128, 128, 128], [0, 0, 0], [
 const MAC = [
   [[115, 82, 68], [93, 65, 54], [116, 82, 68]],
   [[194, 150, 130], [134, 102, 88], [196, 152, 132]],
-  [[98, 122, 157], [71, 89, 116], [100, 123, 159]],
-  [[103, 189, 170], [67, 127, 114], [103, 191, 173]],
-  [[214, 126, 44], [150, 86, 28], [217, 127, 44]],
+  [[112, 224, 128], [70, 145, 80], [111, 222, 128]],
+  [[0, 255, 255], [0, 159, 159], [0, 243, 242]],
+  [[224, 163, 46], [151, 108, 27], [225, 165, 46]],
   [[56, 61, 150], [44, 48, 122], [56, 62, 152]],
-  [[231, 199, 31], [149, 128, 16], [231, 198, 30]],
+  [[175, 54, 60], [135, 39, 44], [176, 55, 61]],
   [[52, 52, 52], [49, 49, 49], [52, 52, 52]],
   [[243, 243, 242], [150, 150, 149], [225, 225, 225]],
-  [[345, 240, 154], [207, 142, 89], [255, 216, 137]],
+  [[154, 304, 176], [88, 181, 102], [134, 255, 151]],
   [[345, 345, 345], [194, 194, 194], [250, 250, 250]],
   [[508, 508, 508], [255, 255, 255], [255, 255, 255]],
 ];
@@ -102,32 +103,75 @@ const HDR = [
   ["PQ", { width: 1280, height: 720, matrix: "bt2020", hdr: "pq", tags: ["tv", "bt2020nc", "smpte2084", "bt2020"], colors: MAC.map(([rgb]) => rgb), wanted: MAC.map(([, , pq]) => pq) }],
 ];
 const fileOf = (name, how) => patches(name.toLowerCase().replace(/[^a-z0-9]+/g, "-"), how);
-// The patch that is farthest from what it should be, `wanted`.
-const farthest = (at, wanted = PATCHES) => wanted.map((rgb, i) => ({ rgb, got: at(((i % 4) + 0.5) / 4, (Math.floor(i / 4) + 0.5) / 3).map(Math.round) })).map((p) => ({ ...p, off: Math.max(...p.got.map((n, k) => Math.abs(n - p.rgb[k]))) })).reduce((a, b) => (b.off > a.off ? b : a));
+// What stands in the middle of each patch, and the patch that is farthest from
+// what it should be, `wanted`.
+const middles = (at) => PATCHES.map((_, i) => at(((i % 4) + 0.5) / 4, (Math.floor(i / 4) + 0.5) / 3));
+const farthest = (at, wanted = PATCHES) => middles(at).map((got, i) => ({ rgb: wanted[i], got: got.map(Math.round) })).map((p) => ({ ...p, off: Math.max(...p.got.map((n, k) => Math.abs(n - p.rgb[k]))) })).reduce((a, b) => (b.off > a.off ? b : a));
 
-test("a video's colors are its own in the files, in BT.709 and TV range, whatever way it stores them and whether it says so, HDR ones as a Mac shows them on an ordinary screen, whole, beside a ground and on a blurred copy", async () => {
+test("a video's colors are its own in the files, in BT.709 and TV range, whatever way it stores them and whether it says so, HDR ones as a Mac shows them on an ordinary screen, whole, beside a ground, in a window that moves and zooms, and on a blurred copy and in it", async () => {
   for (const [name, how] of [...VIDEOS, ...HDR]) {
     const file = fileOf(name, how);
     const shots = (...modes) => modes.map((mode, i) => ({ n: i + 1, start: i / 10, end: i + 1 < modes.length ? (i + 1) / 10 : 0.2, fade: 0, windows: { "16:9": mode === "follow" ? { mode, w: how.width, h: how.height, path: [[0, 0, 0]] } : { mode } } }));
+    // From the whole picture to nine tenths of it, so each patch's middle stays in it.
+    const zoom = [{ n: 1, start: 0, end: 0.2, fade: 0, windows: { "16:9": { mode: "follow", w: how.width, h: how.height, path: [[0, 0, 0, how.width], [0.2, 0.05 * how.width, 0.05 * how.height, 0.9 * how.width]] } } }];
     for (const [what, options] of [
       ["whole", { shots: shots("full") }],
       ["padded on a color", { shots: shots("pad") }],
       ["padded on a blurred copy", { shots: shots("pad"), pad: { kind: "blur" } }],
       ["in a window beside a padded shot", { shots: shots("follow", "pad") }],
+      ["in a window that moves and zooms", { shots: zoom }],
+      ["whole in every file", { shots: shots("full"), mode: "fit" }],
     ]) {
       const seen = await windowFrames(file, { key: "16:9", place: "640x360", ...options });
-      const { rgb, got, off } = farthest((x, y) => shown(seen.at(1, Math.round(640 * x), Math.round(360 * y))), how.wanted);
+      if (options.shots === zoom) assert.match(seen.graph, /crop@out/, "the window zooms");
+      const at = (x, y) => shown(seen.at(1, Math.round(640 * x), Math.round(360 * y)));
+      const { rgb, got, off } = farthest(at, how.wanted);
       assert.ok(off <= 5, `${name}, ${what}: ${rgb} came out as ${got}`);
+      // All of them a little brighter or darker is a fault no single one shows.
+      // On a Mac with Apple's chip ffmpeg's scaler takes a film that is not HDR
+      // and stored by another matrix than BT.709 up to 2 down.
+      const all = middles(at).flatMap((one, i) => one.map((n, k) => n - (how.wanted || PATCHES)[i][k]));
+      const mean = all.reduce((sum, n) => sum + n, 0) / all.length;
+      assert.ok(Math.abs(mean) <= (how.hdr ? 1.5 : 2.5), `${name}, ${what}: the patches are off by ${mean.toFixed(2)} on average`);
     }
   }
   // The blurred copy itself, darker as it is meant to be, is the same whether
-  // the film is stored as BT.601 or as BT.709.
-  const behind = [];
-  for (const name of ["SD that says nothing", "SD that says BT.709"]) {
-    const seen = await windowFrames(fileOf(name, VIDEOS.find(([one]) => one === name)[1]), { shots: [{ n: 1, start: 0, end: 0.2, fade: 0, windows: { "9:16": { mode: "pad" } } }], place: "360x640", pad: { kind: "blur" } });
-    behind.push([[20, 60], [340, 60], [100, 330 + 230], [180, 40]].flatMap(([x, y]) => shown(seen.at(1, x, y))));
+  // the film is stored as BT.601 or as BT.709. An HDR one's is about that of a
+  // film which has its colors in the files: its color is blurred less widely, as
+  // it comes to the blur at its full size, not at half of it.
+  const blurred = async (file) => {
+    const seen = await windowFrames(file, { shots: [{ n: 1, start: 0, end: 0.2, fade: 0, windows: { "9:16": { mode: "pad" } } }], place: "360x640", pad: { kind: "blur" } });
+    return [[20, 60], [340, 60], [100, 330 + 230], [180, 40]].flatMap(([x, y]) => shown(seen.at(1, x, y)));
+  };
+  const named = (name) => fileOf(name, VIDEOS.find(([one]) => one === name)[1]);
+  for (const [what, most, one, other] of [
+    ["BT.601 and BT.709", 6, named("SD that says nothing"), named("SD that says BT.709")],
+    ...HDR.map(([name, how]) => [`${name} and ordinary color`, 14, fileOf(name, how), patches(`as-${name.toLowerCase()}-shows`, { width: 1280, height: 720, matrix: "bt709", tags: T709, colors: how.wanted })]),
+  ]) {
+    const behind = [await blurred(one), await blurred(other)];
+    behind[0].forEach((n, i) => assert.ok(Math.abs(n - behind[1][i]) <= most, `${what}: ${behind.map((list) => list.map(Math.round)).join(" and ")}`));
   }
-  behind[0].forEach((n, i) => assert.ok(Math.abs(n - behind[1][i]) <= 6, `${behind.map((list) => list.map(Math.round)).join(" and ")}`));
+});
+
+// Three colors as an HDR video stores them (of 1023), each with a channel that
+// the table gets wrong first: with stored values in place of light in it by 32
+// to 54 of 255, at 33 points by 4 to 16, with ffmpeg's white taken for lut3d's
+// by 3 to 30. What they come to was worked out apart from the kit's code.
+test("a strong color between the points of an HDR video's table comes out as the formula has it", () => {
+  const [side, white] = [16, 255 * 256];
+  for (const [kind, stored, wanted] of [
+    ["hlg", [838, 1021, 857], [35.9, 255, 163.2]],
+    ["pq", [657, 614, 967], [57.1, 147.6, 255]],
+    ["pq", [674, 389, 1017], [0, 0, 255]],
+  ]) {
+    const work = fs.mkdtempSync(path.join(dir, "table-"));
+    const [r, g, b] = stored.map((n) => Math.round((white * n) / 1023));
+    const plain = Buffer.concat([g, b, r].map((n) => Buffer.from(new Uint16Array(side * side).fill(n).buffer)));
+    const run = spawnSync("ffmpeg", ["-v", "error", "-f", "rawvideo", "-pix_fmt", "gbrp16le", "-s", `${side}x${side}`, "-i", "pipe:0", "-vf", toPlain(work, kind), "-f", "rawvideo", "-pix_fmt", "gbrp16le", "pipe:1"], { cwd: work, input: plain });
+    assert.equal(run.status, 0, String(run.stderr));
+    const got = [2, 0, 1].map((plane) => (255 * run.stdout.readUInt16LE(2 * side * side * plane)) / white);
+    got.forEach((n, k) => assert.ok(Math.abs(n - wanted[k]) <= 2, `${kind} ${stored} came out as ${got.map((one) => one.toFixed(1))}, not as ${wanted}`));
+  }
 });
 
 test("the pages of a plan show a video's colors as its files have them, HDR too", async () => {
@@ -142,24 +186,58 @@ test("the pages of a plan show a video's colors as its files have them, HDR too"
     const [left, top] = [drawn.width - w - 12, drawn.height - h - 12];
     // Beside the middle of a patch, where a line of the ruler can stand.
     const { rgb, got, off } = farthest((x, y) => drawn.at(Math.round(left + (x - 0.03) * w), Math.round(top + (y - 0.04) * h)), how.wanted);
-    assert.ok(off <= 6, `${name}: ${rgb} is drawn as ${got}`);
+    // A page reads the picture in 8 bits, whose steps are wide ones in HDR.
+    assert.ok(off <= (how.hdr ? 9 : 6), `${name}: ${rgb} is drawn as ${got}`);
   }
 });
 
-test("the files of an HDR video say nothing of HDR, neither of its colors nor of the screen it was made for, and the run says what became of its colors", (t) => {
-  // As a phone's HDR10 is: PQ, with the screen and the brightest light of it.
+// An MP4 as an iPhone's HDR one is in this: it says how bright the room was that
+// its colors are made for (the box amve: 314 lux, white D65). The box goes into the
+// description of its picture; the index stands last, so no place in it moves.
+function saysItsRoom(file) {
+  const bytes = fs.readFileSync(file);
+  const box = Buffer.alloc(16);
+  box.writeUInt32BE(16, 0);
+  box.write("amve", 4, "latin1");
+  box.writeUInt32BE(3140000, 8);
+  box.writeUInt16BE(15635, 12);
+  box.writeUInt16BE(16450, 14);
+  const inside = [];
+  let [from, to] = [0, bytes.length];
+  for (const name of ["moov", "trak", "mdia", "minf", "stbl", "stsd", "avc1"]) {
+    let at = from;
+    while (at < to && bytes.toString("latin1", at + 4, at + 8) !== name) at += bytes.readUInt32BE(at);
+    assert.ok(at < to, `${name} is in the file`);
+    inside.push(at);
+    [from, to] = [at + (name === "stsd" ? 16 : 8), at + bytes.readUInt32BE(at)];
+  }
+  for (const at of inside) bytes.writeUInt32BE(bytes.readUInt32BE(at) + box.length, at);
+  fs.writeFileSync(file, Buffer.concat([bytes.subarray(0, to), box, bytes.subarray(to)]));
+}
+
+test("the files of an HDR video say nothing of HDR, neither of its colors nor of the screen and the room it was made for, and the run says what became of its colors", () => {
+  // PQ as HDR10 is, with the screen it was made on and its brightest light, which
+  // the x264 beside ffmpeg 4.4 does not write, and the room, which ffmpeg reads
+  // from 6.1 on.
   const file = path.join(dir, "hdr10.mp4");
   const screen = "mastering-display=G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L(10000000,50):cll=1000,200";
   const made = spawnSync("ffmpeg", ["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=640x360:r=30:d=0.4", "-vf", "setparams=range=tv:colorspace=bt2020nc:color_trc=smpte2084:color_primaries=bt2020", "-c:v", "libx264", "-pix_fmt", "yuv420p10le", "-x264-params", screen, "-color_range", "tv", "-colorspace", "bt2020nc", "-color_trc", "smpte2084", "-color_primaries", "bt2020", file]);
   assert.equal(made.status, 0, String(made.stderr));
-  const said = (video) => String(spawnSync("ffprobe", ["-v", "error", "-select_streams", "v:0", "-show_frames", "-show_streams", "-read_intervals", "%+#1", video], { maxBuffer: 1 << 26 }).stdout);
-  const HDR_SAID = /mastering display|content light|max_luminance|max_content|smpte2084|bt2020/i;
+  saysItsRoom(file);
+  const said = (video) => {
+    const r = spawnSync("ffprobe", ["-v", "error", "-select_streams", "v:0", "-show_frames", "-show_streams", "-read_intervals", "%+#1", video], { maxBuffer: 1 << 26 });
+    assert.equal(r.status, 0, String(r.stderr));
+    return String(r.stdout);
+  };
+  const HDR_SAID = /mastering display|content light|max_luminance|max_content|ambient|smpte2084|bt2020/i;
   assert.match(said(file), /smpte2084/);
-  if (!/mastering display/i.test(said(file))) return t.skip("this x264 does not write the screen a video was made for");
   const out = outDir("hdr10");
   const run = cli([file, "--for", "640x360,360x640", "--mode", "pad", "--pad", "blur", "--fps", "30", "--out", out]);
   assert.equal(run.status, 0, run.stderr);
-  for (const name of ["640x360.mp4", "360x640.mp4"]) assert.doesNotMatch(said(path.join(out, name)), HDR_SAID, name);
+  for (const name of ["640x360.mp4", "360x640.mp4"]) {
+    assert.doesNotMatch(said(path.join(out, name)), HDR_SAID, name);
+    assert.equal(fs.readFileSync(path.join(out, name)).indexOf("amve"), -1, `${name} says nothing of the room`);
+  }
   assert.match(fs.readFileSync(path.join(out, "FORMATS.md"), "utf8"), /The video is in HDR\. The files and the pictures of the plan have it in ordinary color \(SDR\), about as a Mac shows it on an ordinary screen/);
 });
 

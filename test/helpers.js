@@ -276,7 +276,7 @@ function paintedVideo(file, { width = 320, height = 180, rate = "30", n, paint, 
 // not encoded: the windows of `shots` for the shape `key`, cut from the
 // video for `place`. at(k, x, y) is frame k's [Y, U, V] there, and luma(k)
 // its whole Y plane.
-async function windowFrames(file, { shots, key = "9:16", place = "180x320", pad = { kind: "color", hex: "#ff00ff" }, seconds = null, picture = null }) {
+async function windowFrames(file, { shots, key = "9:16", place = "180x320", pad = { kind: "color", hex: "#ff00ff" }, seconds = null, picture = null, mode = "follow" }) {
   const lib = path.join(__dirname, "../skills/reframekit/scripts/lib");
   const { probe: kitProbe, openVideo, frameTimes } = require(path.join(lib, "ffmpeg"));
   const { jobsFor, outputRate, rateValue, videoGraph } = require(path.join(lib, "render"));
@@ -284,7 +284,7 @@ async function windowFrames(file, { shots, key = "9:16", place = "180x320", pad 
   const info = kitProbe(file);
   const work = fs.mkdtempSync(path.join(dir, "graph-"));
   const { displayWidth: w, displayHeight: h } = info.video;
-  const ctx = { info, picture: picture || { x: 0, y: 0, w, h }, shots, mode: "follow", pad, seconds, trim: true, lufs: -14, fps: outputRate(info.video), cover: 1, work, log: () => {}, version: "test", times: await frameTimes(info) };
+  const ctx = { info, picture: picture || { x: 0, y: 0, w, h }, shots, mode, pad, seconds, trim: true, lufs: -14, fps: outputRate(info.video), cover: 1, work, log: () => {}, version: "test", times: await frameTimes(info) };
   const [job] = jobsFor([parsePlaces(place)[0]], ctx);
   const { graph, commands } = videoGraph(job, ctx);
   for (const [name, text] of Object.entries(commands || {})) fs.writeFileSync(path.join(work, name), text);

@@ -354,9 +354,11 @@ function videoGraph(job, ctx) {
   // frame's own tags over -color_primaries and -color_trc, and writes
   // them as unknown when the graph leaves them so.
   const finish = ["setsar=1", "format=yuv420p", "setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv"];
-  // What an HDR10 video says of the screen it was made for: libx264 writes it
-  // into the file from ffmpeg 7.1 on, where it is no longer so.
-  if (stored.hdr) finish.push(...["MASTERING_DISPLAY_METADATA", "CONTENT_LIGHT_LEVEL"].map((type) => `sidedata=mode=delete:type=${type}`));
+  // What comes beside an HDR picture, on the screen and the room its colors are
+  // made for: ffmpeg writes it into the file from 7.1 on, where it is no longer
+  // so. All of it goes, captions a broadcast has there too, as the filter knows
+  // each kind only from some version on (the room's, amve, not in 4.4).
+  if (stored.hdr) finish.push("sidedata=mode=delete");
   if (trim && !trim.atCut) finish.push(`fade=t=out:st=${Math.max(0, trim.end - 0.5).toFixed(4)}:d=0.5`);
 
   // A padded picture: the whole of it, as large as fits, on a blurred and
