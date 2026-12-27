@@ -426,7 +426,7 @@ function formatsMarkdown(r, { modeNotes = [], next = null, program = "reframekit
   }
   const read = [...new Set(Object.values(r.sources).map((source) => source.read))].sort();
   lines.push("");
-  lines.push(`A KB here is a thousand bytes and a MB a million, so a file under "300 MB" is under 300,000,000 bytes, the stricter reading of each place's limit.${read.length ? ` Each page was read on ${read.join(" or ")}. A place can change its limits at any time.` : ""}`, "");
+  lines.push(`A KB here is a thousand bytes and a MB a million, so a file under "300 MB" is under 300,000,000 bytes, the stricter reading of each place's limit.${read.length ? ` Each page was read on ${[read.slice(0, -1).join(", "), ...read.slice(-1)].filter(Boolean).join(" or ")}. A place can change its limits at any time.` : ""}`, "");
   const extra = limitNotes(r);
   if (extra.length) lines.push(...extra.map((n) => `- ${n}`), "");
 

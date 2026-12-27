@@ -216,7 +216,8 @@ test("FORMATS.md says what a place does after posting that no limit of a file ho
     const row = readme.split("\n").find((line) => line.startsWith(`| ${name} |`));
     assert.ok(row.endsWith(`[${SOURCES[key].name}](${SOURCES[key].url}) |`), `${name}: ${row}`);
   }
-  const days = [...new Set(Object.values(SOURCES).map((source) => source.read))].sort().join(" or ");
+  const read = [...new Set(Object.values(SOURCES).map((source) => source.read))].sort();
+  const days = `${read.slice(0, -1).join(", ")} or ${read.at(-1)}`;
   assert.equal(readme.split(` on ${days}`).length, 3, `the README says twice that the pages were read on ${days}`);
 });
 
