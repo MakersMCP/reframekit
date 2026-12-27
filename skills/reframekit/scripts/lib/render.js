@@ -16,6 +16,7 @@ const { run, mustRun, unfinished, SHORT_FILE, opening, pickEncoder, probe, failu
 const { wayIn, NEW } = require("./folder");
 const { windowPath, windowOf, shotAt, slackAt } = require("./plan");
 const { shapeOf, OWNERS } = require("./places");
+const { toPlain } = require("./hdr");
 
 const r3 = (x) => Math.round(x * 1000) / 1000;
 const even = (n) => 2 * Math.round(n / 2);
@@ -317,7 +318,7 @@ function storedColor(hex) {
 
 // The picture part of a run's filter graph, ending in [v].
 function videoGraph(job, ctx) {
-  const { info, picture, shots, pad } = ctx;
+  const { info, picture, shots, pad, work } = ctx;
   const v = info.video;
   const { key, width: OW, height: OH, mode, trim, fps } = job;
   const parts = [];
@@ -339,10 +340,13 @@ function videoGraph(job, ctx) {
   // every output is tagged with, when the source stores them another way
   // (ffmpeg.js colorOf()). One that does so and does not say it is said to:
   // from version 7.1 on overlay gives its two pictures one matrix, and took
-  // it for BT.601 beside the ground of a padded one.
+  // it for BT.601 beside the ground of a padded one. HDR is turned into
+  // ordinary color right after that scale, at the size it gives (hdr.js), and
+  // a second scale stores it.
   const stored = colorOf(v);
-  const asIs = !stored.rgb && stored.matrix === "bt709" && !stored.full;
-  const color = asIs ? "" : `${colorIn(stored)}:out_color_matrix=bt709:out_range=tv`;
+  const asIs = !stored.rgb && !stored.hdr && stored.matrix === "bt709" && !stored.full;
+  const plain = stored.hdr ? `,${toPlain(work, stored.hdr)},scale=flags=accurate_rnd` : "";
+  const color = asIs ? "" : `${colorIn(stored)}${plain}:out_color_matrix=bt709:out_range=tv`;
   if (asIs && !stored.named) prep.push("setparams=colorspace=bt709:range=tv");
   const scaleTo = (w, h, how = "") => `scale=${w}:${h}${how}:flags=lanczos${color && `+accurate_rnd${color}`}`;
   const bars = picture.x || picture.y || picture.w !== v.displayWidth || picture.h !== v.displayHeight ? `crop=${picture.w}:${picture.h}:${picture.x}:${picture.y},` : "";
@@ -350,6 +354,9 @@ function videoGraph(job, ctx) {
   // frame's own tags over -color_primaries and -color_trc, and writes
   // them as unknown when the graph leaves them so.
   const finish = ["setsar=1", "format=yuv420p", "setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv"];
+  // What an HDR10 video says of the screen it was made for: libx264 writes it
+  // into the file from ffmpeg 7.1 on, where it is no longer so.
+  if (stored.hdr) finish.push(...["MASTERING_DISPLAY_METADATA", "CONTENT_LIGHT_LEVEL"].map((type) => `sidedata=mode=delete:type=${type}`));
   if (trim && !trim.atCut) finish.push(`fade=t=out:st=${Math.max(0, trim.end - 0.5).toFixed(4)}:d=0.5`);
 
   // A padded picture: the whole of it, as large as fits, on a blurred and

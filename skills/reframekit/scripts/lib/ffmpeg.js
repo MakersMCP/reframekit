@@ -103,7 +103,7 @@ function debug(tool, args, held = null) {
 // depends on. scdet came in ffmpeg 4.3, every other one before it, so an
 // older ffmpeg stops here; the version itself is not checked. 4.4 is
 // Ubuntu 22.04's, and the oldest the kit is tested on.
-const FILTERS = ["scdet", "cropdetect", "metadata", "sendcmd", "crop", "scale", "color", "lutyuv", "overlay", "gblur", "eq", "fps", "tpad", "trim", "fade", "split", "setsar", "setparams", "setpts", "settb", "format", "bwdif", "transpose", "hflip", "vflip", "rotate", "loudnorm", "ebur128", "aresample", "aformat", "afade", "atrim", "asetpts", "volume"];
+const FILTERS = ["scdet", "cropdetect", "metadata", "sendcmd", "crop", "scale", "color", "lutyuv", "overlay", "gblur", "eq", "fps", "tpad", "trim", "fade", "split", "setsar", "setparams", "setpts", "settb", "format", "lut3d", "sidedata", "bwdif", "transpose", "hflip", "vflip", "rotate", "loudnorm", "ebur128", "aresample", "aformat", "afade", "atrim", "asetpts", "volume"];
 const GPL_ONLY = new Set(["cropdetect", "eq"]);
 
 const lastLine = (text) => String(text || "").trim().split("\n").filter(Boolean).pop() || "";

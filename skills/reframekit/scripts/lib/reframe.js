@@ -612,7 +612,7 @@ async function reframed(video, options) {
     if (v.sar !== "1:1") notes.push(`The video's pixels are not square (${v.sar}); the files have square ones.`);
     if (info.measured) notes.push(`The video does not state its length, so it was measured: ${info.duration.toFixed(2)} s.`);
     if (info.audioTracks > 1) notes.push(`The video has ${info.audioTracks} sound tracks; only the first is in the files. To keep a voice recorded on another track, mix the tracks into one first.`);
-    if (/smpte2084|arib-std-b67/.test(v.colorTransfer)) notes.push("The video is HDR. reframekit does not tone map, so the files' colors look flat; convert it to SDR first. The pictures of the plan show it in plain color, so they do not tell how the files look.");
+    if (/smpte2084|arib-std-b67/.test(v.colorTransfer)) notes.push("The video is in HDR. The files and the pictures of the plan have it in ordinary color (SDR), about as a Mac shows it on an ordinary screen. For another look, turn it into SDR yourself first.");
     const timeline = given ? null : timelineFor(source, info.duration);
     if (timeline && timeline.ignored) notes.push(`${path.basename(timeline.file)} was left out: ${timeline.ignored}.`);
     const steps = given ? null : stepsFor(source, { given: options.steps || "", read: args.steps, duration: info.duration, width: v.displayWidth, height: v.displayHeight });

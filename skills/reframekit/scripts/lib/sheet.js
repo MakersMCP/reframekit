@@ -15,6 +15,7 @@
 const { mustRun, openVideo, fromOrigin, seekTo, shownPicture, colorOf, colorIn, onShow } = require("./ffmpeg");
 const { canvas, png, bare, drawnName } = require("./draw");
 const { moves, windowPath } = require("./plan");
+const { plainPixels } = require("./hdr");
 
 const SHOTS_PER_PAGE = 12;
 const MAX_PAGES = 10;
@@ -42,43 +43,14 @@ const INK = { ground: "#111114", text: "#f4f1ea", dim: "#8b8a93", panel: "#1c1c2
 // part of it: cut out of the picture once its pixels are square, as a part of
 // 1024x576 is not in the 720x576 it can be stored in. Its colors are read as
 // they are stored (ffmpeg.js colorOf()), each value rounded, and HDR is
-// turned into plain color.
+// turned into ordinary color as the files have it (hdr.js).
 async function frameAt(info, t, w, h, work, page, part = null) {
   const at = Math.max(0, t);
   const color = colorOf(info.video);
   const r = await mustRun(["-v", "error", "-max_error_rate", "1", "-threads", "2", ...seekTo(info, at), ...openVideo(info), "-map", `0:${info.video.index}`, "-frames:v", "1", "-vf", `setpts=PTS-${fromOrigin(info)}/TB,settb=AVTB,trim=start=${at.toFixed(4)},${part ? `${shownPicture(info)},crop=${part.w}:${part.h}:${part.x}:${part.y},` : ""}scale=${w}:${h}:flags=area+accurate_rnd+full_chroma_int${colorIn(color)},format=rgb24`, "-f", "rawvideo", "pipe:1"], `Taking the frame at ${at.toFixed(2)} s for ${page}`, { cwd: work, collect: true });
   if (!r.stdout || r.stdout.length < w * h * 3) return null;
   const pixels = r.stdout.subarray(0, w * h * 3);
-  return color.hdr ? plainColor(pixels, color.hdr) : pixels;
-}
-
-// An HDR picture's pixels, red, green and blue as BT.2100's HLG or PQ stores
-// them, turned into plain ones (sRGB) where they lie: white is the 203 cd/m2
-// that ITU-R BT.2408 gives it, HLG as on a screen of 1000 cd/m2, BT.2020's
-// primaries are turned into BT.709's, and what is brighter or outside of them
-// is cut off. ffmpeg before 8 has no such options in scale.
-function plainColor(pixels, kind) {
-  const light = Float64Array.from({ length: 256 }, (_, i) => {
-    const v = i / 255;
-    if (kind === "hlg") return v <= 0.5 ? (v * v) / 3 : (Math.exp((v - 0.55991073) / 0.17883277) + 0.28466892) / 12;
-    const p = v ** (1 / 78.84375);
-    return (10000 * (Math.max(0, p - 0.8359375) / (18.8515625 - 18.6875 * p)) ** (1 / 0.1593017578125)) / 203;
-  });
-  const STEPS = 8192;
-  const stored = Uint8Array.from({ length: STEPS + 1 }, (_, i) => {
-    const v = i / STEPS;
-    return Math.round(255 * (v <= 0.0031308 ? 12.92 * v : 1.055 * v ** (1 / 2.4) - 0.055));
-  });
-  const store = (v) => stored[Math.round(STEPS * Math.min(1, Math.max(0, v)))];
-  for (let o = 0; o + 2 < pixels.length; o += 3) {
-    const [r, g, b] = [light[pixels[o]], light[pixels[o + 1]], light[pixels[o + 2]]];
-    const scene = 0.2627 * r + 0.678 * g + 0.0593 * b;
-    const k = kind === "hlg" ? (1000 / 203) * scene ** 0.2 : 1;
-    pixels[o] = store(k * (1.6605 * r - 0.5876 * g - 0.0728 * b));
-    pixels[o + 1] = store(k * (-0.1246 * r + 1.1329 * g - 0.0083 * b));
-    pixels[o + 2] = store(k * (-0.0182 * r - 0.1006 * g + 1.1187 * b));
-  }
-  return pixels;
+  return color.hdr ? plainPixels(pixels, color.hdr) : pixels;
 }
 
 // fn() for each item, `jobs` at a time, the results in the items' order.
