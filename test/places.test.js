@@ -80,7 +80,7 @@ test("every limit of every place names a page that is there, with its day and wh
 test("the shops' and Pinterest's limits are those of their pages", () => {
   const told = (name) => {
     const { seconds: s, bytes: b, pixels: p, shape, videoCodec: codec } = PLACES[name].limits;
-    const hard = (rule) => (rule.hard === true ? "" : rule.hard === "max" ? " (the least a wish)" : " (a wish)") + (rule.cut ? ", cut to" : "");
+    const hard = (rule) => (rule.hard === true ? "" : rule.hard === "max" ? " (the least a wish)" : " (a wish)") + (rule.cut ? `, cut to from ${rule.cut} s on` : "");
     return [
       `${s.min || 0} to ${s.max} s${hard(s)}`,
       b ? `${b.max / 1e6} MB${hard(b)}` : "no size",
@@ -96,7 +96,7 @@ test("the shops' and Pinterest's limits are those of their pages", () => {
     "google-shopping": "6 to 240 s; 500 MB; 720 to any px, any long; 9:16 16:9 1:1; no codec",
     amazon: "60 to 720 s (the least a wish); 5000 MB; 0 to 1080 px, 1920 long; no shape; no codec",
     trendyol: "8 to 60 s; 500 MB; no pixels; no shape; no codec",
-    "tiktok-shop": "20 to 60 s (a wish), cut to; 5 MB; 720 to any px, any long (a wish); no shape; no codec",
+    "tiktok-shop": "20 to 60 s (a wish), cut to from 66 s on; 5 MB; 720 to any px, any long (a wish); no shape; no codec",
     pinterest: "4 to 300 s; no size; no pixels; no shape; h264 hevc",
   });
 });
@@ -186,6 +186,11 @@ test("a length a shop's page only recommends is not cut to, but for TikTok Shop'
   for (const name of ["ebay", "amazon", "shopify"]) assert.equal(trimFor(placeFor(name), at), null, name);
   for (const name of ["trendyol", "tiktok-shop"]) assert.deepEqual(trimFor(placeFor(name), at), { end: 55, atCut: true, why: "place", limit: 60 }, name);
   assert.equal(trimFor(placeFor("tiktok-shop"), { ...at, trim: false }), null);
+  // A film of a minute, which lasts 60.06 s at 29.97 fps, keeps its end; where a place takes no more it does not.
+  for (const duration of [60.06, 66]) assert.equal(trimFor(placeFor("tiktok-shop"), { ...at, duration }), null, String(duration));
+  assert.equal(trimFor(placeFor("tiktok-shop"), { ...at, duration: 66.1 }).end, 55);
+  assert.equal(trimFor(placeFor("tiktok-shop"), { ...at, duration: 62, seconds: 30, shots: [{ start: 0 }] }).end, 30);
+  assert.equal(trimFor(placeFor("trendyol"), { ...at, duration: 60.06 }).end, 55);
   assert.equal(trimFor(placeFor("amazon"), { ...at, duration: 800 }).limit, 720);
   assert.equal(trimFor(placeFor("etsy"), { ...at, shots: [{ start: 0 }] }).end, 14.9);
   assert.equal(trimFor(placeFor("ebay"), { ...at, seconds: 30, shots: [{ start: 0 }] }).end, 30);
@@ -195,8 +200,8 @@ test("a length a shop's page only recommends is not cut to, but for TikTok Shop'
   const { formatsMarkdown } = require("../skills/reframekit/scripts/lib/report");
   const said = (seconds, names, more = {}) => {
     const files = names.map((name) => {
-      const checks = checkFile("x.mp4", placeFor(name), { info: video(1920, 1080, name === "tiktok-shop" && seconds > 60 && more.trim !== false ? 55 : seconds), layout: LAYOUT });
       const cut = trimFor(placeFor(name), { ...at, duration: seconds, trim: more.trim !== false });
+      const checks = checkFile("x.mp4", placeFor(name), { info: video(1920, 1080, cut ? cut.end : seconds), layout: LAYOUT });
       return { file: `${name}.mp4`, place: name, label: PLACES[name].label, cover: `${name}-cover.jpg`, width: 1920, height: 1080, seconds: cut ? cut.end : seconds, bytes: 4e6, lufs: null, coverAt: 1, trimmed: cut, checks, pass: true };
     });
     const read = formatsMarkdown({ video: "mug.mp4", source: { width: 1920, height: 1080, fps: 30, seconds, sound: false }, shots: [{ n: 1, start: 0, end: seconds, windows: {} }], shotsFull: [{ n: 1, start: 0, end: seconds, windows: {} }], shapes: {}, files, limits: Object.fromEntries(names.map((name) => [name, PLACES[name].limits])), sources: {}, notes: [], mode: "fit", cover: 1, lufs: -14, trim: true, ...more });
@@ -209,6 +214,41 @@ test("a length a shop's page only recommends is not cut to, but for TikTok Shop'
   assert.deepEqual(said(12, ["etsy", "amazon", "tiktok-shop"]), ["- amazon.mp4 is 12.00 s, shorter than Amazon asks for (60 to 720 s).", "- tiktok-shop.mp4 is 12.00 s, shorter than TikTok Shop asks for (20 to 60 s)."]);
   assert.deepEqual(said(90, ["tiktok-shop"], { trim: false }), ["- tiktok-shop.mp4 is 90.00 s, longer than TikTok Shop asks for (20 to 60 s), and --no-trim kept it whole.", "- No file was cut to its place's length (--no-trim)."]);
   assert.deepEqual(said(12, ["etsy", "shopify"]), ["- No file was cut: the video fits every place's length."]);
+  for (const trim of [true, false]) assert.equal(said(63, ["tiktok-shop"], { trim })[0], "- tiktok-shop.mp4 is 63.00 s, longer than TikTok Shop asks for (20 to 60 s). A file is cut there from 66 s on; --seconds keeps it shorter.");
+});
+
+test("each file is reported with its own place's reason for its length, where one encode serves them all, and a place with a small limit gets a file of its own beside the others' and their copies", () => {
+  // Etsy takes 15 s, and 16 were asked for: both end at the one shot change.
+  const film = path.join(dir, "two-reasons.mp4");
+  ffmpeg(["-f", "lavfi", "-i", "color=0x204080:s=360x360:r=24:d=14.5", "-f", "lavfi", "-i", "color=0xe0c040:s=360x360:r=24:d=4", "-filter_complex", "[0:v][1:v]concat=n=2:v=1[v]", "-map", "[v]", ...ENCODE, film]);
+  const out = outDir("reasons");
+  const made = runParams({ video: film, for: "etsy,square,tiktok-shop", seconds: 16, out, json: true, fps: 24 });
+  assert.equal(made.status, 0, made.stderr);
+  const { files } = JSON.parse(made.stdout);
+  assert.deepEqual(files.map((file) => [file.place, file.sameAs, file.trimmed]), [
+    ["etsy", null, { end: 14.5, atCut: true, why: "place", limit: 15 }],
+    ["square", "etsy.mp4", { end: 14.5, atCut: true, why: "asked", limit: 16 }],
+    ["tiktok-shop", "etsy.mp4", { end: 14.5, atCut: true, why: "asked", limit: 16 }],
+  ]);
+  // Noise, which comes to 20 Mb/s: over TikTok Shop's 5 MB, and under the others'.
+  const noisy = path.join(dir, "noisy-shop.mp4");
+  ffmpeg(["-f", "lavfi", "-i", "nullsrc=s=1080x1080:r=24:d=2.8,geq=lum='random(1)*255':cb=128:cr=128", "-f", "lavfi", "-i", "anoisesrc=r=48000:d=2.8:a=0.3:seed=7", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "20", "-pix_fmt", "yuv420p", ...SOUND, noisy]);
+  const two = outDir("two-files");
+  const run = runParams({ video: noisy, for: "tiktok-shop,square,shopify", out: two, json: true, fps: 24 });
+  assert.equal(run.status, 0, run.stderr);
+  const formats = JSON.parse(run.stdout);
+  const [shop, square, shopify] = formats.files;
+  assert.deepEqual([shop, square, shopify].map((file) => [file.file, file.sameAs, file.pass]), [["tiktok-shop.mp4", null, true], ["square.mp4", null, true], ["shopify.mp4", "square.mp4", true]]);
+  assert.ok(shop.bytes <= 5_000_000 && square.bytes > 5_000_000, `${shop.bytes} ${square.bytes}`);
+  assert.deepEqual([shop.twoPass.limit, shop.twoPass.sound, square.twoPass, shopify.twoPass], [5_000_000, 128_000, null, null]);
+  for (const file of formats.files) for (const name of [file.file, file.cover]) assert.ok(fs.statSync(path.join(two, name)).size > 0, name);
+  assert.deepEqual(fs.readFileSync(path.join(two, "shopify.mp4")).compare(fs.readFileSync(path.join(two, "square.mp4"))), 0);
+  const read = fs.readFileSync(path.join(two, "FORMATS.md"), "utf8");
+  assert.match(read, /tiktok-shop\.mp4 came out at [\d.]+ MB, over the 5 MB TikTok Shop takes, so it was encoded again in two passes at a lower bit rate, [^.]*[\d.]+ Mb\/s, with its sound at 128 kb\/s\./);
+  // The next run for another place keeps what is said of it.
+  const next = runParams({ video: noisy, for: "240x240", out: two, json: true, fps: 24, seconds: 1 });
+  assert.equal(next.status, 0, next.stderr);
+  assert.equal(JSON.parse(next.stdout).files.find((file) => file.place === "tiktok-shop").twoPass.sound, 128_000);
 });
 
 test("the sheet's legend goes on in another line where the places of its shapes are more than one holds, and no name is cut", () => {
@@ -236,7 +276,7 @@ test("a dry run, which reads no video, says the shape of a place that has no siz
   const said = runParams({ video: film, for: "etsy,google-shopping,trendyol,ebay,amazon,tiktok-shop", out: outDir("dry"), "dry-run": true });
   assert.equal(said.status, 0, said.stderr);
   // What a shop only recommends is not said as what the file is cut to.
-  for (const line of ["  ebay            the video's shape, at most 150 MB, 60 s recommended", "  amazon          the video's shape, at most 720 s and 5 GB", "  tiktok-shop     1080x1080, at most 60 s and 5 MB"]) assert.ok(said.stdout.split("\n").includes(line), said.stdout);
+  for (const line of ["  ebay            the video's shape, at most 150 MB, 60 s recommended", "  amazon          the video's shape, at most 720 s and 5 GB", "  tiktok-shop     1080x1080, at most 5 MB, cut to 60 s when over 66 s"]) assert.ok(said.stdout.split("\n").includes(line), said.stdout);
   const json = JSON.parse(runParams({ video: film, for: "ebay,trendyol", out: outDir("dry"), "dry-run": true, json: true }).stdout);
   assert.deepEqual(json.places.map(({ name, seconds, recommended }) => [name, seconds, recommended]), [["ebay", null, 60], ["trendyol", 60, undefined]]);
   for (const line of ["  etsy            the video's shape, at most 15 s and 100 MB", "  google-shopping the nearest of 9:16, 16:9, 1:1, at most 240 s and 500 MB", "  trendyol        1080x1920, at most 60 s and 500 MB"]) assert.ok(said.stdout.split("\n").includes(line), said.stdout);

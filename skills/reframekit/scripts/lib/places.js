@@ -366,7 +366,7 @@ const PLACES = {
     width: 1080,
     height: 1080,
     limits: {
-      seconds: { min: 20, max: 60, cut: true, source: "tiktokShopApi", note: "The 20 to 60 seconds and the square shape are what it recommends." },
+      seconds: { min: 20, max: 60, cut: 66, source: "tiktokShopApi", note: "The 20 to 60 seconds and the square shape are what it recommends." },
       bytes: { max: 5 * MB, hard: true, source: "tiktokShop" },
       pixels: { shortMin: 720, source: "tiktokShopApi", what: "720p at least" },
       about: { source: "tiktokShop", note: "A listing takes one video." },

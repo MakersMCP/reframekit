@@ -434,8 +434,22 @@ test("places that share an encode keep it where it is within their file size lim
   // Their sound is made smaller with them, and the others keep theirs.
   const rate = (one) => Number(spawnSync("ffprobe", ["-v", "error", "-select_streams", "a", "-show_entries", "stream=bit_rate", "-of", "csv=p=0", path.join(work, one.file)], { encoding: "utf8" }).stdout);
   assert.deepEqual(made.map((one) => (rate(one) > 165_000 ? 192 : 128)), [192, 128, 128], made.map(rate).join(" "));
+  assert.deepEqual(made.map((one) => (one.twoPass ? one.twoPass.sound : null)), [null, 128_000, 128_000]);
   // One place alone, and places whose limits the encode keeps to: one file.
   assert.deepEqual((await encode(place("open"), place("large", 5e9))).made.map((one) => [one.file, one.places.length, one.twoPass]), [["open.mp4", 2, null]]);
+  if (process.platform === "win32") return;
+  // A sound that fails is named with the file it is for.
+  const bin = fs.mkdtempSync(path.join(dir, "no-less-"));
+  const real = spawnSync("sh", ["-c", "command -v ffmpeg"], { encoding: "utf8" }).stdout.trim();
+  fs.writeFileSync(path.join(bin, "ffmpeg"), `#!/bin/sh\ncase " $* " in *" -b:a 128000 "*) echo "no" >&2; exit 1;; esac\nexec "${real}" "$@"\n`, { mode: 0o755 });
+  const was = process.env.FFMPEG_PATH;
+  process.env.FFMPEG_PATH = path.join(bin, "ffmpeg");
+  try {
+    await assert.rejects(encode(place("open"), place("small", 200 * 1024)), /Setting the sound of small\.mp4/);
+  } finally {
+    if (was === undefined) delete process.env.FFMPEG_PATH;
+    else process.env.FFMPEG_PATH = was;
+  }
 });
 
 test("a file two passes leave over its place's size limit, as x264 of ffmpeg 4.4 leaves one, is encoded again at a lower rate", { skip: process.platform === "win32" }, async () => {

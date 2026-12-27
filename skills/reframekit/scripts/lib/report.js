@@ -235,7 +235,8 @@ function resizedText(f) {
     const over = known(t) && t.firstBytes > t.limit;
     const came = known(t) ? `came out at ${size(t.firstBytes)}, ${over ? "over" : "within 2% of"} the ${limitSize(t.limit)} ${whose(t)} takes` : "came out over its place's file size limit, or near it";
     const how = `encoded again${t.passes === 1 ? "" : " in two passes"} at a lower bit rate`;
-    return `${f.file} ${came}, so it was ${t.rounds > 1 ? `${how}, ${times(t)} in all as it ${over ? "still" : "then"} came out over, the last at ${rate(t)}` : `${how}, ${rate(t)}`}.${missed(t, true)}`;
+    const sound = typeof t.sound === "number" ? `, with its sound at ${Math.round(t.sound / 1000)} kb/s` : "";
+    return `${f.file} ${came}, so it was ${t.rounds > 1 ? `${how}, ${times(t)} in all as it ${over ? "still" : "then"} came out over, the last at ${rate(t)}` : `${how}, ${rate(t)}`}${sound}.${missed(t, true)}`;
   }
   const r = f.raised;
   const came = known(r) ? `came out at ${size(r.firstBytes)}, under the ${limitSize(r.limit)} ${whose(r)} takes at least` : "came out under the least file size its place takes";
@@ -357,7 +358,7 @@ function formatsMarkdown(r, { modeNotes = [], next = null, program = "reframekit
     const { max, hard, cut: cuts } = (r.limits[f.place] || {}).seconds || {};
     const over = max !== undefined && f.seconds > max;
     // A length its place only recommends is not cut to, and none is filled up.
-    const why = !over ? "" : r.trim === false && (hard || cuts) ? ", and --no-trim kept it whole" : c.status === "warn" ? ". A file is not cut to a length its place only recommends; --seconds keeps it shorter" : "";
+    const why = !over ? "" : r.trim === false && (hard || f.seconds > cuts) ? ", and --no-trim kept it whole" : c.status === "warn" ? `. ${cuts ? `A file is cut there from ${cuts} s on` : "A file is not cut to a length its place only recommends"}; --seconds keeps it shorter` : "";
     lines.push(`- ${f.file} is ${secs(f.seconds)}, ${c.status === "fail" ? `outside what ${f.label} takes` : `${over ? "longer" : "shorter"} than ${f.label} asks for`} (${c.expected})${why}.`);
   }
   for (const f of made.filter((x) => x.short && !x.sameAs)) lines.push(`- ${f.file} is ${secs(f.seconds)}, shorter than the ${secs(f.short)} planned: the video's picture or sound ends before its stated length.`);

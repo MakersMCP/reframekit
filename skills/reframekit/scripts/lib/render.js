@@ -88,7 +88,9 @@ function trimFor(place, { duration, shots, seconds, trim, fps, videoFps = fps })
   const lim = place.limits && place.limits.seconds;
   let max = Infinity;
   let why = null;
-  if (trim && lim && lim.max && (lim.hard || lim.cut)) {
+  // `cut`: the length from which a file is cut to one its place only recommends,
+  // a little over it, as a film of a minute at 29.97 fps lasts 60.06 s.
+  if (trim && lim && lim.max && (lim.hard || duration > lim.cut)) {
     max = lim.max;
     why = "place";
   }
@@ -728,7 +730,7 @@ async function encodeJob(job, ctx) {
     const { place, by } = sizeLimit(made.places[0]);
     // A file of a few megabytes has no 192 kb/s to spare for its sound.
     const less = sound && max < 10e6 && job.audioBitrate > 128_000;
-    const heard = less ? await encodeSound({ ...job, id: `${job.id}-less`, audioBitrate: 128_000 }, ctx) : sound;
+    const heard = less ? await encodeSound({ ...job, id: `${job.id}-less`, file, audioBitrate: 128_000 }, ctx) : sound;
     let size = firstBytes;
     let bitrate = Math.max(200_000, Math.floor((max * 0.95 * 8) / end - bitsOf(heard)));
     for (let round = 1; ; round++) {
@@ -739,7 +741,7 @@ async function encodeJob(job, ctx) {
       } else size = await encode(file, file, { bitrate, heard });
       const own = wayIn(work);
       for (const name of fs.readdirSync(own)) if (name.startsWith(`pass-${job.id}`)) fs.rmSync(path.join(own, name), { force: true });
-      Object.assign(made, { size, heard, twoPass: { bitrate, rounds: round, passes: encoder.name === "libx264" ? 2 : 1, firstBytes, limit: max, place, by } });
+      Object.assign(made, { size, heard, twoPass: { bitrate, rounds: round, passes: encoder.name === "libx264" ? 2 : 1, firstBytes, limit: max, place, by, ...(less ? { sound: 128_000 } : {}) } });
       if (size <= max || round === 3 || bitrate <= 200_000) break;
       bitrate = Math.max(200_000, Math.floor((bitrate * max * 0.95) / size));
     }
@@ -829,17 +831,20 @@ function jobsFor(places, ctx) {
     // strictest of their bit rates: the same window's shape, size and
     // length, or in fit mode, which uses no window, the same size and
     // length whatever the place's shape. Their file size limits are held to
-    // once it is made (encodeJob()).
+    // once it is made (encodeJob()). Why each of them is cut is kept by its
+    // name in `cuts`: one place may take no more than 15 s, where --seconds
+    // asked for 20 of another, and both end at one shot change.
     const same = jobs.find((j) => (mode === "fit" || j.key === key) && j.width === size.width && j.height === size.height && (j.trim ? j.trim.end : null) === (cut ? cut.end : null));
     if (same) {
       same.places.push(place);
+      same.cuts[place.name] = cut;
       if (minBytes > same.minBytes) Object.assign(same, { minBytes, minFor: place.label, minBy: by });
       same.maxrate = Math.min(same.maxrate, maxrate);
       same.audioBitrate = Math.min(same.audioBitrate, audioBitrate);
       continue;
     }
     const id = jobs.length + 1;
-    jobs.push({ id, key, width: size.width, height: size.height, mode, trim: cut, hold, fps, maxrate, audioBitrate, minBytes, minFor: minBytes ? place.label : null, minBy: minBytes ? by : null, places: [place], file: `${place.name}.mp4`, cover: `${place.name}-cover.jpg`, cmdFile: `window-${id}.cmd`, lufs });
+    jobs.push({ id, key, width: size.width, height: size.height, mode, trim: cut, cuts: { [place.name]: cut }, hold, fps, maxrate, audioBitrate, minBytes, minFor: minBytes ? place.label : null, minBy: minBytes ? by : null, places: [place], file: `${place.name}.mp4`, cover: `${place.name}-cover.jpg`, cmdFile: `window-${id}.cmd`, lufs });
   }
   return jobs;
 }

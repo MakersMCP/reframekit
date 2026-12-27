@@ -363,7 +363,7 @@ async function measuredEntry(f, { file, place, full, work, info, why, held }) {
   const loud = lufs !== null && truePeak !== null;
   const t = f.trimmed;
   const trimmed = t && typeof t === "object" && num(t.end) !== null && num(t.limit) !== null && (t.why === "place" || t.why === "asked") ? { end: t.end, atCut: t.atCut === true, ...(num(t.before) !== null ? { before: t.before } : {}), why: t.why, limit: t.limit } : null;
-  const rate = (x) => (x && typeof x === "object" && num(x.bitrate) !== null ? { bitrate: x.bitrate, ...Object.fromEntries(["rounds", "passes", "firstBytes", "limit"].filter((k) => num(x[k]) !== null).map((k) => [k, x[k]])), ...Object.fromEntries(["place", "by"].filter((k) => text(x[k]) !== null).map((k) => [k, x[k]])) } : null);
+  const rate = (x) => (x && typeof x === "object" && num(x.bitrate) !== null ? { bitrate: x.bitrate, ...Object.fromEntries(["rounds", "passes", "firstBytes", "limit", "sound"].filter((k) => num(x[k]) !== null).map((k) => [k, x[k]])), ...Object.fromEntries(["place", "by"].filter((k) => text(x[k]) !== null).map((k) => [k, x[k]])) } : null);
   // A file that cannot be measured as a video is said to be so, and given
   // as formats.json gave it.
   const note = measured ? null : `${escaped(file)}, kept from an earlier run, could not be measured: ${why || "it has no video stream"}. It is listed as before and fails until a run measures it; give ${place.name} in --for to make it again.`;
@@ -863,7 +863,7 @@ async function reframed(video, options) {
           heldByPeak: made.held,
           twoPass: made.twoPass,
           raised: made.raised,
-          trimmed: job.trim,
+          trimmed: job.cuts[place.name],
           // When the cover was taken: the cover time, or near the file's
           // end for a file that ends before it.
           coverAt: made.coverAt,
