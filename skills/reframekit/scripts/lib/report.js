@@ -420,7 +420,7 @@ function formatsMarkdown(r, { modeNotes = [], next = null, program = "reframekit
     const len = L.seconds ? [L.seconds.min !== undefined ? `${L.seconds.min} s` : "", L.seconds.max !== undefined ? `${L.seconds.max} s` : ""].filter(Boolean).join(" to ") : "";
     const bytes = L.bytes ? `${L.bytes.min ? `${limitSize(L.bytes.min)} to ` : ""}${limitSize(L.bytes.max)}` : "";
     const fps = L.fps ? `${L.fps.min} to ${L.fps.max}` : "";
-    const other = [L.shape ? L.shape.what : "", L.videoBitrate ? `${L.videoBitrate.max / 1e6} Mb/s` : "", L.width ? `${L.width.max} px wide` : "", L.side ? `sides ${L.side.min} to ${L.side.max} px` : ""].filter(Boolean).join(", ");
+    const other = [L.shape ? L.shape.what : "", L.videoBitrate ? `${L.videoBitrate.max / 1e6} Mb/s` : "", L.width ? `${L.width.max} px wide` : "", L.side ? `sides ${L.side.min} to ${L.side.max} px` : "", L.pixels ? L.pixels.what : ""].filter(Boolean).join(", ");
     const sources = [...new Set(Object.values(L).map((x) => x && x.source).filter((k) => typeof k === "string" && Object.hasOwn(SOURCES, k)))];
     lines.push(`| ${f.label} | ${len || "none given"} | ${bytes || "none given"} | ${fps || "none given"} | ${other} | ${sources.map((k) => `[${SOURCES[k].name}](${SOURCES[k].url})`).join(", ") || "general checks only"} |`);
   }

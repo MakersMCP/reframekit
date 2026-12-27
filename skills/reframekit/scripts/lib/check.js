@@ -11,7 +11,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
 const { probe, measureLength, sameGiven, withGiven } = require("./ffmpeg");
-const { SOURCES, placeFor, parsePlaces, NAMES, PLACES, shapeOf, safeAreaFor } = require("./places");
+const { SOURCES, placeFor, parsePlaces, SOCIAL, PLACES, shapeOf, safeAreaFor } = require("./places");
 const { readCaptions, boxesFor } = require("./captions");
 const { slug, readJson, readText, marked, pathFrom, real, apart, unwritable, wayTo, reportWritten, makeMissing, removeMade, hold: holdFolder, letGo, into, through, reach, halfChanged, turn, WHY, LINK, LINKED, isLink } = require("./folder");
 const { layoutOf, cutText, strayText, MOST } = require("./mp4");
@@ -62,9 +62,10 @@ function checkFile(file, place, { info = null, layout = null } = {}) {
 
   // Shape and size.
   if (L.shape) {
-    const ok = (L.shape.minAspect === undefined || aspect >= L.shape.minAspect - 0.005) && (L.shape.maxAspect === undefined || aspect <= L.shape.maxAspect + 0.005);
+    const ok = L.shape.shapes ? L.shape.shapes.includes(ratio(w, h)) : (L.shape.minAspect === undefined || aspect >= L.shape.minAspect - 0.005) && (L.shape.maxAspect === undefined || aspect <= L.shape.maxAspect + 0.005);
     add("shape", ok ? "pass" : level(L.shape), L.shape.what, ratio(w, h), L.shape);
-  } else if (!place.custom) {
+  } else if (!place.custom && !place.width) add("shape", "info", "", ratio(w, h), null);
+  else if (!place.custom) {
     const want = place.width / place.height;
     const ok = Math.abs(aspect - want) / want < 0.01;
     add("shape", ok ? "pass" : "warn", ratio(place.width, place.height), ratio(w, h), null);
@@ -77,10 +78,15 @@ function checkFile(file, place, { info = null, layout = null } = {}) {
     const ok = w >= L.size.minWidth && h >= L.size.minHeight && w <= L.size.maxWidth && h <= L.size.maxHeight;
     add("size", ok ? "pass" : level(L.size), `${L.size.minWidth}x${L.size.minHeight} to ${L.size.maxWidth}x${L.size.maxHeight}`, `${w}x${h}`, L.size);
   }
+  if (L.pixels) {
+    const [short, long] = [Math.min(w, h), Math.max(w, h)];
+    const ok = short >= (L.pixels.shortMin || 0) && short <= (L.pixels.shortMax || Infinity) && long <= (L.pixels.longMax || Infinity);
+    add("size", ok ? "pass" : level(L.pixels), L.pixels.what, `${w}x${h}`, L.pixels);
+  }
   if (L.width) add("width", w <= L.width.max ? "pass" : level(L.width), `${L.width.max} px at most`, `${w} px`, L.width);
   if (place.custom) {
     if (place.width) add("size", w === place.width && h === place.height ? "pass" : "warn", `${place.width}x${place.height}`, `${w}x${h}`, null);
-  } else if (!L.side && !L.size && !L.width) add("size", w >= place.width * 0.66 || h >= place.height * 0.66 ? "pass" : "warn", `about ${place.width}x${place.height}`, `${w}x${h}`, null);
+  } else if (!L.side && !L.size && !L.width && !L.pixels) add("size", w >= place.width * 0.66 || h >= place.height * 0.66 ? "pass" : "warn", `about ${place.width}x${place.height}`, `${w}x${h}`, null);
   if (v.sar !== "1:1") add("square pixels", "warn", "1:1", v.sar, null);
   if (v.rotation) add("rotation", "warn", "none: the picture stored upright", `${v.rotation} degrees in the metadata`, null);
 
@@ -162,10 +168,11 @@ function checkCaptions(captions, place, duration, frame = null) {
   return { rows, outside };
 }
 
-// The places a lone file is checked against when --for is not given: the
-// named ones whose shape it has.
+// The places a lone file is checked against when --for is not given: those
+// of --for all whose shape it has. A shop's limits, as a listing's 5 to 15
+// seconds, are asked for by its name.
 function placesForShape(w, h) {
-  return NAMES.filter((name) => {
+  return SOCIAL.filter((name) => {
     const p = PLACES[name];
     return Math.abs(w / h - p.width / p.height) / (p.width / p.height) < 0.01;
   }).map(placeFor);

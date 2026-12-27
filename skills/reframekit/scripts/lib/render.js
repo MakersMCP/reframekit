@@ -88,7 +88,7 @@ function trimFor(place, { duration, shots, seconds, trim, fps, videoFps = fps })
   const lim = place.limits && place.limits.seconds;
   let max = Infinity;
   let why = null;
-  if (trim && lim && lim.max) {
+  if (trim && lim && lim.max && lim.hard) {
     max = lim.max;
     why = "place";
   }

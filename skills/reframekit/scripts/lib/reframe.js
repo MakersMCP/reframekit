@@ -21,7 +21,7 @@ const { checkFile, layoutOf } = require("./check");
 const { cutText } = require("./mp4");
 const { hold } = require("./media");
 const { formatsJson, formatsMarkdown, planMarkdown, nextParams, madeBefore, resizedText } = require("./report");
-const { parsePlaces, placeFor, PLACES, NAMES } = require("./places");
+const { parsePlaces, placeFor, sized, PLACES } = require("./places");
 const { slug, defaultOut, digestOf, handMade, claim, wayTo, sweep, undoneNotes, openStage, wayIn, sure, NEW, finishStage, drop, turn, printOf, printOfBytes, readGiven, sizeOf, folded, pathFrom, fromStart, SHEET, LOOKS, WHY, LINK } = require("./folder");
 const version = require("./version");
 const { parsed, whereItBreaks, toJson } = require("./json");
@@ -546,8 +546,19 @@ async function reframed(video, options) {
     throw new Error(`Cannot read ${video}: it is ${cutText(lay.cut)}. ${what}`);
   }
 
-  const places = options.places || parsePlaces(NAMES.join(","));
-  const shapes = shapesFor(places);
+  // A place that takes more than one shape gets its size from the picture's,
+  // without the black bars a video may be stored with: crop.json gives the
+  // picture, or the reading does (settle() below).
+  const asked = options.places || parsePlaces("all");
+  let places;
+  let shapes;
+  const settle = (width, height) => {
+    places = asked.map((p) => sized(p, { width, height }));
+    shapes = shapesFor(places);
+  };
+  const [, , wide, high] = args.crop && Array.isArray(args.crop.picture) ? args.crop.picture.map(Number) : [];
+  if (wide > 0 && high > 0) settle(wide, high);
+  else settle(found.video.displayWidth, found.video.displayHeight);
   // A video with no index is read from a copy (ffmpeg.js), and a video
   // that does not state its length is measured, a run that a signal stops
   // with the rest: the crop.json and the cuts given are checked against
@@ -660,7 +671,10 @@ async function reframed(video, options) {
       log(`Reading ${path.basename(video)} (${v.displayWidth}x${v.displayHeight}, ${info.duration.toFixed(2)} s)`);
       data = await read(info, work, dir);
       picture = data.picture || { x: 0, y: 0, w: v.displayWidth, h: v.displayHeight };
-      if (data.picture) notes.push(`Black bars were found around the picture; it is the ${picture.w}x${picture.h} inside them (crop.json's picture) that gets reframed.`);
+      if (data.picture) {
+        notes.push(`Black bars were found around the picture; it is the ${picture.w}x${picture.h} inside them (crop.json's picture) that gets reframed.`);
+        settle(picture.w, picture.h);
+      }
       data.picture = picture;
       shots = shotsOf(info.duration, cutsFrom({ given: cuts, timeline: timeline && !timeline.ignored ? timeline : null, steps: steps && !steps.ignored ? steps : null, found: data.cuts, dissolves: data.dissolves }));
       if (cuts) notes.push("The shots start where --cuts says, and only there: the cuts found in the picture were not used.");

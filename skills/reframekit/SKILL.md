@@ -1,6 +1,6 @@
 ---
 name: reframekit
-description: Make the versions of a finished video that each place takes, such as a launch film, a product demo, a screen recording or a clip from a video model going to TikTok, Reels, Shorts, the feeds, YouTube, X or LinkedIn. Writes 9:16, 4:5, 1:1 and 16:9 files with a crop that follows what moves in each shot, or the one person or thing you point at (or the whole picture on a blurred copy where a crop would cut too much), each cut at a shot change to the place's length, kept under its file size limit and set to -14 LUFS, with a cover, crop.json and sheet.png to check and move the windows, and a check of any file against a place's limits. Use it whenever a video has to go somewhere in another shape or within a place's limits, also when the picture has to stay on one player, the ball or whoever speaks.
+description: Make the versions of a finished video that each place takes, such as a launch film, a product demo, a screen recording or a clip from a video model going to TikTok, Reels, Shorts, the feeds, YouTube, X or LinkedIn, or to a product's page on Etsy, Shopify, eBay, Google Shopping, Amazon, Trendyol or TikTok Shop. Writes 9:16, 4:5, 1:1 and 16:9 files with a crop that follows what moves in each shot, or the one person or thing you point at (or the whole picture on a blurred copy where a crop would cut too much), each cut at a shot change to the place's length, kept under its file size limit and set to -14 LUFS, with a cover, crop.json and sheet.png to check and move the windows, and a check of any file against a place's limits. Use it whenever a video has to go somewhere in another shape or within a place's limits, also when the picture has to stay on one player, the ball or whoever speaks.
 ---
 
 # reframekit
@@ -27,7 +27,8 @@ reframekit reads files on the disk, so a video at an address is one to have as a
 
 `<skill>` is this skill's folder. The script needs Node 22 or newer and ffmpeg 4.4 or newer on the machine, in a build made with `--enable-gpl`, as Ubuntu's is; it installs nothing and needs no API key. Rendering is the slow part: a 20 second 1080p film takes about half a minute for all eight places on a fast machine, and a long video longer.
 
-- `for` takes tiktok, reels, shorts, youtube, x, linkedin, feed (4:5), square, all (the default) or a size such as 1080x1350, as text with commas between them or as a list.
+- `for` takes tiktok, reels, shorts, youtube, x, linkedin, feed (4:5), square, all of these (`all`, the default), pinterest, or a size such as 1080x1350, as text with commas between them or as a list.
+- For the video on a product's page `for` takes etsy, shopify, ebay, google-shopping (Merchant Center), amazon, trendyol and tiktok-shop, or `shops` for the seven. Etsy, Shopify, eBay and Amazon get the video in its own shape. Etsy takes 15 seconds at most and gets the video's first 15, so tell the user, and cut another part out first where that is the one to show. TikTok Shop takes 5 MB, so look at that file before it goes out.
 - `"mode": "pad"` shows every shot whole on a blurred copy of itself; `"mode": "fit"` keeps the picture's own shape and only fits each place's limits; `"mode": "center"` crops from the middle.
 - `"pad": "#0f172a"` puts padded pictures on a color, and `"brand"` with the path of an easybrandkit folder on the brand's page background.
 - `"seconds": 30` keeps at most 30 seconds in every file, cut at a shot change. `"no-trim": true` never cuts to a place's length.

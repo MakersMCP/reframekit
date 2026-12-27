@@ -4,7 +4,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const version = require("./lib/version");
-const { PLACES, NAMES, parsePlaces, shapeOf } = require("./lib/places");
+const { PLACES, NAMES, parsePlaces, shapeOf, shapeWords } = require("./lib/places");
 const { SECONDS_LIST, normHex } = require("./lib/hints");
 
 const USAGE = `Usage: reframekit <video> [options]
@@ -24,8 +24,11 @@ thing pointed at instead: a ball, a person, a product, a corner.
 
 Options:
   --for <places>     any of tiktok, reels, shorts, youtube, x, linkedin,
-                     feed, square, all, or a size such as 1080x1350, comma
-                     separated, 12 at most (default: all)
+                     feed, square, or all of these (the default); the shops
+                     etsy, shopify, ebay, google-shopping, amazon, trendyol,
+                     tiktok-shop, or all of them with shops; pinterest; or a
+                     size such as 1080x1350, comma separated, 12 at most.
+                     etsy, shopify, ebay and amazon keep the video's shape
   --mode <mode>      follow (default), center, pad (the whole picture on a
                      blurred copy or a color) or fit (keep the picture's
                      shape, only fit each place's limits)
@@ -617,7 +620,7 @@ function dryRunPlan(options) {
     notes: notes.map(escaped),
     mode: options.mode,
     pad: options.pad || (options.brand ? "brand" : "blur"),
-    places: options.places.map((p) => ({ name: p.name, width: p.width, height: p.height, seconds: p.limits && p.limits.seconds ? p.limits.seconds.max || null : null, bytes: p.limits && p.limits.bytes ? p.limits.bytes.max || null : null })),
+    places: options.places.map((p) => ({ name: p.name, width: p.width, height: p.height, ...(p.width ? {} : { shape: shapeWords(p) }), seconds: p.limits && p.limits.seconds ? p.limits.seconds.max || null : null, bytes: p.limits && p.limits.bytes ? p.limits.bytes.max || null : null })),
     seconds: options.seconds ?? null,
     trim: options.trim,
     lufs: options.lufs ?? -14,
@@ -639,9 +642,10 @@ function dryRunText(d) {
   } else {
     const looks = d.look || (d.mode === "follow" && !d.crop) ? ", look.png" : "";
     lines.push(`reframekit would ${d.command === "plan" ? "plan" : "reframe"} ${d.video} in ${d.out}${d.command === "plan" ? ` (crop.json, sheet.png${looks}${d.focus ? ", followed.png" : ""} and FORMATS.md)` : ""}:`);
+    const wide = Math.max(10, ...d.places.map((p) => p.name.length));
     for (const p of d.places) {
       const limits = [p.seconds ? `${p.seconds} s` : "", p.bytes ? limitSize(p.bytes) : ""].filter(Boolean).join(" and ");
-      lines.push(`  ${p.name.padEnd(10)} ${`${p.width}x${p.height}`}${limits ? `, at most ${limits}` : ""}`);
+      lines.push(`  ${p.name.padEnd(wide)} ${p.shape || `${p.width}x${p.height}`}${limits ? `, at most ${limits}` : ""}`);
     }
     const behind = d.pad === "blur" ? "a blurred copy" : d.pad === "brand" ? "the brand's background" : d.pad;
     lines.push(`  mode ${d.mode}, padded shots on ${behind}, loudness ${d.lufs} LUFS${d.seconds ? `, at most ${d.seconds} s` : ""}${d.trim ? "" : ", no cutting to length"}`);

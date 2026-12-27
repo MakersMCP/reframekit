@@ -9,11 +9,17 @@
 // A limit with `hard` is one the place refuses a file over; the others are
 // what it recommends, and a file that misses them is warned about, not
 // failed.
+//
+// A place that takes more than one shape has no size of its own: its file
+// keeps the video's shape as far as the place takes it (`own`), or gets
+// the nearest of the shapes it takes (`shapes`), once the video is read
+// (sized()).
 
 const { cut } = require("./params");
 
 const READ = "2026-11-07";
 const AGAIN = "2026-12-23";
+const SHOPS_READ = "2026-12-27";
 
 const SOURCES = {
   tiktok: {
@@ -70,11 +76,98 @@ const SOURCES = {
     url: "https://www.linkedin.com/help/linkedin/answer/a548372",
     read: AGAIN,
   },
+  etsy: {
+    name: "Etsy Help on listing videos",
+    title: "Etsy Help, how to add a video to your listing",
+    url: "https://help.etsy.com/hc/en-us/articles/360053206073",
+    read: SHOPS_READ,
+  },
+  etsyListing: {
+    name: "Etsy Help on making a listing",
+    title: "Etsy Help, how to create a listing",
+    url: "https://help.etsy.com/hc/en-us/articles/115015628707",
+    read: SHOPS_READ,
+  },
+  shopify: {
+    name: "Shopify Help on product media",
+    title: "Shopify Help Center, product media types",
+    url: "https://help.shopify.com/en/manual/products/product-media/product-media-types",
+    read: SHOPS_READ,
+  },
+  ebay: {
+    name: "eBay Help on listing videos",
+    title: "eBay Help, adding a video to your listing",
+    url: "https://www.ebay.com/help/selling/listings/creating-managing-listings/adding-video-listing?id=5272",
+    read: SHOPS_READ,
+  },
+  google: {
+    name: "Google's product data specification for videos",
+    title: "Google Merchant Center Help, video link",
+    url: "https://support.google.com/merchants/answer/15216925",
+    read: SHOPS_READ,
+  },
+  amazon: {
+    name: "Amazon on product videos",
+    title: "Sell on Amazon, how to add a product video to a listing",
+    url: "https://sell.amazon.com/blog/amazon-product-video",
+    read: SHOPS_READ,
+  },
+  trendyol: {
+    name: "Trendyol's page for sellers on videos",
+    title: "Trendyol Akademi, video merkezi (the page needs a browser to be read)",
+    url: "https://akademi.trendyol.com/satici-bilgi-merkezi/detay/video-merkezi",
+    read: SHOPS_READ,
+  },
+  trendyolApi: {
+    name: "Trendyol's developers' page on videos",
+    title: "Trendyol Developers, video service",
+    url: "https://developers.trendyol.com/v2.0/docs/video",
+    read: SHOPS_READ,
+  },
+  tiktokShop: {
+    name: "TikTok Shop's page on listings",
+    title: "TikTok Shop Seller University, product listing",
+    url: "https://seller-us.tiktok.com/university/essay?knowledge_id=7073362639816491",
+    read: SHOPS_READ,
+  },
+  tiktokShopApi: {
+    name: "TikTok Shop's API on a listing's video",
+    title: "TikTok Shop Partner Center, create product (the page needs a browser to be read)",
+    url: "https://partner.tiktokshop.com/docv2/page/6502fc8da57708028b42b18a",
+    read: SHOPS_READ,
+  },
+  pinterest: {
+    name: "Pinterest Help on Pin specs",
+    title: "Pinterest Help, review Pin specs",
+    url: "https://help.pinterest.com/en/article/review-pin-specs",
+    read: SHOPS_READ,
+  },
 };
 
 // Whose limit each page gives, as the notes name it: "the 300 MB
 // Instagram takes".
-const OWNERS = { tiktok: "TikTok", instagram: "Instagram", metaReels: "Instagram", shorts: "YouTube", youtube: "YouTube", youtubeLength: "YouTube", x: "X", xApi: "X", linkedin: "LinkedIn" };
+const OWNERS = {
+  tiktok: "TikTok",
+  instagram: "Instagram",
+  metaReels: "Instagram",
+  shorts: "YouTube",
+  youtube: "YouTube",
+  youtubeLength: "YouTube",
+  x: "X",
+  xApi: "X",
+  linkedin: "LinkedIn",
+  etsy: "Etsy",
+  etsyListing: "Etsy",
+  shopify: "Shopify",
+  ebay: "eBay",
+  google: "Google",
+  amazon: "Amazon",
+  trendyol: "Trendyol",
+  trendyolApi: "Trendyol",
+  tiktokShop: "TikTok Shop",
+  tiktokShopApi: "TikTok Shop",
+  pinterest: "Pinterest",
+};
 
 // A place's "300 MB" or "4 GB" is read as millions and billions of bytes,
 // the stricter reading, so a file that passes here passes either way.
@@ -187,9 +280,108 @@ const PLACES = {
     limits: {},
     note: "The 1:1 cut for any feed. No place's limits apply; it gets the general checks.",
   },
+  pinterest: {
+    label: "Pinterest",
+    width: 1080,
+    height: 1920,
+    limits: {
+      seconds: { min: 4, max: 300, hard: true, source: "pinterest" },
+      videoCodec: { allowed: ["h264", "hevc"], hard: true, source: "pinterest" },
+    },
+    safe: "pinterest",
+  },
+  // The shops: the video on a product's page. Where a shop names no shape,
+  // the file keeps the video's.
+  etsy: {
+    label: "Etsy",
+    own: { min: 1 / 2, max: 2 },
+    limits: {
+      seconds: { min: 5, max: 15, hard: true, source: "etsyListing", note: "One of Etsy's pages says 3 to 15 seconds and the other 5 to 15; the stricter one is kept." },
+      bytes: { max: 100 * MB, hard: true, source: "etsy" },
+      shape: { minAspect: 1 / 2, maxAspect: 2, hard: true, source: "etsy", what: "1:2 to 2:1" },
+      pixels: { shortMin: 500, hard: true, source: "etsy", what: "500 px at least on its short side" },
+      about: { source: "etsy", note: "The sound is taken out there, and a listing takes two videos." },
+    },
+    shop: true,
+  },
+  shopify: {
+    label: "Shopify",
+    own: {},
+    limits: {
+      seconds: { max: 600, hard: true, source: "shopify" },
+      bytes: { max: 1 * GB, hard: true, source: "shopify" },
+      pixels: { shortMax: 2160, longMax: 4096, hard: true, source: "shopify", what: "4096x2160 at most" },
+    },
+    shop: true,
+  },
+  ebay: {
+    label: "eBay",
+    own: {},
+    limits: {
+      seconds: { max: 60, source: "ebay", note: "The page says about one minute, and that shorter is better." },
+      bytes: { max: 150 * MB, hard: true, source: "ebay" },
+      pixels: { shortMax: 1080, longMax: 1920, hard: true, source: "ebay", what: "1080p at most" },
+      videoCodec: { allowed: ["h264"], hard: true, source: "ebay" },
+      about: { source: "ebay", note: "A listing takes one video, and none when it has variations." },
+    },
+    shop: true,
+  },
+  "google-shopping": {
+    label: "Google Shopping",
+    shapes: ["9:16", "16:9", "1:1"],
+    limits: {
+      seconds: { min: 6, max: 240, hard: true, source: "google" },
+      bytes: { max: 500 * MB, hard: true, source: "google" },
+      shape: { shapes: ["9:16", "16:9", "1:1"], hard: true, source: "google", what: "9:16, 16:9 or 1:1" },
+      pixels: { shortMin: 720, hard: true, source: "google", what: "720p at least" },
+      about: { source: "google", note: "No black bars may stand beside the picture. A shot shown whole here sits on a blurred copy of itself, unless --pad gives a color." },
+    },
+    shop: true,
+  },
+  amazon: {
+    label: "Amazon",
+    own: {},
+    limits: {
+      seconds: { min: 60, max: 720, source: "amazon", note: "The page gives 1 to 12 minutes, and says that the videos that sell best last 30 to 90 seconds." },
+      bytes: { max: 5 * GB, hard: true, source: "amazon" },
+      pixels: { shortMax: 1080, longMax: 1920, hard: true, source: "amazon", what: "1080p at most" },
+    },
+    shop: true,
+  },
+  trendyol: {
+    label: "Trendyol",
+    width: 1080,
+    height: 1920,
+    limits: {
+      seconds: { min: 8, max: 60, hard: true, source: "trendyol", note: "Its page for developers says up to 120 seconds; the stricter page for sellers is kept." },
+      bytes: { max: 500 * MB, hard: true, source: "trendyolApi" },
+      about: { source: "trendyol", note: "It asks for an upright video, as the app shows it; a product takes one." },
+    },
+    shop: true,
+  },
+  "tiktok-shop": {
+    label: "TikTok Shop",
+    width: 1080,
+    height: 1080,
+    limits: {
+      seconds: { min: 20, max: 60, source: "tiktokShopApi", note: "The 20 to 60 seconds and the square shape are what it recommends." },
+      bytes: { max: 5 * MB, hard: true, source: "tiktokShop" },
+      pixels: { shortMin: 720, source: "tiktokShopApi", what: "720p at least" },
+      about: { source: "tiktokShop", note: "A listing takes one video." },
+    },
+    shop: true,
+  },
 };
 
 const NAMES = Object.keys(PLACES);
+// What `shops` asks for, and `all`, which is what a run makes that names no
+// place: the places a person posts to, as it was before the shops came in.
+const SHOPS = NAMES.filter((name) => PLACES[name].shop);
+const SOCIAL = NAMES.slice(0, NAMES.indexOf("square") + 1);
+
+// Shapes near one of these are named as it.
+const SHAPES = [["9:16", 9 / 16], ["16:9", 16 / 9], ["4:5", 4 / 5], ["1:1", 1], ["4:3", 4 / 3], ["3:4", 3 / 4], ["2:3", 2 / 3], ["3:2", 3 / 2], ["21:9", 64 / 27]];
+const NEAR = 0.005;
 
 // A shape as its smallest ratio: 1080x1920 is 9:16.
 function shapeOf(width, height) {
@@ -198,11 +390,37 @@ function shapeOf(width, height) {
   const w = width / g;
   const h = height / g;
   // Near shapes are named as the shape they are close to.
-  for (const [name, ratio] of [["9:16", 9 / 16], ["16:9", 16 / 9], ["4:5", 4 / 5], ["1:1", 1], ["4:3", 4 / 3], ["3:4", 3 / 4], ["2:3", 2 / 3], ["3:2", 3 / 2], ["21:9", 64 / 27]]) {
-    if (Math.abs(width / height - ratio) / ratio < 0.005) return name;
+  for (const [name, ratio] of SHAPES) {
+    if (Math.abs(width / height - ratio) / ratio < NEAR) return name;
   }
   return w <= 64 && h <= 64 ? `${w}:${h}` : `${(width / height).toFixed(3)}:1`;
 }
+
+// The size of a file for a place that has none of its own, from the size the
+// video is shown at: 1080 px on its short side and at most 1920 on its long
+// one, in the video's shape held to what the place takes, or in the nearest
+// of the place's shapes, a shape twice as wide being as far as one half as
+// wide. A video near a shape that has a name gets that shape, as two files
+// of one shape are one encode.
+const SHORT = 1080;
+const LONG = 1920;
+function sized(place, { width, height }) {
+  if (place.width || (!place.own && !place.shapes)) return place;
+  const is = width / height;
+  const far = (ratio) => Math.abs(Math.log(ratio / is));
+  let ratio;
+  if (place.shapes) ratio = SHAPES.filter(([name]) => place.shapes.includes(name)).map(([, r]) => r).reduce((best, r) => (far(r) < far(best) - 1e-9 ? r : best));
+  else {
+    const near = SHAPES.find(([, r]) => Math.abs(is - r) / r < NEAR);
+    ratio = Math.min(place.own.max || 4, Math.max(place.own.min || 1 / 4, near ? near[1] : is));
+  }
+  const short = Math.min(SHORT, ratio > 1 ? LONG / ratio : LONG * ratio);
+  const even = (n) => 2 * Math.round(n / 2);
+  return { ...place, width: even(ratio > 1 ? short * ratio : short), height: even(ratio > 1 ? short : short / ratio) };
+}
+
+// What a place without a size of its own says of it before the video is read.
+const shapeWords = (place) => (place.width ? `${place.width}x${place.height}` : place.shapes ? `the nearest of ${place.shapes.join(", ")}` : "the video's shape");
 
 // At most this many places in one run: each is an encode of its own.
 const MAX_PLACES = 12;
@@ -226,15 +444,15 @@ function parsePlaces(text) {
   };
   for (const item of items) {
     let place;
-    if (item === "all") {
-      for (const name of NAMES) add(placeFor(name));
+    if (item === "all" || item === "shops") {
+      for (const name of item === "all" ? SOCIAL : SHOPS) add(placeFor(name));
       continue;
     }
     // Only the places' own names: constructor or __proto__ is no place.
     if (Object.hasOwn(PLACES, item)) place = placeFor(item);
     else {
       const m = /^(\d{2,5})x(\d{2,5})$/.exec(item);
-      if (!m) throw new Error(`--for does not know ${cut(item)}. It takes ${NAMES.join(", ")}, all, or a size such as 1080x1350`);
+      if (!m) throw new Error(`--for does not know ${cut(item)}. It takes ${NAMES.join(", ")}, all, shops, or a size such as 1080x1350`);
       const width = Number(m[1]);
       const height = Number(m[2]);
       if (width % 2 || height % 2) throw new Error(`--for ${item}: width and height must be even, as H.264 in 4:2:0 needs`);
@@ -250,21 +468,35 @@ function parsePlaces(text) {
 
 function placeFor(name) {
   const p = PLACES[name];
-  return { name, label: p.label, width: p.width, height: p.height, limits: p.limits, safe: p.safe || null, note: p.note || null, custom: false };
+  return {
+    name,
+    label: p.label,
+    width: p.width || null,
+    height: p.height || null,
+    ...(p.own ? { own: p.own } : p.shapes ? { shapes: p.shapes } : {}),
+    limits: p.limits,
+    safe: p.safe || null,
+    shop: Boolean(p.shop),
+    note: p.note || null,
+    custom: false,
+  };
 }
 
 // The safe area for text, as shares of the frame, where a place publishes
-// one. Meta's guide for Reels ads is the only one with numbers; TikTok
-// publishes template files and YouTube nothing, so for their 9:16 feeds
-// the same margins stand in, and the check says so.
+// one: Meta's guide for Reels ads, and Pinterest's page, whose 270, 65, 195
+// and 790 px are of a frame 1080 by 1920. TikTok publishes template files
+// and YouTube nothing, so for their 9:16 feeds Meta's margins stand in, and
+// the check says so. A shop's page lays nothing over a listing's video that
+// it writes about.
 const SAFE = {
   metaReels: { top: 0.14, bottom: 0.35, left: 0.06, right: 0.06, source: "metaReels" },
+  pinterest: { top: 270 / 1920, bottom: 790 / 1920, left: 65 / 1080, right: 195 / 1080, source: "pinterest" },
 };
 
 function safeAreaFor(place) {
   if (place.safe && Object.hasOwn(SAFE, place.safe)) return { ...SAFE[place.safe], standIn: false };
-  if (!place.custom && place.width * 16 === place.height * 9) return { ...SAFE.metaReels, standIn: true };
+  if (!place.custom && !place.shop && place.width && place.width * 16 === place.height * 9) return { ...SAFE.metaReels, standIn: true };
   return null;
 }
 
-module.exports = { PLACES, NAMES, SOURCES, OWNERS, SAFE, READ, MAX_PLACES, parsePlaces, placeFor, shapeOf, safeAreaFor };
+module.exports = { PLACES, NAMES, SOCIAL, SHOPS, SOURCES, OWNERS, SAFE, READ, MAX_PLACES, parsePlaces, placeFor, sized, shapeWords, shapeOf, safeAreaFor };

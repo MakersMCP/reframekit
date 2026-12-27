@@ -2,7 +2,7 @@
 
 # reframekit
 
-Turn one finished video into the version each place takes: 9:16 for TikTok, Reels and Shorts, 4:5 for the feeds, 1:1, and 16:9 for YouTube, X and LinkedIn. In each shot the crop follows what moves, or the one thing you point at; a shot whose action or words are wider than the crop is shown whole on a blurred copy of itself instead. Every file is cut at a shot change to the place's length, kept under its file size limit and set to -14 LUFS, and gets a cover.
+Turn one finished video into the version each place takes: 9:16 for TikTok, Reels and Shorts, 4:5 for the feeds, 1:1, 16:9 for YouTube, X and LinkedIn, and what Etsy, Shopify, eBay, Google Shopping, Amazon, Trendyol and TikTok Shop take on a product's page. In each shot the crop follows what moves, or the one thing you point at; a shot whose action or words are wider than the crop is shown whole on a blurred copy of itself instead. Every file is cut at a shot change to the place's length, kept under its file size limit and set to -14 LUFS, and gets a cover.
 
 ```json
 {"video": "film.mp4"}
@@ -16,7 +16,7 @@ The parameters go as one JSON object in a file, here job.json, which `--params-o
 
 ![One launch film in 16:9, 9:16, 4:5 and 1:1: the title shot padded, the logo shot cropped](.github/assets/formats.jpg)
 
-A video is made in one shape and every place wants another. A crop from the middle cuts off whatever is not in the middle, a 16:9 film on TikTok shrinks to a band across the screen, a three minute cut is too long for X, and each app has its own limits for length, size and frame rate. reframekit reads the video once, finds its shots and where things move in each one, and plans a window for every shot and shape. It draws them all on `sheet.png` and writes them to `crop.json`, so you or your agent can look before anything renders and move a window that misses. Then it renders each place's file and checks it against the limits the place publishes.
+A video is made in one shape and every place wants another. A crop from the middle cuts off whatever is not in the middle, a 16:9 film on TikTok shrinks to a band across the screen, a three minute cut is too long for X, a shop may take 15 seconds or 5 MB, and each app has its own limits for length, size and frame rate. reframekit reads the video once, finds its shots and where things move in each one, and plans a window for every shot and shape. It draws them all on `sheet.png` and writes them to `crop.json`, so you or your agent can look before anything renders and move a window that misses. Then it renders each place's file and checks it against the limits the place publishes.
 
 By itself the crop follows motion, not faces. Nothing in it recognizes people or objects, so look at `sheet.png` before the files go out. When the picture should stay on one player, on the ball or on whoever speaks, [point at it](#follow-one-thing).
 
@@ -80,8 +80,23 @@ reframekit-film/
 | LinkedIn | 1920x1080 | 3 s to 15 min | 75 KB to 5 GB | [LinkedIn Help](https://www.linkedin.com/help/linkedin/answer/a548372) |
 | Feeds (4:5) | 1080x1350 | as Reels | as Reels | Instagram's limits, the strictest of the feeds |
 | Square | 1080x1080 | | | general checks only |
+| Pinterest | 1080x1920 | 4 s to 5 min | | [Pinterest Help on Pin specs](https://help.pinterest.com/en/article/review-pin-specs) |
 
-Each page was read on 2026-11-07 or 2026-12-23, `FORMATS.md` gives the days of those a run used, and only a place's own pages count: guides on the web disagree. Where two of a place's pages disagree the stricter one is kept, as for X, whose API page gives 20 minutes. A MB is read as a million bytes and a GB as a billion, the stricter reading too. Frame rates, sizes, codecs and the MP4's layout are checked as well; `FORMATS.md` lists every limit with its page.
+And the shops, each for the video on a product's page. Where a shop's page names no shape, the file keeps the video's, 1080 px on its short side and at most 1920 px on its long one.
+
+| Shop | File | Length | File size | From |
+| --- | --- | --- | --- | --- |
+| Etsy | the video's shape, 1:2 to 2:1 | 5 to 15 s | 100 MB | [Etsy Help on listing videos](https://help.etsy.com/hc/en-us/articles/360053206073) and [on making a listing](https://help.etsy.com/hc/en-us/articles/115015628707) |
+| Shopify | the video's shape | 10 min | 1 GB | [Shopify Help on product media](https://help.shopify.com/en/manual/products/product-media/product-media-types) |
+| eBay | the video's shape | about 1 min, which it recommends | 150 MB | [eBay Help on listing videos](https://www.ebay.com/help/selling/listings/creating-managing-listings/adding-video-listing?id=5272) |
+| Google Shopping (Merchant Center) | the nearest of 9:16, 16:9 and 1:1 | 6 s to 4 min | 500 MB | [Google's product data specification for videos](https://support.google.com/merchants/answer/15216925) |
+| Amazon | the video's shape | 1 to 12 min, which it recommends | 5 GB | [Amazon on product videos](https://sell.amazon.com/blog/amazon-product-video) |
+| Trendyol | 1080x1920 | 8 to 60 s | 500 MB | [Trendyol's page for sellers on videos](https://akademi.trendyol.com/satici-bilgi-merkezi/detay/video-merkezi) |
+| TikTok Shop | 1080x1080 | 20 to 60 s, which it recommends | 5 MB | [TikTok Shop's page on listings](https://seller-us.tiktok.com/university/essay?knowledge_id=7073362639816491) |
+
+A video is not cut to a length a shop only recommends: its file keeps its length, and the check says so. `all`, which a run without `for` makes, stands for the first eight; `shops` stands for the seven shops; Pinterest is asked for by its name.
+
+Each page was read on 2026-11-07 or 2026-12-23 or 2026-12-27, `FORMATS.md` gives the days of those a run used, and only a place's own pages count: guides on the web disagree. Where two of a place's pages disagree the stricter one is kept, as for X, whose API page gives 20 minutes, and for Etsy, one of whose pages takes 3 seconds. A MB is read as a million bytes and a GB as a billion, the stricter reading too. Frame rates, sizes, codecs and the MP4's layout are checked as well; `FORMATS.md` lists every limit with its page.
 
 ## Use it with your agent
 
@@ -141,8 +156,11 @@ npx reframekit@latest --params - | --params-once <file> | --params <file>
 
 Options:
   --for <places>     any of tiktok, reels, shorts, youtube, x, linkedin,
-                     feed, square, all, or a size such as 1080x1350, comma
-                     separated, 12 at most (default: all)
+                     feed, square, or all of these (the default); the shops
+                     etsy, shopify, ebay, google-shopping, amazon, trendyol,
+                     tiktok-shop, or all of them with shops; pinterest; or a
+                     size such as 1080x1350, comma separated, 12 at most.
+                     etsy, shopify, ebay and amazon keep the video's shape
   --mode <mode>      follow (default), center, pad (the whole picture on a
                      blurred copy or a color) or fit (keep the picture's
                      shape, only fit each place's limits)
