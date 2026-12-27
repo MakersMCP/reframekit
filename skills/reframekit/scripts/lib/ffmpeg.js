@@ -109,8 +109,11 @@ const GPL_ONLY = new Set(["cropdetect", "eq"]);
 const lastLine = (text) => String(text || "").trim().split("\n").filter(Boolean).pop() || "";
 
 // Whether a signal, by its name or its number, is one that stops a run
-// (folder.js SIGNALS), as Ctrl-C and whatever runs the kit send.
-const stops = (signal) => (typeof signal === "number" ? Object.values(SIGNALS).includes(signal) : Object.hasOwn(SIGNALS, String(signal || "")));
+// (folder.js SIGNALS), as Ctrl-C and whatever runs the kit send. SIGXCPU is
+// none here: the limit on processor time is each process's own, so an ffmpeg
+// that it ends has failed, and the run goes on to say so.
+const { SIGXCPU, ...STOPS } = SIGNALS;
+const stops = (signal) => (typeof signal === "number" ? Object.values(STOPS).includes(signal) : Object.hasOwn(STOPS, String(signal || "")));
 
 // When a run of ffmpeg or ffprobe last ended as a signal that stops a run
 // can end it: by that signal, or by one it caught, after which ffmpeg ends

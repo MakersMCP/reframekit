@@ -698,7 +698,7 @@ async function reframed(video, options) {
       }
     }
     log("Drawing sheet.png");
-    const title = sheetTitle(path.basename(video), v, info.duration, shots.length);
+    const title = (room) => sheetTitle(path.basename(video), v, info.duration, shots.length, room);
     const sheets = await drawSheets({ info, picture, shots, shapes, work, title, held: held ? held.from : null, times });
     for (const s of sheets.pages) fs.writeFileSync(path.join(sure(stage), s.file), s.png, NEW);
     const sheetFiles = sheets.pages.map((s) => s.file);

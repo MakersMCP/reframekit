@@ -147,6 +147,12 @@ Z ##### ....# ...#. ..#.. .#... #.... #####
 ' ..#.. ..#.. .#... ..... ..... ..... .....
 ? .###. #...# ....# ...#. ..#.. ..... ..#..
 _ ..... ..... ..... ..... ..... ..... #####
+& .##.. #..#. #.#.. .#... #.#.# #..#. .##.#
+! ..#.. ..#.. ..#.. ..#.. ..#.. ..... ..#..
+# .#.#. .#.#. ##### .#.#. ##### .#.#. .#.#.
+@ .###. #...# #.### #.#.# #.##. #.... .###.
+~ ..... ..... .#... #.#.# ...#. ..... .....
+| ..#.. ..#.. ..#.. ..#.. ..#.. ..#.. ..#..
 `;
 
 const FONT = { " ": Array(7).fill(".....") };
@@ -213,10 +219,12 @@ const SINGLE_PAIR = /(?:(?<![A-Z0-9])'|'(?=\0))([^']*(?:(?<=[A-Z0-9])'(?=[A-Z0-9
 // pairs of quotes, as "Kids'" behind it would make one with it.
 const POSSESSIVE = /(?<=\0)'S(?![A-Z0-9'\0])/g;
 const TIED = /(?<=\0)'[A-Z]{0,5}(?![A-Z0-9])|(?<![A-Z0-9])[A-Z]{0,2}'(?=\0)/g;
+// The # or @ of a tag or an account whose name is left out.
+const TAG = /[#@](?=\0)/g;
 // The blanks and signs that part words, without the brackets and quotes, which
 // belong to the words inside of them.
-const BETWEEN = "[ _.,:+=/-]*";
-const INSIDE = `[ _.,:+=/${GAP}-]*`;
+const BETWEEN = "[ _.,:+=/&!~|-]*";
+const INSIDE = `[ _.,:+=/&!~|${GAP}-]*`;
 const EMPTY_PAIR = new RegExp(["()", "<>", "“”"].map(([open, close]) => `\\${open}${INSIDE}${GAP}${INSIDE}\\${close}`).join("|"), "g");
 const GAPS = new RegExp(`(${BETWEEN})${GAP}(?:${INSIDE}${GAP})?(${BETWEEN})`, "g");
 const OPENS = ["(", "<", "“", undefined];
@@ -238,8 +246,9 @@ function withoutEmptyPairs(text) {
 
 // A file's name for a title, in the font's letters. Those it has no shape for
 // are left out, and the blanks and signs round them made one: "tour - 金色 -
-// teaser.mp4" is "TOUR - TEASER.MP4". A name of which no letter and no digit
-// is left before its extension is "".
+// teaser.mp4" is "TOUR - TEASER.MP4", and a "!" keeps a blank behind it, which
+// Chinese and Japanese are written without. A name of which no letter and no
+// digit is left before its extension is "".
 function drawnName(name) {
   const letters = withGaps(name);
   if (!letters.includes(GAP)) return bare(name);
@@ -249,11 +258,12 @@ function drawnName(name) {
     .replace(POSSESSIVE, "")
     .replace(DOUBLE_PAIR, "“$1”")
     .replace(SINGLE_PAIR, "“$1”")
-    .replace(TIED, "");
+    .replace(TIED, "")
+    .replace(TAG, "");
   const stem = withoutEmptyPairs(paired)
     .replace(GAPS, (all, before, after, at, whole) => {
       const outermost = OPENS.includes(whole[at - 1]) || CLOSES.includes(whole[at + all.length]);
-      return outermost ? "" : before || after || " ";
+      return outermost ? "" : (before || after || " ").replace(/!$/, "! ");
     })
     .replace(/[“”"]/g, "'");
   return /[A-Z0-9]/.test(stem) ? stem + extension : "";

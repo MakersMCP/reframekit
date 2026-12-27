@@ -12,7 +12,7 @@ const { canvas, bare, drawnName } = require("../skills/reframekit/scripts/lib/dr
 const { cutTitle, sheetTitle, followedTitle } = require("../skills/reframekit/scripts/lib/sheet");
 const { fixture, runParams, outDir, dir } = require("./helpers");
 
-const PLAIN = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 .:-+/()%,=><'?_";
+const PLAIN = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 .:-+/()%,=><'?_&!#@~|";
 
 // The pixels of a text on a canvas of its own.
 function drawn(text) {
@@ -58,7 +58,7 @@ test("every letter with an accent and every dash and quote is drawn as the plain
 test("a name of plain letters and signs is drawn as it is", () => {
   assert.equal(bare(PLAIN), PLAIN);
   assert.equal(bare(PLAIN.toLowerCase()), PLAIN);
-  for (const name of ["launch film_v2 (final).mp4", "  two  blanks .mov", "--- .mp4", ".mp4", "_", "a - (b) 100%.mp4", "what?.webm", "1.2.3", "'(<", "()  <> ().mp4"]) assert.equal(drawnName(name), name.toUpperCase());
+  for (const name of ["launch film_v2 (final).mp4", "  two  blanks .mov", "--- .mp4", ".mp4", "_", "a - (b) 100%.mp4", "what?.webm", "Rock & Roll #2.mp4", "wow! ~ @acme | final.mp4", "1.2.3", "'(<", "()  <> ().mp4"]) assert.equal(drawnName(name), name.toUpperCase());
 });
 
 test("letters of a name that cannot be drawn are left out, with the blanks and signs round them made one", () => {
@@ -70,8 +70,17 @@ test("letters of a name that cannot be drawn are left out, with the blanks and s
     ["tanıtım_金色_filmi.mp4", "TANITIM_FILMI.MP4"],
     ["tanıtım, 金色 filmi.mp4", "TANITIM, FILMI.MP4"],
     ["CM金色Tokyo.mov", "CM TOKYO.MOV"],
-    ["Rock & Roll.mp4", "ROCK ROLL.MP4"],
-    ["Party 🎉🎊 time!.mp4", "PARTY TIME.MP4"],
+    ["Party 🎉🎊 time!.mp4", "PARTY TIME!.MP4"],
+    ["tour | 金色 | teaser.mp4", "TOUR | TEASER.MP4"],
+    ["金色 & Roll！.mp4", "ROLL!.MP4"],
+    ["金色！新品 demo #金色 @金色 2.mp4", "DEMO 2.MP4"],
+    ["金色～木 @acme #2.mp4", "@ACME #2.MP4"],
+    // A "!" ends what was said: the next word keeps its blank, also where the
+    // name was written without one, as Chinese and Japanese are.
+    ["Sale！夏物2027.mp4", "SALE! 2027.MP4"],
+    ["Wow!金色 teaser.mp4", "WOW! TEASER.MP4"],
+    ["CM金色!Tokyo.mov", "CM! TOKYO.MOV"],
+    ["demo! 金色! end.mp4", "DEMO! END.MP4"],
     ["teaser (金色).mp4", "TEASER.MP4"],
     ["teaser (金色 & 木) 2.mp4", "TEASER 2.MP4"],
     ["teaser 「金色」 2.mp4", "TEASER 2.MP4"],
@@ -89,7 +98,7 @@ test("letters of a name that cannot be drawn are left out, with the blanks and s
     assert.equal(drawnName(name), plain, name);
     assert.equal(drawnName(name.normalize("NFD")), plain, `${name}, apart`);
   }
-  for (const name of ["金色の夜明け.mp4", "“金色”.mp4", "李’s.mp4", "“(金)”.mp4", "مخبز الورد.mp4", "Αθήνα.mp4", "Москва - (весна).mov", "ไทย.mp4", "서울.webm", "🎉.mp4", "!!!.mp4", "金"]) assert.equal(drawnName(name), "", name);
+  for (const name of ["金色の夜明け.mp4", "“金色”.mp4", "李’s.mp4", "“(金)”.mp4", "مخبز الورد.mp4", "Αθήνα.mp4", "Москва - (весна).mov", "ไทย.mp4", "서울.webm", "🎉.mp4", "金 & 木!.mp4", "#金.mp4", "金"]) assert.equal(drawnName(name), "", name);
 });
 
 test("quotes and apostrophes beside letters that are left out read right", () => {
@@ -133,7 +142,7 @@ test("a title is cut by the letters that are drawn, and long names cost no time"
   assert.equal(cutTitle("a".repeat(40), 30 * 18), "A".repeat(30));
   assert.equal(cutTitle("Launch film.mp4", 960), "LAUNCH FILM.MP4");
   const started = process.hrtime.bigint();
-  for (const part of ["- ", "(", "金-", "(金", "'", "-", "金'", "'金", "\"金", "a'a", "金'a", "' ", "“("]) drawnName(part.repeat(4000));
+  for (const part of ["- ", "(", "金-", "(金", "'", "-", "金'", "'金", "\"金", "a'a", "金'a", "' ", "“(", "& ", "!", "#金", "# "]) drawnName(part.repeat(4000));
   assert.ok(Number(process.hrtime.bigint() - started) / 1e6 < 2000);
 });
 
@@ -169,6 +178,16 @@ test("a title names the video, or stands well without its name", () => {
   assert.equal(sheetTitle("Doğuş 金色.mp4", video, 12.5, 3), "REFRAMEKIT  DOGUS.MP4  1920X1080  12.50 S  3 SHOTS");
   assert.equal(sheetTitle("launch.mp4", video, 4, 1), "REFRAMEKIT  LAUNCH.MP4  1920X1080  4.00 S  1 SHOT");
   assert.equal(sheetTitle("金色.mp4", video, 4, 1), "REFRAMEKIT  1920X1080  4.00 S  1 SHOT");
+  // Of a name with no room the end goes, and never the title's own end, up to
+  // where no letter of it is left.
+  const long = "Spring collection launch film for the shop windows.mp4";
+  const letters = (n) => sheetTitle(long, video, 12.5, 3, n * 18 + 17);
+  const whole = `REFRAMEKIT  ${long.toUpperCase()}  1920X1080  12.50 S  3 SHOTS`;
+  assert.equal(letters(whole.length), whole);
+  assert.equal(letters(whole.length - 1), "REFRAMEKIT  SPRING COLLECTION LAUNCH FILM FOR THE SHOP WINDOWS...  1920X1080  12.50 S  3 SHOTS");
+  assert.equal(letters(50), "REFRAMEKIT  SPRING...  1920X1080  12.50 S  3 SHOTS");
+  assert.equal(letters(45), "REFRAMEKIT  S...  1920X1080  12.50 S  3 SHOTS");
+  assert.equal(letters(44), "REFRAMEKIT  1920X1080  12.50 S  3 SHOTS");
   assert.equal(followedTitle("Doğuş.mp4"), "DOGUS.MP4");
   assert.equal(followedTitle("金色.mp4"), "REFRAMEKIT");
 });

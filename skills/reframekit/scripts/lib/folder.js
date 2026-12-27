@@ -1159,22 +1159,28 @@ let handlers = null;
 const dropped = [];
 
 // The signals that stop a run, by name, with their numbers: Ctrl-C, what
-// a supervisor or docker stop sends, a closed terminal, and Ctrl-Break on
-// Windows. ffmpeg.js counts only these as a stop of an ffmpeg or an
-// ffprobe.
-const SIGNALS = { SIGINT: 2, SIGTERM: 15, SIGHUP: 1, ...(process.platform === "win32" ? { SIGBREAK: 21 } : {}) };
+// a supervisor or docker stop sends, a closed terminal, Ctrl-\, and those a
+// supervisor, a timer or a limit on processor time sends; Ctrl-Break on
+// Windows. ffmpeg.js counts only these, but for that limit, as a stop of an
+// ffmpeg or an ffprobe.
+const STOPS = process.platform === "win32" ? ["SIGINT", "SIGTERM", "SIGHUP", "SIGBREAK"] : ["SIGINT", "SIGTERM", "SIGHUP", "SIGQUIT", "SIGUSR2", "SIGALRM", "SIGXCPU"];
+const SIGNALS = Object.fromEntries(STOPS.map((name) => [name, os.constants.signals[name]]));
+// Raised again, these would write the whole process to a core file: the run
+// ends with 128 and the signal's number instead.
+const CORE = new Set(["SIGQUIT", "SIGXCPU"]);
 
 // Stops every run (`stop` ends its ffmpeg runs) and removes what it was
 // putting together, when the process is stopped or ends any other way:
 // a signal, a closed terminal, an uncaught error. A signal then ends the
 // process by that signal, raised again once the handlers are gone, so
 // whatever started it sees the signal and not an exit code; where it does
-// not end a process, as on Windows, it exits with 128 and the signal's
-// number. `tell`, given by the program that runs the kit (reframekit.js),
-// says so first: it gets the signal and drop()'s word of each run
-// dropped. Its guard stays until the process ends, so a signal that comes
-// just after a run failed over it still finds it; without `tell`, as when
-// a run is used as a library, the guard goes with the last run.
+// not end a process, as on Windows, or would write a core file (CORE), it
+// exits with 128 and the signal's number. `tell`, given by the program that
+// runs the kit (reframekit.js), says so first: it gets the signal and
+// drop()'s word of each run dropped. Its guard stays until the process ends,
+// so a signal that comes just after a run failed over it still finds it;
+// without `tell`, as when a run is used as a library, the guard goes with the
+// last run.
 function guard(stop, tell = null) {
   if (handlers) {
     if (tell) Object.assign(handlers, { tell, stays: true });
@@ -1217,6 +1223,7 @@ function guard(stop, tell = null) {
       for (const signal of Object.keys(SIGNALS)) process.removeAllListeners(signal);
       process.removeListener("exit", clean);
       handlers = null;
+      if (CORE.has(name)) process.exit(128 + n);
       try {
         process.kill(process.pid, name);
       } catch {

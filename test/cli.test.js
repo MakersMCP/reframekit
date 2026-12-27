@@ -961,7 +961,7 @@ test("an ffmpeg or an ffprobe that does not answer is named with why it did not"
   // or the system's kill when memory runs out, is not.
   const ended = (signal) => unanswered("ffprobe", { signal, status: null }, 120_000, "while it read film.mp4");
   assert.deepEqual([ended("SIGTERM").message, ended("SIGTERM").stopped], ["ffprobe was stopped (SIGTERM) while it read film.mp4", "SIGTERM"]);
-  assert.deepEqual([ended("SIGINT").stopped, ended("SIGHUP").stopped], ["SIGINT", "SIGHUP"]);
+  for (const signal of ["SIGINT", "SIGHUP", "SIGQUIT", "SIGUSR2", "SIGALRM"]) assert.equal(ended(signal).stopped, signal);
   assert.deepEqual([ended("SIGSEGV").message, ended("SIGSEGV").stopped], ["ffprobe crashed (SIGSEGV) while it read film.mp4", undefined]);
   assert.deepEqual([ended("SIGABRT").message, ended("SIGBUS").message], ["ffprobe crashed (SIGABRT) while it read film.mp4", "ffprobe crashed (SIGBUS) while it read film.mp4"]);
   assert.deepEqual([ended("SIGKILL").message, ended("SIGKILL").stopped], ["ffprobe was killed (SIGKILL) while it read film.mp4, as when the machine runs out of memory", undefined]);
@@ -1786,6 +1786,29 @@ test("a run stopped half way stops its ffmpeg, leaves no folder behind, says so 
     assert.ok(!fs.existsSync(out), `${name}: ${out} is still there`);
   }
   assert.deepEqual(fs.readdirSync(dir).filter((n) => n.startsWith(".reframekit-")), []);
+});
+
+// SIGQUIT and SIGXCPU would write the process to a core file, so a run ends
+// with their exit code; it ended at once and left its hidden folder.
+test("Ctrl-\\ and the signals of a supervisor, a timer or a limit on processor time stop a run and a check as Ctrl-C does", { skip: process.platform === "win32" }, async () => {
+  const { signals } = require("node:os").constants;
+  const ends = { SIGQUIT: [128 + signals.SIGQUIT, null], SIGXCPU: [128 + signals.SIGXCPU, null], SIGUSR2: [null, "SIGUSR2"], SIGALRM: [null, "SIGALRM"] };
+  for (const [signal, ended] of Object.entries(ends)) {
+    const out = outDir(`stopped-${signal}`);
+    const r = await stopWhileEncoding([fixture("twoShots"), "--for", "tiktok,youtube", "--json"], out, { signal, group: signal === "SIGQUIT" });
+    const said = `stopped by ${signal}, so ${out} is as it was`;
+    assert.deepEqual([r.code, r.signal], ended, `${signal}: ${r.stderr}`);
+    assert.equal(r.stderr, `reframekit: ${said}\n`, signal);
+    assert.equal(r.stdout, `${JSON.stringify({ ok: false, error: said })}\n`, signal);
+    assert.ok(!fs.existsSync(out), `${out} is still there`);
+  }
+  // Ctrl-\ reaches the ffprobe that reads a file too, which is never taken
+  // for a file that cannot be read.
+  const out = outDir("check-quit");
+  assert.equal(cli([fixture("twoShots"), "--for", "180x320", "--plan", "--out", out]).status, 0);
+  const slow = slowProbe("check-quit", "*-show_format*");
+  const r = await stopWhileProbing([fixture("twoShots"), "--for", "180x180", "--plan", "--out", out], slow, { signal: "SIGQUIT" });
+  assert.deepEqual([r.code, r.signal, r.stderr], [...ends.SIGQUIT, "reframekit: stopped by SIGQUIT, so nothing was written\n"]);
 });
 
 test("a run whose ffmpeg the signal stops a moment before the run hears it, as a process group stopped while node is busy, says it was stopped and ends by that signal, not that ffmpeg failed: the first ffmpeg after Encoding is said, and the one that encodes the picture, once it catches the signal itself", { skip: process.platform !== "linux" || (spawnSync("sh", ["-c", "command -v pgrep"]).status !== 0 && "pgrep is not on this system") }, async () => {

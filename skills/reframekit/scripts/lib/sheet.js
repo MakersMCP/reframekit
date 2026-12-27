@@ -143,24 +143,33 @@ function windowLabel(win) {
 // The titles of the pages, with the video's name as far as the small letters
 // can draw it (draw.js drawnName()). A sheet of a video whose name they
 // cannot draw at all goes without it, and followed.png has the kit's there.
-function sheetTitle(name, video, duration, shots) {
+// Where a sheet's title is longer than `room` pixels, its name loses its end,
+// "SPRING COLL...", and the size, the length and the shots stay.
+function sheetTitle(name, video, duration, shots, room = Infinity) {
   const size = `${video.displayWidth}X${video.displayHeight}`;
-  return ["REFRAMEKIT", drawnName(name), size, `${duration.toFixed(2)} S`, `${shots} SHOT${shots === 1 ? "" : "S"}`].filter(Boolean).join("  ");
+  const titled = (called) => ["REFRAMEKIT", called, size, `${duration.toFixed(2)} S`, `${shots} SHOT${shots === 1 ? "" : "S"}`].filter(Boolean).join("  ");
+  const whole = drawnName(name);
+  const over = titled(whole).length - lettersIn(room);
+  if (over <= 0) return titled(whole);
+  const start = whole.slice(0, Math.max(0, whole.length - over - 3)).trimEnd();
+  return titled(start && `${start}...`);
 }
 
 const followedTitle = (name) => drawnName(name) || "REFRAMEKIT";
 
-// As much of a title as `room` pixels hold, counted in the letters that are
-// drawn, 18 pixels each, as an Æ is two of them.
+// How many letters of a title `room` pixels hold, 18 pixels each, and as much
+// of one as they do, counted in the letters that are drawn, as an Æ is two.
 const TITLE_SCALE = 3;
-const cutTitle = (title, room) => Array.from(bare(title)).slice(0, Math.floor(room / (6 * TITLE_SCALE))).join("");
+const lettersIn = (room) => Math.floor(room / (6 * TITLE_SCALE));
+const cutTitle = (title, room) => Array.from(bare(title)).slice(0, lettersIn(room)).join("");
 
 // Draws the sheets, one page at a time, fetching only that page's frames.
 // `held` is the moment the picture ends at, when it ends before the sound
 // and a file that runs that far holds its last frame from there
 // (reframe.js): a moment past it shows that frame, marked HELD. `times` are
 // when the video's frames are shown, where some may stand (ffmpeg.js
-// onShow()). Returns { pages: [{ file, png,
+// onShow()). `title` gives the title for a page with so many pixels for it
+// (sheetTitle()). Returns { pages: [{ file, png,
 // shots: [first, last] }], drawn, note }: the shots drawn, and what the
 // sheets leave out, if anything.
 async function drawSheets({ info, picture, shots: all, shapes, work, title, held = null, times = null }) {
@@ -242,7 +251,7 @@ async function drawSheets({ info, picture, shots: all, shapes, work, title, held
     const cellH = many ? 26 + th + 22 : 30 + th + 22;
     const height = head + Math.ceil(rows.length / perRow) * cellH + 40;
     const c = canvas(width, height, INK.ground);
-    c.text(pad, 22, cutTitle(title, width - 2 * pad), INK.text, TITLE_SCALE);
+    c.text(pad, 22, cutTitle(title(width - 2 * pad), width - 2 * pad), INK.text, TITLE_SCALE);
     // The legend: one color per shape.
     let lx = pad;
     for (const [j, key] of keys.entries()) {
