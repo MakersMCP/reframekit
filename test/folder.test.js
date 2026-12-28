@@ -599,6 +599,32 @@ test("two files whose ids differ only past 2^53, as NTFS ids do, are two files",
   }
 });
 
+// So Node 22.12 to 22.16, 24.0 and 24.1 look at a file on Windows 11: by its own
+// name it has no disk, by a link to it it has one.
+test("a file reached by a link is the file it leads to on Windows where a look by its own name gives no disk, and another file is not", () => {
+  const { idOf } = require("../skills/reframekit/scripts/lib/folder");
+  const base = outDir("one-by-link");
+  fs.mkdirSync(base, { recursive: true });
+  const [own, other, link] = ["square.mp4", "other.mp4", "link.mp4"].map((name) => path.join(base, name));
+  for (const file of [own, other]) fs.writeFileSync(file, "x");
+  fs.symlinkSync(own, link);
+  const { statSync } = fs;
+  const platform = Object.getOwnPropertyDescriptor(process, "platform");
+  fs.statSync = (at, ...rest) => {
+    const s = statSync(at, ...rest);
+    return s && typeof s.dev === "bigint" && !fs.lstatSync(at).isSymbolicLink() ? Object.assign(s, { dev: 0n }) : s;
+  };
+  Object.defineProperty(process, "platform", { ...platform, value: "win32" });
+  try {
+    assert.equal(idOf(link), idOf(own));
+    assert.notEqual(idOf(link), idOf(other));
+    assert.equal(idOf(path.join(base, "none.mp4")), null);
+  } finally {
+    fs.statSync = statSync;
+    Object.defineProperty(process, "platform", platform);
+  }
+});
+
 test("a stopped run names its folder and the hidden folder it left from ./ when they are relative, so a folder named like an option, as -x, reads as a path there, and one given from ../ or by its whole path as it was given", () => {
   const { stoppedText } = require("../skills/reframekit/scripts/reframekit");
   const base = outDir("stopped-names");

@@ -1043,10 +1043,12 @@ const folded = (name) => String(name).replace(/\p{Default_Ignorable_Code_Point}/
 // A file by what the disk says it is, so one file named two ways (in
 // other letters, through a link) is one. Read as BigInt: an NTFS file id
 // keeps a sequence number in its top bits, past what a JavaScript number
-// holds exactly, and two files would then share an id.
+// holds exactly, and two files would then share an id. On Windows it is looked
+// at by its real path: Node 22.12 to 22.16, 24.0 and 24.1 give a file's disk
+// there by a link to it, and none by its own name.
 const idOf = (file) => {
   try {
-    const st = fs.statSync(file, { bigint: true });
+    const st = fs.statSync(process.platform === "win32" ? real(file) : file, { bigint: true });
     return `${st.dev}:${st.ino}`;
   } catch {
     return null;
