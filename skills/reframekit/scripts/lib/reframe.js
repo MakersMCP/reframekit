@@ -690,6 +690,10 @@ async function reframed(video, options) {
       }
       cover = options.cover !== undefined ? r3(Math.min(info.duration, options.cover)) : coverTime(data, shots, info.duration);
     }
+    // A video that is not wider than high keeps its shape on some of the places
+    // that get a wide one of every other (places.js sized()).
+    const upright = places.filter((p) => p.upright && p.height >= p.width);
+    if (upright.length) notes.push(`${upright.map((p) => `${p.name}.mp4`).join(" and ")} ${options.plan ? "will have" : upright.length > 1 ? "have" : "has"} the video's own shape, ${upright[0].width}x${upright[0].height}, as it is not wider than high. For a wide file give its size, 1920x1080, in --for.`);
     if (mode !== "fit" && options.plan) notes.push(...jumpNote(shots));
     // A picture that ends before the sound does: a file that runs that far
     // holds its last frame from there to the end of the sound (render.js),

@@ -11,7 +11,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
 const { probe, measureLength, sameGiven, withGiven } = require("./ffmpeg");
-const { SOURCES, placeFor, parsePlaces, SOCIAL, PLACES, shapeOf, safeAreaFor } = require("./places");
+const { SOURCES, placeFor, parsePlaces, SOCIAL, PLACES, sized, shapeOf, safeAreaFor } = require("./places");
 const { readCaptions, boxesFor } = require("./captions");
 const { slug, readJson, readText, marked, pathFrom, real, apart, unwritable, wayTo, reportWritten, makeMissing, removeMade, hold: holdFolder, letGo, into, through, reach, halfChanged, turn, WHY, LINK, LINKED, isLink } = require("./folder");
 const { layoutOf, cutText, strayText, MOST } = require("./mp4");
@@ -60,6 +60,9 @@ function checkFile(file, place, { info = null, layout = null } = {}) {
   const w = v.displayWidth;
   const h = v.displayHeight;
   const aspect = w / h;
+  // One of a place that takes a video that is not wider than high in its own
+  // shape is held to that shape, not to the wide one's.
+  if (place.upright) place = sized(place, { width: w, height: h });
 
   // Shape and size.
   if (L.shape) {

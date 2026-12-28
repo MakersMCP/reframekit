@@ -28,7 +28,9 @@ Options:
                      etsy, shopify, ebay, google-shopping, amazon, trendyol,
                      tiktok-shop, or all of them with shops; pinterest; or a
                      size such as 1080x1350, comma separated, 12 at most.
-                     etsy, shopify, ebay and amazon keep the video's shape
+                     etsy, shopify, ebay and amazon keep the video's shape,
+                     and so do x and linkedin where it is not wider than
+                     high: give 1920x1080 for a wide file of such a video
   --mode <mode>      follow (default), center, pad (the whole picture on a
                      blurred copy or a color) or fit (keep the picture's
                      shape, only fit each place's limits)
@@ -620,7 +622,7 @@ function dryRunPlan(options) {
     notes: notes.map(escaped),
     mode: options.mode,
     pad: options.pad || (options.brand ? "brand" : "blur"),
-    places: options.places.map((p) => ({ name: p.name, width: p.width, height: p.height, ...(p.width ? {} : { shape: shapeWords(p) }), ...lengthOf(p), bytes: p.limits && p.limits.bytes ? p.limits.bytes.max || null : null })),
+    places: options.places.map((p) => ({ name: p.name, width: p.width, height: p.height, ...(p.width ? {} : { shape: shapeWords(p) }), ...(p.upright ? { upright: "the video's shape" } : {}), ...lengthOf(p), bytes: p.limits && p.limits.bytes ? p.limits.bytes.max || null : null })),
     seconds: options.seconds ?? null,
     trim: options.trim,
     lufs: options.lufs ?? -14,
@@ -653,7 +655,7 @@ function dryRunText(d) {
     const wide = Math.max(10, ...d.places.map((p) => p.name.length));
     for (const p of d.places) {
       const limits = [p.seconds && !p.over ? `${p.seconds} s` : "", p.bytes ? limitSize(p.bytes) : ""].filter(Boolean).join(" and ");
-      lines.push(`  ${p.name.padEnd(wide)} ${p.shape || `${p.width}x${p.height}`}${limits ? `, at most ${limits}` : ""}${p.over ? `, cut to ${p.seconds} s when over ${p.over} s` : ""}${p.recommended ? `, ${p.recommended} s recommended` : ""}`);
+      lines.push(`  ${p.name.padEnd(wide)} ${p.shape || `${p.width}x${p.height}`}${p.upright ? `, or ${p.upright} where it is not wider than high` : ""}${limits ? `, at most ${limits}` : ""}${p.over ? `, cut to ${p.seconds} s when over ${p.over} s` : ""}${p.recommended ? `, ${p.recommended} s recommended` : ""}`);
     }
     const behind = d.pad === "blur" ? "a blurred copy" : d.pad === "brand" ? "the brand's background" : d.pad;
     lines.push(`  mode ${d.mode}, padded shots on ${behind}, loudness ${d.lufs} LUFS${d.seconds ? `, at most ${d.seconds} s` : ""}${d.trim ? "" : ", no cutting to length"}`);

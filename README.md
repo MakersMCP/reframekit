@@ -76,13 +76,13 @@ reframekit-film/
 | Instagram Reels | 1080x1920 | 3 s to 15 min (over 3 min not recommended to people who do not follow the account) | 300 MB, 25 Mb/s | [Instagram's Graph API reference](https://developers.facebook.com/docs/instagram-platform/instagram-graph-api/reference/ig-user/media) |
 | YouTube Shorts | 1080x1920 | 3 min, square or vertical (over 1 min blocked while a Content ID claim on it is active) | 256 GB | [YouTube Help on Shorts](https://support.google.com/youtube/answer/15424877) |
 | YouTube | 1920x1080 | 15 min (12 hours once the account is verified) | 256 GB | [YouTube Help on long uploads](https://support.google.com/youtube/answer/71673) |
-| X | 1920x1080 | 2 min 20 s without a subscription | 512 MB | [X Help Center](https://help.x.com/en/using-x/x-videos) |
-| LinkedIn | 1920x1080 | 3 s to 15 min | 75 KB to 5 GB | [LinkedIn Help](https://www.linkedin.com/help/linkedin/answer/a548372) |
+| X | 1920x1080, or the video's shape, 1:2.39 at most, where it is not wider than high | 2 min 20 s without a subscription | 512 MB | [X Help Center](https://help.x.com/en/using-x/x-videos) |
+| LinkedIn | 1920x1080, or the video's shape, 1:2.4 at most, where it is not wider than high | 3 s to 15 min | 75 KB to 5 GB | [LinkedIn Help](https://www.linkedin.com/help/linkedin/answer/a548372) |
 | Feeds (4:5) | 1080x1350 | as Reels | as Reels | Instagram's limits, the strictest of the feeds |
 | Square | 1080x1080 | | | general checks only |
 | Pinterest | 1080x1920 | 4 s to 5 min | | [Pinterest Help on Pin specs](https://help.pinterest.com/en/article/review-pin-specs) |
 
-And the shops, each for the video on a product's page. Where a shop's page names no shape, the file keeps the video's, 1080 px on its short side and at most 1920 px on its long one.
+And the shops, each for the video on a product's page. Where a shop's page names no shape, the file keeps the video's, 1080 px on its short side and at most 1920 px on its long one, as an upright or a square video does on X and LinkedIn. For a wide file of such a video, padded or cropped, give the size, `1920x1080`, in `--for`. YouTube's stays wide: up to three minutes an upright video there is a Short, a place of its own.
 
 | Shop | File | Length | File size | From |
 | --- | --- | --- | --- | --- |
@@ -160,7 +160,9 @@ Options:
                      etsy, shopify, ebay, google-shopping, amazon, trendyol,
                      tiktok-shop, or all of them with shops; pinterest; or a
                      size such as 1080x1350, comma separated, 12 at most.
-                     etsy, shopify, ebay and amazon keep the video's shape
+                     etsy, shopify, ebay and amazon keep the video's shape,
+                     and so do x and linkedin where it is not wider than
+                     high: give 1920x1080 for a wide file of such a video
   --mode <mode>      follow (default), center, pad (the whole picture on a
                      blurred copy or a color) or fit (keep the picture's
                      shape, only fit each place's limits)

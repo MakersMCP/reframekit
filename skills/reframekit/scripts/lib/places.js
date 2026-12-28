@@ -251,6 +251,8 @@ const PLACES = {
     label: "X",
     width: 1920,
     height: 1080,
+    // Its help page takes 1:2.39 to 2.39:1, its API page 1:3 to 3:1.
+    upright: { min: 1 / 2.39 },
     limits: {
       seconds: { max: 140, hard: true, source: "x", note: "Without a subscription. X's API page gives 20 minutes and 512 MB for the same accounts; the stricter help page is kept." },
       bytes: { max: 512 * MB, hard: true, source: "x" },
@@ -260,6 +262,7 @@ const PLACES = {
     label: "LinkedIn",
     width: 1920,
     height: 1080,
+    upright: { min: 1 / 2.4 },
     limits: {
       seconds: { min: 3, max: 900, hard: true, source: "linkedin", note: "From a computer; LinkedIn's app takes videos from 2 seconds." },
       bytes: { min: 75 * KB, max: 5 * GB, hard: true, source: "linkedin" },
@@ -398,23 +401,25 @@ function shapeOf(width, height) {
   return w <= 64 && h <= 64 ? `${w}:${h}` : `${(width / height).toFixed(3)}:1`;
 }
 
-// The size of a file for a place that has none of its own, from the size the
-// video is shown at: 1080 px on its short side and at most 1920 on its long
-// one, in the video's shape held to what the place takes, or in the nearest
-// of the place's shapes, a shape twice as wide being as far as one half as
-// wide. A video near a shape that has a name gets that shape, as two files
-// of one shape are one encode.
+// The size of a file for a place that has none of its own, or that shows a video
+// that is not wider than high in the video's own shape too (`upright`, with the
+// narrowest one it takes), from the size the video is shown at: 1080 px on its
+// short side and at most 1920 on its long one, in the video's shape held to what
+// the place takes, or in the nearest of the place's shapes, a shape twice as wide
+// being as far as one half as wide. A video near a shape that has a name gets
+// that shape, as two files of one shape are one encode.
 const SHORT = 1080;
 const LONG = 1920;
 function sized(place, { width, height }) {
-  if (place.width || (!place.own && !place.shapes)) return place;
+  const own = place.upright && height >= width ? { ...place.upright, max: 1 } : place.own;
+  if (!own && (place.width || !place.shapes)) return place;
   const is = width / height;
   const far = (ratio) => Math.abs(Math.log(ratio / is));
   let ratio;
-  if (place.shapes) ratio = SHAPES.filter(([name]) => place.shapes.includes(name)).map(([, r]) => r).reduce((best, r) => (far(r) < far(best) - 1e-9 ? r : best));
+  if (!own) ratio = SHAPES.filter(([name]) => place.shapes.includes(name)).map(([, r]) => r).reduce((best, r) => (far(r) < far(best) - 1e-9 ? r : best));
   else {
     const near = SHAPES.find(([, r]) => Math.abs(is - r) / r < NEAR);
-    ratio = Math.min(place.own.max || 4, Math.max(place.own.min || 1 / 4, near ? near[1] : is));
+    ratio = Math.min(own.max || 4, Math.max(own.min || 1 / 4, near ? near[1] : is));
   }
   const short = Math.min(SHORT, ratio > 1 ? LONG / ratio : LONG * ratio);
   const even = (n) => 2 * Math.round(n / 2);
@@ -476,6 +481,7 @@ function placeFor(name) {
     width: p.width || null,
     height: p.height || null,
     ...(p.own ? { own: p.own } : p.shapes ? { shapes: p.shapes } : {}),
+    ...(p.upright ? { upright: p.upright } : {}),
     limits: p.limits,
     safe: p.safe || null,
     shop: Boolean(p.shop),

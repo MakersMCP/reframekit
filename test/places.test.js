@@ -281,3 +281,44 @@ test("a dry run, which reads no video, says the shape of a place that has no siz
   assert.deepEqual(json.places.map(({ name, seconds, recommended }) => [name, seconds, recommended]), [["ebay", null, 60], ["trendyol", 60, undefined]]);
   for (const line of ["  etsy            the video's shape, at most 15 s and 100 MB", "  google-shopping the nearest of 9:16, 16:9, 1:1, at most 240 s and 500 MB", "  trendyol        1080x1920, at most 60 s and 500 MB"]) assert.ok(said.stdout.split("\n").includes(line), said.stdout);
 });
+
+test("LinkedIn and X give a video that is not wider than high its own shape, no narrower than their pages take, and a wide one 1920x1080 as before, while YouTube stays wide", () => {
+  assert.deepEqual(["x", "linkedin", "youtube"].map((name) => size(name, 640, 360)), ["1920x1080", "1920x1080", "1920x1080"]);
+  assert.deepEqual(["x", "linkedin", "youtube"].map((name) => size(name, 1000, 998)), ["1920x1080", "1920x1080", "1920x1080"]);
+  for (const name of ["x", "linkedin"]) {
+    assert.equal(size(name, 360, 640), "1080x1920");
+    assert.equal(size(name, 720, 720), "1080x1080");
+    assert.equal(size(name, 1080, 1350), "1080x1350");
+    // Narrower than the place takes: the narrowest it does.
+    const [w, h] = size(name, 300, 1200).split("x").map(Number);
+    assert.ok(w / h >= PLACES[name].upright.min - 0.0001 && w / h < 0.43 && h <= 1920, `${name}: ${w}x${h}`);
+  }
+  assert.equal(size("youtube", 360, 640), "1920x1080");
+  // A check of a file holds it to the shape it may have.
+  assert.deepEqual([failing("linkedin", video(1080, 1920, 30)), failing("linkedin", video(1920, 1080, 30))], [[], []]);
+  // X has no rule of its own for either, so its rows name the shape of that file.
+  const rows = (w, h) => checkFile("test.mp4", placeFor("x"), { info: video(w, h, 30) }).filter((row) => /^(shape|size)$/.test(row.name)).map((row) => `${row.name} ${row.status} ${row.expected}`);
+  assert.deepEqual(rows(1080, 1920), ["shape pass 9:16", "size pass about 1080x1920"]);
+  assert.deepEqual(rows(360, 640), ["shape pass 9:16", "size warn about 1080x1920"]);
+  assert.deepEqual(rows(640, 360), ["shape pass 16:9", "size warn about 1920x1080"]);
+});
+
+test("an upright video goes to TikTok, X and LinkedIn as one encode, the report says why it is upright, and its size asked for by hand still gives the wide file; a dry run says both shapes", () => {
+  const film = path.join(dir, "upright.mp4");
+  ffmpeg(["-f", "lavfi", "-i", "testsrc2=s=180x320:r=30:d=3.2", "-f", "lavfi", "-i", "sine=f=440:r=48000:d=3.2", ...ENCODE, ...SOUND, film]);
+  const out = outDir("upright-places");
+  const made = runParams({ video: film, for: "tiktok,x,linkedin,youtube,1920x1080", out, json: true });
+  assert.equal(made.status, 0, made.stderr);
+  const said = JSON.parse(made.stdout);
+  const of = Object.fromEntries(said.files.map((file) => [file.place, file]));
+  assert.deepEqual(["tiktok", "x", "linkedin", "youtube", "1920x1080"].map((name) => `${of[name].width}x${of[name].height}`), ["1080x1920", "1080x1920", "1080x1920", "1920x1080", "1920x1080"]);
+  // One encode for each of the two shapes.
+  assert.equal(said.files.filter((file) => !file.sameAs).length, 2);
+  assert.ok(said.files.every((file) => file.pass));
+  assert.match(fs.readFileSync(path.join(out, "FORMATS.md"), "utf8"), /x\.mp4 and linkedin\.mp4 have the video's own shape, 1080x1920, as it is not wider than high\. For a wide file give its size, 1920x1080, in --for\./);
+  const checked = runParams({ command: "check", target: out, json: true });
+  assert.equal(checked.status, 0, checked.stdout);
+  const dry = runParams({ video: film, for: "x,youtube", "dry-run": true }).stdout;
+  assert.match(dry, /^ *x +1920x1080, or the video's shape where it is not wider than high/m);
+  assert.doesNotMatch(dry, /^ *youtube.*not wider than high/m);
+});
