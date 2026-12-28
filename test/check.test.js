@@ -883,7 +883,7 @@ test("captions burned near the bottom fail a 9:16 place's safe area; centered on
     assert.equal(x.outside.length, 1);
     assert.deepEqual(x.outside[0].sides, ["bottom"]);
   }
-  assert.match(r.results.find((x) => x.place === "tiktok").checks.find((c) => c.name === "captions in the safe area").expected, /standing in: TikTok publishes none/);
+  assert.match(r.results.find((x) => x.place === "tiktok").checks.find((c) => c.name === "captions in the safe area").expected, /^clear of the top 13%, bottom 34% and sides 11%$/);
   const good = path.join(dir, "good.ass");
   fs.writeFileSync(good, ass(["Dialogue: 0,0:00:00.50,0:00:02.00,Default,,0,0,0,,{\\an5\\pos(540,1000)}Clear of everything"]));
   assert.equal(cli(["check", out, "--captions", good]).status, 0);
@@ -941,12 +941,12 @@ test("caption boxes are read from ASS styles, override tags and line breaks", ()
 });
 
 test("a line styled as what every object has, as constructor or toString, is measured in Default's style, as libass draws a style it does not know, and a style named __proto__ is one like any other", () => {
-  // Styles by name, size, alignment and vertical margin; each line has the
-  // same words at the middle of a 1080x1920 frame.
+  // Styles by name, size, alignment and vertical margin; each line has
+  // words of its own at the middle of a 1080x1920 frame.
   const ass = (name, styles, lines) => {
     const file = path.join(dir, name);
     const style = ([n, size, align, marginV]) => `Style: ${n},Arial,${size},&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,4,0,${align},40,40,${marginV},1`;
-    const line = (s, i) => `Dialogue: 0,0:00:0${i}.00,0:00:0${i + 1}.00,${s},,0,0,0,,{\\pos(540,960)}Ship it to every feed today`;
+    const line = (s, i) => `Dialogue: 0,0:00:0${i}.00,0:00:0${i + 1}.00,${s},,0,0,0,,{\\pos(540,960)}Ship it to every feed today, ${i + 1}`;
     fs.writeFileSync(file, `[Script Info]\nPlayResX: 1080\nPlayResY: 1920\nWrapStyle: 2\n\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n${styles.map(style).join("\n")}\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n${lines.map(line).join("\n")}\n`);
     return file;
   };
@@ -965,7 +965,7 @@ test("a line styled as what every object has, as constructor or toString, is mea
     const file = ass(`styles-${s}.ass`, [["Default", 120, 5, 40]], [s]);
     const r = cli(["check", tall, "--for", "tiktok", "--captions", file, "--out", outDir(`styles-${s}-check`)]);
     assert.equal(r.status, 1, `${s}: ${r.stdout}`);
-    assert.ok(r.stdout.split("\n").includes("  fail  styles-tall.mp4 for TikTok: captions in the safe area 1 of 1 reach into the left, right margin, by an estimate from the ASS styles that errs wide (asked for clear of the top 14%, bottom 35% and sides 6% (Meta's margins for Reels, standing in: TikTok publishes none))"), `${s}: ${r.stdout}`);
+    assert.ok(r.stdout.split("\n").includes("  fail  styles-tall.mp4 for TikTok: captions in the safe area 1 of 1 reach into the left, right margin, by an estimate from the ASS styles (asked for clear of the top 13%, bottom 34% and sides 11%)"), `${s}: ${r.stdout}`);
   }
 });
 
@@ -1004,7 +1004,37 @@ test("a caption that wraps into two even rows inside the safe area passes, as li
   assert.equal(up.rows.find((r) => r.name === "captions in the safe area").status, "pass");
   const low = checkCaptions(readCaptions(stock), placeFor("reels"), 4, frame);
   assert.deepEqual(low.outside.map((o) => o.sides), [["bottom"], ["bottom"]]);
-  assert.match(low.rows.find((r) => r.name === "captions in the safe area").found, /reach into the bottom margin, by an estimate from the ASS styles that errs wide/);
+  assert.match(low.rows.find((r) => r.name === "captions in the safe area").found, /^2 of 2 reach into the bottom margin, by an estimate from the ASS styles$/);
+});
+
+test("a caption whose words are lit one after the other counts once, from its first word to its last, and one that says the same again later counts anew", () => {
+  const { checkCaptions } = require("../skills/reframekit/scripts/lib/check");
+  const { placeFor } = require("../skills/reframekit/scripts/lib/places");
+  const written = (name, lines) => {
+    const file = path.join(dir, name);
+    fs.writeFileSync(file, `[Script Info]\nPlayResX: 1080\nPlayResY: 1920\nWrapStyle: 2\n\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize, Outline, Shadow, Alignment, MarginL, MarginR, MarginV\nStyle: Caption,Arial,70,5,0,2,120,120,700\nStyle: Low,Arial,70,5,0,2,120,120,100\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n${lines.map(([start, end, text, style = "Caption", marginV = 0]) => `Dialogue: 0,0:00:0${start},0:00:0${end},${style},,0,0,${marginV},,${text}`).join("\n")}\n`);
+    return readCaptions(file);
+  };
+  const cues = (captions) => captions.cues.map((c) => [c.text, c.start, c.end]);
+  // As easycaptionkit writes a caption: a line for each word that is lit, each with all the words.
+  const lit = (words, starts, end) => words.map((_, i) => [starts[i], starts[i + 1] || end, words.map((w, j) => (j === i ? `{\\1c&H3FD2FF&}${w}{\\1c&HFFFFFF&}` : w)).join(" ")]);
+  const spoken = written("lit.ass", [...lit(["I", "mean", "that."], ["0.00", "0.46", "0.61"], "0.89"), ...lit(["Put", "it", "here."], ["0.89", "1.20", "1.31"], "1.90"), ...lit(["Put", "it", "here."], ["2.60", "2.80", "3.00"], "3.40")]);
+  assert.deepEqual(cues(spoken), [["I mean that.", 0, 0.89], ["Put it here.", 0.89, 1.9], ["Put it here.", 2.6, 3.4]]);
+  const { rows, outside } = checkCaptions(spoken, placeFor("reels"), 4, { width: 1080, height: 1920 });
+  assert.deepEqual(rows.map((r) => `${r.status}: ${r.found}`), ["pass: 3 captions", "pass: all 3, by an estimate from the ASS styles"]);
+  assert.deepEqual(outside, []);
+  // One in a margin is told once, with the time it stands there.
+  const low = written("lit-low.ass", lit(["Down", "by", "the", "buttons"], ["1.00", "1.30", "1.50", "1.70"], "2.10").map((line) => [...line, "Low"]));
+  const told = checkCaptions(low, placeFor("reels"), 4, { width: 1080, height: 1920 });
+  assert.deepEqual(told.outside.map((o) => [o.text, o.start, o.end, o.sides]), [["Down by the buttons", 1, 2.1, ["bottom"]]]);
+  assert.match(told.rows[1].found, /^1 of 1 reach into the bottom margin/);
+  // The same words in another place, or side by side in time, are captions of their own.
+  assert.equal(written("moved.ass", [["0.50", "1.00", "Yes"], ["1.00", "1.50", "Yes", "Low"], ["1.50", "2.00", "Yes", "Caption", 900]]).cues.length, 3);
+  assert.equal(written("twice.ass", [["0.50", "1.50", "Yes"], ["0.50", "1.50", "Yes", "Low"]]).cues.length, 2);
+  // Two layers of one caption, as for a glow behind it, are seen as one.
+  assert.deepEqual(cues(written("layers.ass", ["0.50", "1.00"].flatMap((at, i) => ["{\\blur8}Yes, you", "Yes, you"].map((text) => [at, ["1.00", "1.60"][i], text])))), [["Yes, you", 0.5, 1.6]]);
+  // Lines out of the order of their times are held together all the same.
+  assert.deepEqual(cues(written("order.ass", [["0.89", "1.20", "{\\b1}One{\\b0} two"], ["0.50", "0.89", "One {\\b1}two"]])), [["One two", 0.5, 1.2]]);
 });
 
 test("a lone MP4's check writes to a folder of its own, and never replaces a report reframekit did not write", () => {
@@ -1134,6 +1164,43 @@ test("a checked folder's formats.json gives a file's size only by a place named 
   const other = results.find((x) => x.file === "other.mp4");
   assert.deepEqual([other.place, other.label, other.pass], ["zq", "zq", true]);
   assert.deepEqual(other.checks.filter((c) => /size|shape/.test(c.name) && c.name !== "file size"), []);
+});
+
+test("a caption past a margin by one of the check's two estimates alone is a warning, and one past it by both fails", () => {
+  const video = path.join(dir, "estimate.mp4");
+  ffmpeg(["-f", "lavfi", "-i", "color=c=0x203040:s=1080x1920:r=30:d=5", ...ENCODE, video]);
+  const lines = { fits: "Twelve words", near: "This one may fit or not", past: "This line is far too long to fit in there at all" };
+  const checked = (name, ...keys) => {
+    const file = path.join(dir, `${name}.ass`);
+    fs.writeFileSync(file, `[Script Info]\nPlayResX: 1080\nPlayResY: 1920\nWrapStyle: 2\n\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize, Outline, Shadow, Alignment, MarginL, MarginR, MarginV\nStyle: Default,Arial,70,5,0,2,120,120,700\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n${keys.map((key, i) => `Dialogue: 0,0:00:0${i}.50,0:00:0${i + 1}.40,Default,,0,0,0,,${lines[key]}`).join("\n")}\n`);
+    const out = outDir(`${name}-check`);
+    const r = cli(["check", video, "--for", "tiktok", "--captions", file, "--out", out, "--json"]);
+    const [x] = JSON.parse(r.stdout).results;
+    return { exit: r.status, ...x.checks.find((c) => c.name === "captions in the safe area"), outside: x.outside.map((o) => [o.text, o.sides.join(" "), o.sure]), md: fs.readFileSync(path.join(out, "CHECK.md"), "utf8") };
+  };
+  const near = checked("estimate-near", "fits", "near");
+  assert.deepEqual([near.exit, near.status, near.found], [0, "warn", "1 of 2 may reach into the left, right margin, by an estimate from the ASS styles: a frame of the file shows whether"]);
+  assert.deepEqual(near.outside, [[lines.near, "left right", false]]);
+  assert.ok(near.md.includes(`, perhaps into the left and right margin: ${lines.near}\n`), near.md);
+  const past = checked("estimate-past", "fits", "past", "near");
+  assert.deepEqual([past.exit, past.status, past.found], [1, "fail", "1 of 3 reach into the left, right margin, by an estimate from the ASS styles, and 1 more may reach into the left, right margin"]);
+  assert.deepEqual(past.outside, [[lines.past, "left right", true], [lines.near, "left right", false]]);
+  assert.ok(past.md.includes(`, into the left and right margin: ${lines.past}\n`), past.md);
+  // In an SRT burned as ffmpeg styles it, these words take two rows in most fonts and one, wider than the area, in a narrow one.
+  const stock = path.join(dir, "estimate-rows.ass");
+  const srt = path.join(dir, "estimate-rows.srt");
+  fs.writeFileSync(srt, "1\n00:00:00,500 --> 00:00:02,500\nWords for a row or for two rows\n");
+  ffmpeg(["-i", srt, stock]);
+  fs.writeFileSync(stock, fs.readFileSync(stock, "utf8").replace(/^(Style: Default,.*),10,10,10,(\d+)$/m, "$1,10,10,110,$2"));
+  const { checkCaptions } = require("../skills/reframekit/scripts/lib/check");
+  const { placeFor } = require("../skills/reframekit/scripts/lib/places");
+  assert.deepEqual(checkCaptions(readCaptions(stock), placeFor("reels"), 4, { width: 1080, height: 1920 }).outside.map((o) => [o.sides, o.sure]), [[["left", "right"], false]]);
+  // Arabic's joined letters are narrower than others by half in most fonts, and as wide in a few.
+  lines.arabic = "\u0627\u0644\u064A\u0648\u0645 \u0633\u0623\u0639\u0631\u0636 \u0639\u0644\u064A\u0643\u0645 \u0627\u0644\u0645\u064A\u0632\u0629 \u0627\u0644\u062C\u062F\u064A\u062F\u0629 \u0641\u064A \u0627\u0644\u062A\u0637\u0628\u064A\u0642";
+  assert.equal(lines.arabic.length, 43);
+  assert.deepEqual(checked("estimate-arabic", "arabic").outside.map((o) => o[2]), [false]);
+  const fits = checked("estimate-fits", "fits");
+  assert.deepEqual([fits.exit, fits.status, fits.found, fits.outside], [0, "pass", "all 1, by an estimate from the ASS styles", []]);
 });
 
 test("caption boxes follow libass when the script's PlayRes has another shape than the video, and emoji joined into one count once", () => {

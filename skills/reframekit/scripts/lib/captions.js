@@ -6,14 +6,13 @@
 //
 // The box is an estimate: no font is opened. A line is taken as wide as
 // its characters as they are drawn (an emoji joined from several, or a
-// letter with its accents, is one), 0.55 of the font size each and a
-// whole size for the wide ones of Chinese, Japanese and Korean and for
-// emoji, which errs on the wide side for most fonts (DejaVu Sans Bold
-// measures 0.48), wrapped at its spaces within the margins as libass wraps
-// (its rows evened out, as its default WrapStyle 0 does), and each line as
-// tall as 1.25 times the size, plus the outline and the shadow. Erring
-// wide, a caption close to a margin can be told to reach into it though
-// it fits.
+// letter with its accents, is one), each as wide as in a wide font (WIDEST
+// below), wrapped at its spaces within the margins as libass wraps (its
+// rows evened out, as its default WrapStyle 0 does), and each line as tall
+// as 1.25 times the size, plus the outline and the shadow. The check
+// measures a second box with the letters of a narrow font (SLIMMEST): a
+// caption is in a margin where both boxes are, and may be there where one
+// of them is.
 //
 // libass sizes the text by the frame's height against the script's
 // PlayResY, and places it by the frame's width against PlayResX. When the
@@ -25,14 +24,24 @@ const WIDE = /[\u1100-\u115F\u2E80-\uA4CF\uAC00-\uD7A3\uF900-\uFAFF\uFE30-\uFE4F
 // What adds no width of its own: joiners, variation selectors, combining
 // marks, bidi and other format marks.
 const ZERO = /^[\p{M}\p{Cf}\u200B-\u200F\uFE00-\uFE0F]+$/u;
+const JOINED = /\p{Script=Arabic}/u;
 const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 
+// How wide a drawn character is, in font sizes, in a wide font and in a
+// narrow one: a letter, a joined one of Arabic, Persian or Urdu, and a wide
+// one of Chinese, Japanese or Korean or an emoji. In running words as libass
+// draws them a letter is 0.45 wide in DejaVu Sans Bold (0.53 a capital or a
+// Cyrillic one), 0.39 in Arial Bold and 0.31 in Noto Sans, one of Arabic
+// 0.47, 0.25 and 0.21, and a wide one is 0.69 in Noto Sans CJK.
+const WIDEST = { letter: 0.55, joined: 0.55, whole: 1 };
+const SLIMMEST = { letter: 0.3, joined: 0.2, whole: 0.6 };
+
 // A line's width in font sizes, a drawn character at a time.
-function widthOf(line) {
+function widthOf(line, letters = WIDEST) {
   let sum = 0;
   for (const { segment } of graphemes.segment(line)) {
     if (ZERO.test(segment)) continue;
-    sum += WIDE.test(segment) ? 1 : 0.55;
+    sum += WIDE.test(segment) ? letters.whole : JOINED.test(segment) ? letters.joined : letters.letter;
   }
   return sum;
 }
@@ -161,11 +170,35 @@ function readAss(text, file) {
     cues.push({ start, end, text: lines.join(" / "), lines, size, sx, sy, border, marginL, marginR, marginV, align, pos: pos ? [Number(pos[1]), Number(pos[2])] : null });
   }
   if (!events.length) throw new Error(`${file} has no Dialogue lines`);
-  const captions = { kind: "ass", placed: true, playX, playY, wrap, cues };
+  const captions = { kind: "ass", placed: true, playX, playY, wrap, cues: standing(cues) };
   // The boxes on a frame of the script's own shape, until a check gives
   // the video's size.
   captions.cues = boxesFor(captions, playX, playY);
   return captions;
+}
+
+// The captions a viewer sees. One whose words are lit one after the other is
+// a line for each word in the file, each with all the words, and one with a
+// glow can be a line for each of its layers, so lines of the same words, size
+// and place that follow one another without a gap or stand there together are
+// one caption, from the first one's start to the last one's end. An ASS
+// file's times have two decimals, and a program can leave one or two of the
+// last between such lines. The captions come in the order they are shown.
+const GAP = 0.025;
+function standing(cues) {
+  const seen = [];
+  const last = new Map();
+  for (const cue of [...cues].sort((a, b) => a.start - b.start)) {
+    const { start, end, ...look } = cue;
+    const as = JSON.stringify(look);
+    const before = last.get(as);
+    if (before && start <= before.end + GAP) before.end = Math.max(before.end, end);
+    else {
+      seen.push(cue);
+      last.set(as, cue);
+    }
+  }
+  return seen;
 }
 
 // A line wrapped as libass wraps it, at its spaces, to fit `room`: the
@@ -175,11 +208,11 @@ function readAss(text, file) {
 // 2 never wraps. A word wider than the room has a row of its own and
 // reaches past the margins, as libass draws it. `unit` is the width of
 // one font size.
-function wrapped(line, unit, room, wrap) {
-  const whole = widthOf(line) * unit;
-  const words = line.split(/\s+/).filter(Boolean).map((w) => widthOf(w) * unit);
+function wrapped(line, unit, room, wrap, letters) {
+  const whole = widthOf(line, letters) * unit;
+  const words = line.split(/\s+/).filter(Boolean).map((w) => widthOf(w, letters) * unit);
   if (wrap === 2 || whole <= room || words.length < 2) return { rows: 1, wide: whole };
-  const space = 0.55 * unit;
+  const space = letters.letter * unit;
   const pack = (limit) => {
     let rows = 1;
     let at = 0;
@@ -206,8 +239,9 @@ function wrapped(line, unit, room, wrap) {
   return { rows: greedy.rows, wide: pack(hi).wide };
 }
 
-// Each cue's box on a frame of `width` x `height`, in shares of it.
-function boxesFor(captions, width, height) {
+// Each cue's box on a frame of `width` x `height`, in shares of it, with
+// letters as wide as WIDEST or SLIMMEST has them.
+function boxesFor(captions, width, height, letters = WIDEST) {
   if (!captions.placed) return captions.cues;
   const { playX, playY, wrap } = captions;
   // How much wider the text is drawn than its PlayResX units: libass
@@ -218,7 +252,7 @@ function boxesFor(captions, width, height) {
     let rows = 0;
     let wide = 0;
     for (const l of c.lines) {
-      const w = wrapped(l, c.size * c.sx * k, room, wrap);
+      const w = wrapped(l, c.size * c.sx * k, room, wrap, letters);
       rows += w.rows;
       wide = Math.max(wide, w.wide);
     }
@@ -240,4 +274,4 @@ function boxesFor(captions, width, height) {
   });
 }
 
-module.exports = { readCaptions, boxesFor, widthOf };
+module.exports = { readCaptions, boxesFor, widthOf, SLIMMEST };

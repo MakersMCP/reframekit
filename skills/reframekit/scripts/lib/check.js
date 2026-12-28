@@ -13,7 +13,7 @@ const crypto = require("node:crypto");
 const { probe, measureLength, sameGiven, withGiven } = require("./ffmpeg");
 const { partWords } = require("./part");
 const { SOURCES, placeFor, parsePlaces, SOCIAL, PLACES, sized, shapeOf, safeAreaFor } = require("./places");
-const { readCaptions, boxesFor } = require("./captions");
+const { readCaptions, boxesFor, SLIMMEST } = require("./captions");
 const { slug, readJson, readText, marked, pathFrom, real, apart, unwritable, wayTo, reportWritten, makeMissing, removeMade, hold: holdFolder, letGo, into, through, reach, halfChanged, turn, WHY, LINK, LINKED, isLink } = require("./folder");
 const { layoutOf, cutText, strayText, MOST } = require("./mp4");
 const { hold } = require("./media");
@@ -142,6 +142,17 @@ function checkFile(file, place, { info = null, layout = null } = {}) {
   return rows;
 }
 
+// The sides of a safe area a caption's box reaches past, both in shares of
+// the frame.
+function sidesPast(box, safe) {
+  const sides = [];
+  if (box.y < safe.top - 0.002) sides.push("top");
+  if (box.y + box.h > 1 - safe.bottom + 0.002) sides.push("bottom");
+  if (box.x < safe.left - 0.002) sides.push("left");
+  if (box.x + box.w > 1 - safe.right + 0.002) sides.push("right");
+  return sides;
+}
+
 // Captions against a place's safe area: each cue's box, from an ASS file,
 // in shares of the frame, for a file `frame` = { width, height } in size.
 function checkCaptions(captions, place, duration, frame = null) {
@@ -149,28 +160,39 @@ function checkCaptions(captions, place, duration, frame = null) {
   const late = captions.cues.filter((c) => c.start >= duration - 0.01);
   const over = captions.cues.filter((c) => c.end > duration + 0.05 && c.start < duration);
   if (late.length || over.length) rows.push({ name: "captions in time", status: "warn", expected: `every caption inside the file's ${secs(duration)}`, found: `${late.length ? `${late.length} start after the end` : ""}${late.length && over.length ? ", " : ""}${over.length ? `${over.length} run past it` : ""}`, source: null });
-  else rows.push({ name: "captions in time", status: "pass", expected: `every caption inside the file's ${secs(duration)}`, found: `${captions.cues.length} captions`, source: null });
+  else rows.push({ name: "captions in time", status: "pass", expected: `every caption inside the file's ${secs(duration)}`, found: `${captions.cues.length} caption${captions.cues.length === 1 ? "" : "s"}`, source: null });
   const safe = safeAreaFor(place);
   if (!safe) return { rows, outside: [] };
   if (!captions.placed) {
     rows.push({ name: "captions in the safe area", status: "info", expected: "", found: `${captions.kind === "srt" ? "an SRT" : "a WebVTT"} file does not say where its text sits; give the ASS file to check it`, source: null });
     return { rows, outside: [] };
   }
+  // A box as wide as a wide font makes it, and one as a narrow font does. A
+  // caption both of whose boxes leave the area at a side is in that margin,
+  // and one with one of them outside may be: a wide font's words can also
+  // take two rows inside the area where a narrow font's stand in one past it.
+  const boxes = (letters) => (frame ? boxesFor(captions, frame.width, frame.height, letters) : captions.cues);
+  const narrow = boxes(SLIMMEST);
   const outside = [];
-  const cues = frame ? boxesFor(captions, frame.width, frame.height) : captions.cues;
-  for (const c of cues) {
-    if (c.start >= duration) continue;
-    const b = c.box;
-    const sides = [];
-    if (b.y < safe.top - 0.002) sides.push("top");
-    if (b.y + b.h > 1 - safe.bottom + 0.002) sides.push("bottom");
-    if (b.x < safe.left - 0.002) sides.push("left");
-    if (b.x + b.w > 1 - safe.right + 0.002) sides.push("right");
-    if (sides.length) outside.push({ start: c.start, end: c.end, text: c.text, sides });
-  }
+  boxes().forEach((c, i) => {
+    if (c.start >= duration) return;
+    const wide = sidesPast(c.box, safe);
+    const slim = sidesPast(narrow[i].box, safe);
+    const both = wide.filter((side) => slim.includes(side));
+    const sides = both.length ? both : [...new Set([...wide, ...slim])];
+    if (sides.length) outside.push({ start: c.start, end: c.end, text: c.text, sides, sure: both.length > 0 });
+  });
   const share = (part) => `${Math.round(part * 100)}%`;
   const area = `clear of the top ${share(safe.top)}, bottom ${share(safe.bottom)}${safe.left === safe.right ? ` and sides ${share(safe.left)}` : `, left ${share(safe.left)} and right ${share(safe.right)}`}${safe.standIn ? ` (Meta's margins for Reels, standing in: ${place.label} publishes none)` : ""}`;
-  rows.push({ name: "captions in the safe area", status: outside.length ? "fail" : "pass", expected: area, found: outside.length ? `${outside.length} of ${captions.cues.length} reach into the ${[...new Set(outside.flatMap((o) => o.sides))].join(", ")} margin, by an estimate from the ASS styles that errs wide` : `all ${captions.cues.length}, by an estimate from the ASS styles`, source: safe.source });
+  const all = captions.cues.length;
+  const [there, perhaps] = [true, false].map((sure) => outside.filter((o) => o.sure === sure));
+  const margins = (list) => `the ${[...new Set(list.flatMap((o) => o.sides))].join(", ")} margin`;
+  const found = there.length
+    ? `${there.length} of ${all} reach into ${margins(there)}, by an estimate from the ASS styles${perhaps.length ? `, and ${perhaps.length} more may reach into ${margins(perhaps)}` : ""}`
+    : perhaps.length
+      ? `${perhaps.length} of ${all} may reach into ${margins(perhaps)}, by an estimate from the ASS styles: a frame of the file shows whether`
+      : `all ${all}, by an estimate from the ASS styles`;
+  rows.push({ name: "captions in the safe area", status: there.length ? "fail" : perhaps.length ? "warn" : "pass", expected: area, found, source: safe.source });
   return { rows, outside };
 }
 
@@ -564,7 +586,7 @@ function checkMarkdown(r) {
       // A caption's text as Markdown on one line, cut after 80 characters
       // by code points, so it splits no emoji and adds no line, link,
       // comment or code of its own to CHECK.md (kit lessons 3.18).
-      for (const o of x.outside.slice(0, 20)) lines.push(`- ${secs(o.start)} to ${secs(o.end)}, into the ${o.sides.join(" and ")} margin: ${md(cut(o.text, 80))}`);
+      for (const o of x.outside.slice(0, 20)) lines.push(`- ${secs(o.start)} to ${secs(o.end)}, ${o.sure ? "" : "perhaps "}into the ${o.sides.join(" and ")} margin: ${md(cut(o.text, 80))}`);
       if (x.outside.length > 20) lines.push(`- and ${x.outside.length - 20} more`);
     }
     lines.push("");

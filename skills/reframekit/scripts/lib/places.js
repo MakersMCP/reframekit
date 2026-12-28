@@ -22,6 +22,7 @@ const { cut } = require("./params");
 const READ = "2026-11-07";
 const AGAIN = "2026-12-23";
 const SHOPS_READ = "2026-12-27";
+const EDGES_READ = "2026-12-28";
 
 const SOURCES = {
   tiktok: {
@@ -40,6 +41,18 @@ const SOURCES = {
     name: "Meta's ads guide for Reels",
     title: "Meta Ads Guide, video ads on Instagram Reels",
     url: "https://www.facebook.com/business/ads-guide/update/video/instagram-reels",
+    read: READ,
+  },
+  tiktokEdges: {
+    name: "TikTok's safe zones, as Socialync reads them",
+    title: "TikTok's safe zone file for In-Feed ads, as Socialync reads it",
+    url: "https://www.socialync.io/tools/safe-zones/tiktok",
+    read: EDGES_READ,
+  },
+  shortsEdges: {
+    name: "Google's safe zones for ads on YouTube",
+    title: "Google, Universal Video Ad Safe Zones for YouTube, vertical",
+    url: "https://services.google.com/fh/files/misc/universalsafezones-youtube.pdf",
     read: READ,
   },
   shorts: {
@@ -152,6 +165,8 @@ const OWNERS = {
   tiktok: "TikTok",
   instagram: "Instagram",
   metaReels: "Instagram",
+  tiktokEdges: "TikTok",
+  shortsEdges: "YouTube",
   shorts: "YouTube",
   youtube: "YouTube",
   youtubeLength: "YouTube",
@@ -220,6 +235,7 @@ const PLACES = {
       side: { min: 360, max: 4096, hard: true, source: "tiktok" },
       videoCodec: { allowed: ["h264", "hevc", "vp8", "vp9"], hard: true, source: "tiktok" },
     },
+    safe: "tiktok",
   },
   reels: {
     label: "Instagram Reels",
@@ -237,6 +253,7 @@ const PLACES = {
       seconds: { max: 180, hard: true, source: "shorts", note: "Longer than 3 minutes, or wider than square, it is a regular video, not a Short. Over 1 minute it is blocked while a Content ID claim on it is active." },
       shape: { maxAspect: 1, hard: true, source: "shorts", what: "square or vertical" },
     },
+    safe: "shorts",
   },
   youtube: {
     label: "YouTube",
@@ -491,12 +508,15 @@ function placeFor(name) {
 }
 
 // The safe area for text, as shares of the frame, where a place publishes
-// one: Meta's guide for Reels ads, and Pinterest's page, whose 270, 65, 195
-// and 790 px are of a frame 1080 by 1920. TikTok publishes template files
-// and YouTube nothing, so for their 9:16 feeds Meta's margins stand in, and
+// one: Meta's guide for Reels ads, Google's sheet for ads on YouTube, the
+// file TikTok gives its advertisers, whose 720 by 1280 are scaled here, and
+// Pinterest's page. The pixels are those of a frame 1080 by 1920. An upright
+// video on X or LinkedIn has Meta's margins, as neither publishes any, and
 // the check says so. A shop's page lays nothing over a listing's video that
 // it writes about.
 const SAFE = {
+  tiktok: { top: 240 / 1920, bottom: 660 / 1920, left: 120 / 1080, right: 120 / 1080, source: "tiktokEdges" },
+  shorts: { top: 288 / 1920, bottom: 672 / 1920, left: 48 / 1080, right: 192 / 1080, source: "shortsEdges" },
   metaReels: { top: 0.14, bottom: 0.35, left: 0.06, right: 0.06, source: "metaReels" },
   pinterest: { top: 270 / 1920, bottom: 790 / 1920, left: 65 / 1080, right: 195 / 1080, source: "pinterest" },
 };

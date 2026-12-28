@@ -125,6 +125,25 @@ test("a file is held to what each shop's page says: length, size, shape and pixe
   assert.deepEqual(failing("amazon", video(1920, 1080, 721)), ["length"]);
 });
 
+test("TikTok, Reels and Shorts have the margins each gives its advertisers, and an upright video on X or LinkedIn, which give none, has those of Reels", () => {
+  const edges = (place) => {
+    const free = safeAreaFor(place);
+    return [...["top", "bottom"].map((side) => Math.round(free[side] * 1920)), ...["left", "right"].map((side) => Math.round(free[side] * 1080)), free.standIn];
+  };
+  assert.deepEqual(edges(placeFor("tiktok")), [240, 660, 120, 120, false]);
+  assert.deepEqual(edges(placeFor("reels")), [269, 672, 65, 65, false]);
+  assert.deepEqual(edges(placeFor("shorts")), [288, 672, 48, 192, false]);
+  const captions = { placed: true, kind: "ass", cues: [{ start: 1, end: 2, text: "Hello", box: { x: 0.1, y: 0.3, w: 0.8, h: 0.05 } }] };
+  for (const name of ["x", "linkedin"]) {
+    const place = sized(placeFor(name), { width: 1080, height: 1920 });
+    assert.deepEqual(edges(place), [269, 672, 65, 65, true], name);
+    const [, row] = checkCaptions(captions, place, 10).rows;
+    assert.equal(`${row.status}: ${row.expected}`, `pass: clear of the top 14%, bottom 35% and sides 6% (Meta's margins for Reels, standing in: ${place.label} publishes none)`);
+  }
+  // 10% from each side is clear of the buttons on Instagram, and not on TikTok and Shorts.
+  assert.deepEqual(["reels", "tiktok", "shorts"].map((name) => checkCaptions(captions, placeFor(name), 10).outside.map((o) => o.sides)), [[], [["left", "right"]], [["right"]]]);
+});
+
 test("Pinterest's free edges are its own, and a shop's page has none", () => {
   const free = safeAreaFor(placeFor("pinterest"));
   assert.equal(free.standIn, false);
