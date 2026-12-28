@@ -53,6 +53,17 @@ async function frameAt(info, t, w, h, work, page, part = null) {
   return color.hdr ? plainPixels(pixels, color.hdr) : pixels;
 }
 
+// The second to read the picture's last frame at, where it ends at `held` before
+// the sound does: that frame's own, where the run knows it, else a frame and a
+// half before that end. A video that leaves open how long its last frame is
+// shown (`info.last`) ends with that frame's second, and a frame and a half
+// before is the frame before it. Any other can list a frame at its end that it
+// hides, as an MP4 copied from an MPEG-TS does behind its edit list.
+const lastShown = (info, held) => {
+  const last = info.last ?? (info.video.rateUnsaid ? info.part?.last : undefined);
+  return Math.max(0, last !== undefined ? last - 0.0005 : held - 1.5 / (info.video.fps > 0 ? info.video.fps : 30));
+};
+
 // fn() for each item, `jobs` at a time, the results in the items' order.
 // Once one fails no other starts, and the first failure is thrown when
 // those under way have ended, so none is left running in the work
@@ -177,8 +188,7 @@ function legendLines(items, room) {
 async function drawSheets({ info, picture, shots: all, shapes, work, title, held = null, times = null }) {
   const video = info.video;
   const isHeld = (t) => held !== null && t >= held - 1e-6;
-  // The picture's last frame, from a frame and a half before its end.
-  const lastAt = held !== null ? Math.max(0, held - 1.5 / (video.fps > 0 ? video.fps : 30)) : 0;
+  const lastAt = held !== null ? lastShown(info, held) : 0;
   // At most ten pages: past 120 shots, 120 of them, the first and the last
   // among them, spread evenly.
   const room = SHOTS_PER_PAGE * MAX_PAGES;
@@ -315,7 +325,7 @@ async function drawLooks({ info, pages, work, held = null }) {
   const k = Math.min(LOOK_LARGER, LOOK_LONG / Math.max(W, H));
   const [w, h] = [Math.max(2, Math.round(W * k)), Math.max(2, Math.round(H * k))];
   const { step, tick } = rulerStep(k);
-  const shownAt = ({ at, from = at }) => (held !== null && at >= held - 1e-6 ? Math.max(0, held - 1.5 / (video.fps > 0 ? video.fps : 30)) : from);
+  const shownAt = ({ at, from = at }) => (held !== null && at >= held - 1e-6 ? lastShown(info, held) : from);
   const got = await grabAll(pages, (page) => frameAt(info, shownAt(page), w, h, work, page.file), grabsAtOnce(video));
   // The bands: the title and what the page is for, the ruler above the
   // picture and the one on its left, as wide as its longest number.

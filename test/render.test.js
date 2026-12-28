@@ -12,7 +12,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const test = require("node:test");
 const { spawnSync } = require("node:child_process");
-const { fixture, ffmpeg, probe, loudness, frameAt, cli, outDir, dir, CLI, TWO_SHOTS, paintedVideo, windowFrames, knows } = require("./helpers");
+const { fixture, ffmpeg, probe, loudness, frameAt, cli, outDir, dir, CLI, TWO_SHOTS, paintedVideo, recording, numbered, numbersOf, fieldByField, windowFrames, knows } = require("./helpers");
 const { layoutOf } = require("../skills/reframekit/scripts/lib/check");
 const { encodeJob, jobsFor, outputRate, sizeLimit } = require("../skills/reframekit/scripts/lib/render");
 const { probe: kitProbe } = require("../skills/reframekit/scripts/lib/ffmpeg");
@@ -1054,10 +1054,6 @@ test("a file cut off at a shot change ends on the last frame of the shot before 
 });
 
 test("every frame of a video is in the file once where its picture starts half a frame after its sound, however the file rounds its times", async () => {
-  // A frame's number as sixteen bars, light or dark.
-  const paint = (i, y) => {
-    for (let r = 0; r < 180; r++) for (let b = 0; b < 16; b++) y.fill((i >> b) & 1 ? 200 : 40, r * 320 + b * 20, r * 320 + b * 20 + 20);
-  };
   const tone = ["-f", "lavfi", "-i", "sine=f=330:r=48000:d=6"];
   // Without B-frames, as ffmpeg 4.4 writes the first two of them 21 ms too early.
   const both = ["-map", "1:v", "-map", "0:a", "-c:a", "aac", "-bf", "0"];
@@ -1073,7 +1069,7 @@ test("every frame of a video is in the file once where its picture starts half a
     ["120", "120", 2, tone, rounded(120, 0, 0.4)],
   ]) {
     const n = 5 * Math.round(rate.split("/").reduce((a, b) => a / b));
-    const file = paintedVideo(path.join(dir, `numbers-${name.replace(/[^0-9]+/g, "-")}.mkv`), { rate, n, paint, input, output });
+    const file = paintedVideo(path.join(dir, `numbers-${name.replace(/[^0-9]+/g, "-")}.mkv`), { rate, n, paint: numbered, input, output });
     const shots = [{ n: 1, start: 0, end: 6, cut: "start", fade: 0, windows: { "16:9": { mode: "full" } } }];
     const seen = await windowFrames(file, { shots, key: "16:9", place: "320x180" });
     const numbers = Array.from({ length: seen.count }, (_, k) => Array.from({ length: 16 }, (_, b) => (seen.at(k, b * 20 + 10, 90)[0] > 120 ? 2 ** b : 0)).reduce((a, b) => a + b));
@@ -1081,6 +1077,124 @@ test("every frame of a video is in the file once where its picture starts half a
     const steps = shown.slice(1).map((v, i) => v - shown[i]);
     assert.ok(numbers[0] < per && shown[shown.length - 1] >= n - per, `${name}: from frame ${numbers[0]} to ${shown[shown.length - 1]} of ${n}`);
     assert.deepEqual(steps.filter((v) => v !== per), [], `${name} fps: frames left out or shown again among ${numbers.length}`);
+  }
+});
+
+// The seconds, in milliseconds, of 46 frames of which 45 come thirty to the
+// second, and the last one where a test puts it.
+const thirty = (last) => [...Array.from({ length: 45 }, (_, i) => Math.round((i * 1000) / 30)), last];
+// The number of the frame each place of a file of `count` frames shows: the last
+// one that has come to it.
+const placed = (at, rate, count) => Array.from({ length: count }, (_, k) => at.findLastIndex((ms) => Math.round((ms * rate) / 1000) <= k));
+
+test("the last frame of a recording that never says how long a frame is shown is in the file, and stands to the end: 4 ms after the one before it, at its own place, before it and two seconds after, with a sound and without", () => {
+  for (const [name, last] of [["4 ms after", 1471], ["at its place", 1500], ["before its place", 1488], ["two seconds after", 3467]]) {
+    const at = thirty(last);
+    for (const [ext, sound, stated] of [["mkv", 5, false], ["mkv", 0, false], ["webm", 5, false], ["mkv", 0, true]]) {
+      const what = `${name}, ${ext}, ${sound ? "with sound" : "without"}${stated ? ", that says it" : ""}`;
+      const file = recording(path.join(dir, `last-${what.replace(/[^0-9a-z]+/g, "-")}.${ext}`), { at, sound, stated });
+      const out = outDir(path.basename(file, `.${ext}`));
+      const run = cli([file, "--for", "320x180", "--out", out]);
+      assert.equal(run.status, 0, `${what}: ${run.stderr}`);
+      const numbers = numbersOf(path.join(out, "320x180.mp4"));
+      // At 30 fps, or at 29.97 or 60, by what ffprobe makes of two frames this
+      // close. Without a sound the file ends a thirtieth of a second after its last
+      // frame has come, or where the video says it ends.
+      const rate = probe(path.join(out, "320x180.mp4")).video.baseFps;
+      const wanted = placed(at, rate, Math.round((sound || Math.max(last / 1000 + 1 / 30, probe(file).duration || 0)) * rate));
+      // Opus begins 7 ms before the picture and ends up to a frame late, so there
+      // a frame can come a place later, and the file have one more.
+      if (ext === "webm") {
+        const from = wanted.indexOf(45);
+        assert.ok(numbers[from - 2] < 45 && numbers.slice(from + 1).every((n) => n === 45) && [0, 1].includes(numbers.length - wanted.length), `${what}: ${numbers.join(" ")}`);
+      } else assert.deepEqual(numbers, wanted, what);
+    }
+  }
+});
+
+test("a recording that never says how long a frame is shown is as long as its picture and its first sound, whatever length it states, and one without a sound stands to that length unless the file breaks off", () => {
+  const later = (ms) => thirty(1500).map((t) => t + ms);
+  const place = 1.5 + 1 / 30;
+  for (const [name, given, seconds, stated] of [
+    ["late", { at: later(7000), length: true }, place, "8.5"],
+    ["late with a sound", { at: later(7000), sound: 2.5, length: true }, 2.5, "9.5"],
+    ["with a second sound", { at: later(0), sound: 2, second: 6, length: true }, 2, "6.0"],
+    ["states more than its sound", { at: later(0), sound: 2, length: 6 }, 2, "6.0"],
+    ["states less", { at: later(0), length: 0.5 }, place],
+    ["stands", { at: later(0), length: 4 }, 4],
+    ["stands and is late", { at: later(7000), length: 11 }, 4, "11.0"],
+    ["breaks off", { at: later(0), length: 6 }, null, "6.0"],
+  ]) {
+    const file = recording(path.join(dir, `ends-${name.replace(/ /g, "-")}.mkv`), given);
+    if (seconds === null) fs.truncateSync(file, Math.floor(fs.statSync(file).size / 2));
+    const last = numbersOf(file).pop();
+    const wanted = seconds === null ? (last + 1) / 30 : seconds;
+    assert.ok(seconds === null ? last > 5 && last < 40 : last === 45, `${name}: ${last}`);
+    const out = outDir(path.basename(file, ".mkv"));
+    const run = cli([file, "--for", "320x180", "--out", out]);
+    assert.equal(run.status, 0, `${name}: ${run.stderr}`);
+    const numbers = numbersOf(path.join(out, "320x180.mp4"));
+    const rate = probe(path.join(out, "320x180.mp4")).video.baseFps;
+    assert.equal(numbers[numbers.length - 1], last, `${name}: ${numbers.join(" ")}`);
+    assert.ok(Math.abs(numbers.length / rate - wanted) < 1.01 / rate, `${name}: ${numbers.length} frames at ${rate}, and ${wanted} s`);
+    const said = /ends-\S+ gives its length as (\d+\.\d)\d s, but its picture( and its first sound end| ends) after (\d+\.\d\d) s, so the files end there too\./.exec(run.stdout);
+    assert.deepEqual(said && [said[1], said[2] === " ends"], stated ? [stated, !given.sound] : null, `${name}: ${run.stdout}`);
+    if (stated) assert.ok(Math.abs(Number(said[3]) - wanted) < 0.02, `${name}: ${said[3]}`);
+  }
+});
+
+// How many pixels of a row differ from the row above it, in all the frames of a
+// file `w` wide and `h` high.
+const comb = (file, w = 320, h = 180) => {
+  const { stdout } = spawnSync("ffmpeg", ["-v", "error", "-i", file, "-map", "0:v:0", "-vf", "format=gray", ...PASS(), "-f", "rawvideo", "-"], { maxBuffer: 1 << 27 });
+  let off = 0;
+  for (let k = 0; k < stdout.length; k++) if (k % (w * h) >= w && Math.abs(stdout[k] - stdout[k - w]) > 60) off++;
+  return off / (stdout.length / w);
+};
+
+test("a video of 50 fields a second comes out as whole frames, with no comb where it moves, from an MP4, a MOV, a Matroska and an MPEG-TS, also where ffprobe names no field order", (t) => {
+  // A bar that goes sixteen pixels a field, so the rows of the two fields of a
+  // frame stand beside each other.
+  const bar = (i, y) => {
+    y.fill(60);
+    for (let r = 0; r < 180; r++) y.fill(220, r * 320 + 16 * (i % 16) + 20, r * 320 + 16 * (i % 16) + 60);
+  };
+  // An ffprobe that says nothing of the fields of a stream, as that of ffmpeg 4.4
+  // does of an H.264 in an MP4 or a MOV.
+  const silent = path.join(dir, "no-field-order.sh");
+  fs.writeFileSync(silent, `#!/bin/sh\n'${process.env.FFPROBE_PATH || "ffprobe"}' "$@" > '${silent}.said'\ncode=$?\ngrep -v '"field_order"' '${silent}.said'\nexit $code\n`, { mode: 0o755 });
+  const ways = [["as it is", process.env]];
+  if (process.platform === "win32") t.diagnostic("no stand-in for ffprobe on Windows");
+  else ways.push(["named no order", { ...process.env, FFPROBE_PATH: silent }]);
+  for (const ext of ["mp4", "mov", "mkv", "ts"]) {
+    const file = paintedVideo(path.join(dir, `fields.${ext}`), { rate: "50", n: 100, paint: bar, output: ["-vf", "interlace=scan=tff:lowpass=0", "-flags", "+ildct+ilme"] });
+    assert.ok(comb(file) > 10, `the ${ext} has a comb: ${comb(file)}`);
+    for (const [way, env] of ways) {
+      const out = outDir(`fields-${ext}-${way.replace(/ /g, "-")}`);
+      const run = cli([file, "--for", "320x180", "--out", out], { env });
+      assert.equal(run.status, 0, `${ext}, ${way}: ${run.stderr}`);
+      const left = comb(path.join(out, "320x180.mp4"));
+      assert.ok(left < 1, `${ext}, ${way}: ${left} pixels a row differ from the row above`);
+      if (ext === "ts" || ext === "mkv") continue;
+      const checked = cli(["check", file, "--json"], { env });
+      assert.match(checked.stdout, /"progressive"[^}]*"tt"/, `${ext}, ${way}: the check says so`);
+    }
+  }
+});
+
+test("a video whose two fields are pictures of their own has no comb either, and the check says it is interlaced, also in an MP4 or a MOV it was put into as it is, where no ffprobe names its fields", () => {
+  const ts = path.join(dir, "by-field.ts");
+  ffmpeg(["-framerate", "25", "-i", fieldByField("by-field.h264", 50), "-c", "copy", ts]);
+  assert.ok(comb(ts, 160, 96) > 4, `the video has a comb: ${comb(ts, 160, 96)}`);
+  for (const ext of ["ts", "mp4", "mov"]) {
+    const file = path.join(dir, `by-field-as.${ext}`);
+    ffmpeg(["-i", ts, "-c", "copy", file]);
+    const out = outDir(`by-field-${ext}`);
+    const run = cli([file, "--for", "160x96", "--out", out]);
+    assert.equal(run.status, 0, `${ext}: ${run.stderr}`);
+    const left = comb(path.join(out, "160x96.mp4"), 160, 96);
+    assert.ok(left < 0.1, `${ext}: ${left} pixels a row differ from the row above`);
+    assert.match(cli(["check", file, "--json"]).stdout, /"progressive"[^}]*"(tt|bb|tb|bt)"/, `${ext}: the check says so`);
   }
 });
 

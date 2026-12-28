@@ -16,7 +16,7 @@
 
 const fs = require("node:fs");
 const path = require("node:path");
-const { run, mustRun, unfinished, SHORT_FILE, opening, pickEncoder, probe, failure, refusal, saidBy, endedBy, openPicture, openSound, standing, fromOrigin, shownPicture, colorOf, colorIn, STANDS } = require("./ffmpeg");
+const { run, mustRun, unfinished, SHORT_FILE, opening, pickEncoder, probe, failure, refusal, saidBy, endedBy, openPicture, openSound, standing, lastTill, fromOrigin, shownPicture, colorOf, colorIn, STANDS } = require("./ffmpeg");
 const { wayIn, NEW } = require("./folder");
 const { windowPath, windowOf, shotAt, slackAt } = require("./plan");
 const { shapeOf, OWNERS } = require("./places");
@@ -154,6 +154,28 @@ function nudgeOf(times, fps) {
     return Math.abs(off) < 0.25 ? ((off > -1e-4 ? 0.25 : -0.25) - off) / (per * fps) : 0;
   }
   return 0;
+}
+
+// The same for the files of a run. The frames of a part come to their places as
+// they are (part.js zeroOf()).
+const nudgeIn = ({ info, times, fps }) => (info.cut ? 0 : nudgeOf(times, rateValue(fps)));
+
+// Where the place of the last frame ends in a file, `info.last` being that
+// frame's second.
+const lastPlaceEnds = (ctx) => (Math.round((ctx.info.last + nudgeIn(ctx)) * rateValue(ctx.fps) + 1e-6) + 1) / rateValue(ctx.fps);
+
+// The same ctx with room for the video's last frame, where the video leaves
+// open how long it is shown (ffmpeg.js packetTimes()): a recording without sound
+// can end with the very frame that shows the finished page. That one gets its
+// place, though the file is a part of a place longer for it, but not where that
+// takes it over one of the lengths in `limits`. A part has its room already
+// (part.js zeroOf()).
+function roomForLast(ctx, limits = []) {
+  const { info } = ctx;
+  if (info.last === undefined || info.cut) return ctx;
+  const needs = lastPlaceEnds(ctx);
+  if (needs <= info.duration + 0.0005 || limits.some((most) => info.duration <= most + 0.0005 && needs > most + 0.0005)) return ctx;
+  return { ...ctx, info: { ...info, duration: needs } };
 }
 
 // The moment of the video that frame k of a file shows, asked for one k after
@@ -376,17 +398,20 @@ function videoGraph(job, ctx) {
   // first's (ffmpeg.js); an interlaced picture field by field, before it
   // is deinterlaced.
   const interlaced = /^(tt|bb|tb|bt)$/.test(v.fieldOrder);
-  // The frames of a part come to their places as they are (part.js zeroOf()).
-  const nudge = info.cut ? 0 : nudgeOf(ctx.times, rateValue(fps));
-  const prep = info.cut ? partFrames(info) : [`setpts=PTS-${(Number(fromOrigin(info)) - nudge).toFixed(6)}/TB`];
+  const nudge = nudgeIn(ctx);
+  // Whether the last frame has to be told to stand to the end (ffmpeg.js
+  // lastTill()), which moves the others to their places as well.
+  const open = info.last !== undefined;
+  const prep = info.cut ? partFrames(info) : open ? [`setpts=PTS-${fromOrigin(info)}/TB`, "settb=AVTB"] : [`setpts=PTS-${(Number(fromOrigin(info)) - nudge).toFixed(6)}/TB`];
   prep.push(shownPicture(info, `:flags=lanczos${interlaced ? ":interl=-1" : ""}`));
   if (interlaced) prep.push("bwdif=mode=send_frame:parity=auto:deint=interlaced");
+  if (open) prep.push(lastTill(info.last, Math.max(info.duration, lastPlaceEnds(ctx)), nudge));
   // A picture that starts after the sound starts on its first frame,
   // held, so the two stay together, and one that ends before the sound
   // holds its last frame to the end of the sound (job.hold seconds).
   prep.push(`fps=${rateText(fps)}:start_time=0`);
   // So does the last frame of a part, where it stands to the part's end.
-  const hold = info.cut ? info.duration : job.hold;
+  const hold = info.cut ? info.duration : open ? 0 : job.hold;
   if (hold > 0) prep.push(`tpad=stop_mode=clone:stop_duration=${hold.toFixed(4)}`);
   // An end on a shot change goes to its place with that shot's first frame.
   const end = trim ? trim.end + (trim.atCut && trim.before === undefined ? nudge : 0) : info.duration;
@@ -918,4 +943,4 @@ function jobsFor(places, ctx) {
   return jobs;
 }
 
-module.exports = { outputRate, rateText, rateValue, trimFor, fitSize, nudgeOf, shownTimes, cropCommands, fineCrops, padExpression, videoGraph, audioGraph, loudnormInput, dynamicWhy, measureLoudness, loudnessOf, encodeSound, sizeLimit, encodeJob, jobsFor, windowOf, bytesText };
+module.exports = { outputRate, rateText, rateValue, trimFor, fitSize, nudgeOf, roomForLast, shownTimes, cropCommands, fineCrops, padExpression, videoGraph, audioGraph, loudnormInput, dynamicWhy, measureLoudness, loudnessOf, encodeSound, sizeLimit, encodeJob, jobsFor, windowOf, bytesText };

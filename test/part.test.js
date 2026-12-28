@@ -13,7 +13,7 @@ const test = require("node:test");
 const { askedPart, partWanted, partIn, partName, partWords, clockTime, onFilesClock, cropOfPart } = require("../skills/reframekit/scripts/lib/part");
 const { windowPath } = require("../skills/reframekit/scripts/lib/plan");
 const { defaultOut } = require("../skills/reframekit/scripts/lib/folder");
-const { fixture, paintedVideo, ffmpeg, probe, cli, outDir, runParams, knows, dir } = require("./helpers");
+const { fixture, paintedVideo, recording, numbersOf, ffmpeg, probe, cli, outDir, runParams, knows, dir } = require("./helpers");
 
 // Twenty four seconds at 30 frames a second in four shots, cut at 6, 12 and
 // 18 s. Each frame has its number along the top, in ten cells of two shades,
@@ -272,6 +272,45 @@ test("a part that begins a moment before the picture's last frame, or after it, 
   const frames = framesOf(path.join(out, "square.mp4"));
   assert.ok(Math.abs(frames.length - 12 * FPS) < 2, `${frames.length} frames`);
   assert.deepEqual([...new Set(frames.map((f) => f.number))], [last]);
+});
+
+test("a part has the last frame of a recording that never says how long a frame is shown, to the part's end, also a part that begins after it: 1 ms after the one before it, 4 ms, at its own place and two seconds after", () => {
+  for (const [name, last] of [["1 ms after", 1468], ["4 ms after", 1471], ["at its place", 1500], ["two seconds after", 3467]]) {
+    const at = [...Array.from({ length: 45 }, (_, i) => Math.round((i * 1000) / 30)), last];
+    const file = recording(path.join(dir, `part-last-${last}.mkv`), { at, sound: 6 });
+    for (const [from, to] of [[0.4, 5], [0.41, last / 1000 + 0.6], [last / 1000 + 0.3, last / 1000 + 1.4]]) {
+      const what = `${name}, ${from} to ${to}`;
+      const out = outDir(`part-last-${last}-${from}`);
+      const run = cli([file, "--for", "320x180", "--from", String(from), "--to", String(to), "--out", out]);
+      assert.equal(run.status, 0, `${what}: ${run.stderr}`);
+      const numbers = numbersOf(path.join(out, "320x180.mp4"));
+      const rate = probe(path.join(out, "320x180.mp4")).video.baseFps;
+      const stands = numbers.filter((n) => n === 45).length;
+      assert.equal(numbers[numbers.length - 1], 45, `${what}: ${numbers.join(" ")}`);
+      assert.ok(Math.abs(stands / rate - (to - Math.max(from, last / 1000))) < 1.5 / rate, `${what}: ${stands} places`);
+    }
+  }
+});
+
+test("a part to the end of a recording without a sound that never says how long a frame is shown has its last frame as the whole video has it, for one place, or to the length the video states", () => {
+  const steady = (n, rate, last) => [...Array.from({ length: n }, (_, i) => Math.round((i * 1000) / rate)), last];
+  const uneven = Array.from({ length: 50 }, (_, i) => Math.round((i * 1000) / 15 + (i && i < 49 ? 9 * Math.sin(1.7 * i) : 0)));
+  for (const [name, given, last] of [
+    ["no length", { at: steady(80, 30, 3300) }, 80],
+    ["a length of 5 s", { at: steady(80, 30, 3300), length: 5 }, 80],
+    ["uneven frames", { at: [...uneven.slice(0, 49), 3300] }, 49],
+  ]) {
+    const file = recording(path.join(dir, `part-silent-${name.replace(/[^a-z0-9]+/g, "-")}.mkv`), given);
+    const stands = [[], ["--from", "0.31"], ["--from", "0.5"], ["--from", "1.234"]].map((args) => {
+      const out = outDir(`${path.basename(file, ".mkv")}-${args[1] || "whole"}`);
+      const run = cli([file, "--for", "320x180", ...args, "--out", out]);
+      assert.equal(run.status, 0, `${name}, ${args.join(" ")}: ${run.stderr}`);
+      const numbers = numbersOf(path.join(out, "320x180.mp4"));
+      assert.equal(numbers[numbers.length - 1], last, `${name}, ${args.join(" ")}: ${numbers.join(" ")}`);
+      return numbers.filter((n) => n === last).length;
+    });
+    assert.ok(stands.slice(1).every((n) => Math.abs(n - stands[0]) <= 1), `${name}: ${stands.join(", ")}`);
+  }
 });
 
 test("where the sound goes on for less than half a second after the picture, a part to the video's end holds the last frame till there", () => {

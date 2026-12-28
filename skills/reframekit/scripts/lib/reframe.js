@@ -14,7 +14,7 @@ const { checkTools, probe, measureLength, pickEncoder, stopAll, sameGiven, withG
 const { analyze } = require("./analyze");
 const { shotsOf, planWindows, coverTime, cropJson, readCrop, changes, shapesFor } = require("./plan");
 const { parseCuts, timelineFor, stepsFor, readSteps, brandColor, normHex } = require("./hints");
-const { outputRate, rateText, rateValue, trimFor, jobsFor, encodeJob, measureLoudness, loudnessOf } = require("./render");
+const { outputRate, rateText, rateValue, trimFor, roomForLast, jobsFor, encodeJob, measureLoudness, loudnessOf } = require("./render");
 const { drawSheets, drawLooks, drawFollowed, sheetTitle, followedTitle } = require("./sheet");
 const { fitFocus, focusShots, pagesFor, lookAt, apartWords, pagesAsJson } = require("./focus");
 const { checkFile, layoutOf } = require("./check");
@@ -655,12 +655,13 @@ async function reframed(video, options) {
   if (wide > 0 && high > 0) settle(wide, high);
   else settle(found.video.displayWidth, found.video.displayHeight);
   // A video with no index is read from a copy (ffmpeg.js), and a video
-  // that does not state its length is measured, a run that a signal stops
-  // with the rest: the crop.json and the cuts given are checked against
-  // the length that comes to, once the run has its folder. Any other video
-  // is checked now, before any work.
+  // that does not state its length, or how long its last frame is shown, is
+  // measured, a run that a signal stops with the rest: the crop.json and the
+  // cuts given are checked against the length that comes to, once the run has
+  // its folder. Any other video is checked now, before any work.
   const copied = unindexed(found);
-  let fitted = copied || found.unstated ? null : fitArguments(args, found, shapes, options);
+  const open = found.unstated || found.video.rateUnsaid;
+  let fitted = copied || open ? null : fitArguments(args, found, shapes, options);
 
   const pad = args.pad;
   if (pad.from) notes.push(`Padded pictures sit on ${pad.hex}, from ${pad.from}.`);
@@ -700,12 +701,13 @@ async function reframed(video, options) {
       fitted = fitArguments(args, info, shapes, options);
       notes.push(...fitted.notes);
       if (!found.unstated && Math.abs(found.duration - info.duration) > 1) notes.push(`${path.basename(video)} gives its length as ${found.duration.toFixed(2)} s, but its picture and sound last ${info.duration.toFixed(2)} s: its times jump, as where two recordings were joined, so the files hold its parts back to back.`);
-    } else if (found.unstated) {
-      log(`Measuring ${path.basename(video)}, which does not state its length`);
-      info = await measureLength(found, video);
+    } else if (open) {
+      if (found.unstated) log(`Measuring ${path.basename(video)}, which does not state its length`);
+      info = await measureLength(found, video, { last: true });
       usable(info);
       fitted = fitArguments(args, info, shapes, options);
       notes.push(...fitted.notes);
+      if (!found.unstated && found.duration - info.duration > 1) notes.push(`${path.basename(video)} gives its length as ${found.duration.toFixed(2)} s, but its picture${info.audio ? " and its first sound end" : " ends"} after ${info.duration.toFixed(2)} s, so the files end there too.`);
     }
     const { given, cuts, cutsNote, part } = fitted;
     // The part of the video, which every reading of it keeps to (part.js).
@@ -721,7 +723,8 @@ async function reframed(video, options) {
       // The index can state more than the picture and the sound have. A part
       // that begins past both, or right before their end, is refused as one at
       // the video's end is, and the files of any other end where the media does.
-      const ends = await mediaEnd(info, video, times);
+      // One that leaves open how long its last frame is shown was measured.
+      const ends = info.video.rateUnsaid ? null : await mediaEnd(info, video, times);
       if (ends !== null) {
         partIn(part, r3(ends));
         info.part.ends = ends;
@@ -776,6 +779,11 @@ async function reframed(video, options) {
       }
     };
     const keyTimes = () => ifListed("keys");
+    // The last frame of a video that leaves open how long it is shown
+    // (packetTimes() in ffmpeg.js): the readings, the pages and the files have it
+    // stand to the end. A part knows its last frame by itself (part.js).
+    const last = v.rateUnsaid && !part ? await ifListed("last") : null;
+    if (last !== null) info.last = last;
     if (given) {
       ({ picture, shots, cover } = given);
       if (options.cover !== undefined) cover = r3(Math.max(span.from, Math.min(span.to, options.cover)));
@@ -850,7 +858,7 @@ async function reframed(video, options) {
     // When each frame is shown, where some may stand for longer than others:
     // the pages show the one on show at their second, not the next (ffmpeg.js
     // onShow()). A list that fails leaves them the next.
-    if (!times && (v.variable || v.fps < 1 / STANDS)) times = await ifListed("times");
+    if (!times && (v.variable || v.fps < 1 / STANDS || info.last !== undefined)) times = await ifListed("times");
     log("Drawing sheet.png");
     const title = (room) => sheetTitle(path.basename(video), v, span.to - span.from, shots.length, room);
     const sheets = await drawSheets({ info, picture, shots, shapes, work, title, held: held ? held.from : null, times });
@@ -961,7 +969,7 @@ async function reframed(video, options) {
     // From here to the files' entries the times are those of the files, which
     // begin at 0 where a part begins (part.js): onVideo() gives the video's again.
     const limits = [options.seconds, ...(options.trim !== false ? places.map((p) => p.limits && p.limits.seconds && p.limits.seconds.max) : [])].filter((s) => s > 0);
-    const ctx = onFilesClock({ info, picture, shots, mode, pad, seconds: options.seconds, trim: options.trim !== false, lufs, fps, cover, work, log, version, held, times }, limits);
+    const ctx = roomForLast(onFilesClock({ info, picture, shots, mode, pad, seconds: options.seconds, trim: options.trim !== false, lufs, fps, cover, work, log, version, held, times }, limits), limits);
     if (part && info.audio && !(await soundInPart(info, video))) {
       ctx.info.audio = null;
       notes.push(`${path.basename(video)} has no sound in ${partWords(part)}, so the files have none.`);

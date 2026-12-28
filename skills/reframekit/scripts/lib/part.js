@@ -294,7 +294,9 @@ function onFilesClock(ctx, limits = []) {
   shots[0].start = 0;
   return {
     ...ctx,
-    info: { ...info, origin: (Number.isFinite(info.origin) ? info.origin : 0) + zero, duration: seconds, cut },
+    // `last` where no frame comes after the part's last one: that one has to be
+    // told to stand to the end (ffmpeg.js lastTill()).
+    info: { ...info, origin: (Number.isFinite(info.origin) ? info.origin : 0) + zero, duration: seconds, cut, last: last !== null && next === null && !cut.still ? at(last) : undefined },
     shots,
     cover: Math.max(0, at(ctx.cover)),
     held: ctx.held && { from: at(ctx.held.from), to: Math.min(seconds, at(ctx.held.to)) },

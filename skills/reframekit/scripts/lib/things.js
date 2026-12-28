@@ -13,7 +13,7 @@
 
 const fs = require("node:fs");
 const path = require("node:path");
-const { mustRun, openVideo, fromOrigin, seekTo, together, shownPicture } = require("./ffmpeg");
+const { mustRun, openVideo, fromOrigin, lastTill, seekTo, together, shownPicture } = require("./ffmpeg");
 const { wayIn, turn } = require("./folder");
 
 const clamp = (x, lo, hi) => (x < lo ? lo : x > hi ? hi : x);
@@ -227,9 +227,15 @@ async function sampled(scene) {
   while (sizeAt(whole, k).w * sizeAt(whole, k).h * 1.5 * SAMPLES > SAMPLE_BYTES) k *= 2;
   const long = shot.end - shot.start;
   const at = Array.from({ length: SAMPLES }, (_, i) => shot.start + ((i + 0.5) * long) / SAMPLES);
+  // The last frame of the video, or of the part, stands to the shot's end where
+  // the video leaves open how long a frame is shown (ffmpeg.js packetTimes()).
+  const last = info.last ?? (info.video.rateUnsaid && info.part ? info.part.last : undefined);
   const list = [];
   if (long > 20) {
-    const rest = together(at, scene.keyTimes ? await scene.keyTimes() : null);
+    // Each reading takes the first frame from its second on, so none past that
+    // frame's own.
+    const from = last === undefined ? at : at.map((t) => Math.min(t, last - 0.0005));
+    const rest = together(from, scene.keyTimes ? await scene.keyTimes() : null);
     let failed = null;
     const grab = async () => {
       while (rest.length) {
@@ -252,7 +258,8 @@ async function sampled(scene) {
   }
   // Frame n of a constant rate is the last one before the middle of its turn.
   const size = sizeAt(whole, k);
-  const rate = `fps=${SAMPLES}000/${Math.max(1, Math.round(long * 1000))}:start_time=${shot.start.toFixed(6)}`;
+  const stands = last !== undefined && last < shot.end ? `${lastTill(last, shot.end)},` : "";
+  const rate = `${stands}fps=${SAMPLES}000/${Math.max(1, Math.round(long * 1000))}:start_time=${shot.start.toFixed(6)}`;
   const take = (bytes, n) => n < SAMPLES && list.push({ t: at[n], picture: placed(Uint8Array.from(bytes), whole, size) });
   await piped([...reading(info, shot.start), `${counted(info)},${within(shot.start, shot.end)},${rate},${shrunk(info, whole, size)}`], size, take, `Reading shot ${shot.n} of ${name}`, work);
   return { k, list };

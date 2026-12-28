@@ -10,6 +10,7 @@ const path = require("node:path");
 const { spawn, spawnSync } = require("node:child_process");
 const { WHY, SIGNALS, wayIn } = require("./folder");
 const { layoutOf, cutText } = require("./mp4");
+const { rateUnsaid } = require("./matroska");
 const { tell } = require("./media");
 const { keepGiven, forgetGiven } = require("./given");
 const { cut } = require("./params");
@@ -639,6 +640,11 @@ function probe(file, name = file, held = null, given = false) {
   };
   let video = null;
   if (v) {
+    // The order it states, or the one its first frame does. A description that
+    // gives none has none, or ffprobe 4.4 made it, which knows none of an
+    // H.264 in an MP4 or a MOV.
+    const unordered = v.codec_name === "h264" && /^(|unknown)$/.test(v.field_order || "");
+    const fieldOrder = (unordered && fieldsOf(opened, v.index)) || v.field_order || "";
     const sideRotation = (v.side_data_list || []).map((d) => Number(d.rotation)).find((n) => Number.isFinite(n));
     const rotation = Number.isFinite(sideRotation) ? sideRotation : Number((v.tags || {}).rotate) || 0;
     const [sn, sd] = String(v.sample_aspect_ratio || "1:1").split(":").map(Number);
@@ -664,9 +670,11 @@ function probe(file, name = file, held = null, given = false) {
       sarValue: sar,
       // Its rates, and whether its frames do not come at one steady rate.
       ...rates,
+      // Whether the file leaves open how long a frame of it is shown.
+      rateUnsaid: matroska && rateUnsaid(held ? held.fd : file, v.index, skip),
       frames: Number(v.nb_frames) || (matroska && Number(tagOf(v, "NUMBER_OF_FRAMES"))) || 0,
       pixFmt: v.pix_fmt || "",
-      fieldOrder: v.field_order || "",
+      fieldOrder,
       colorTransfer: v.color_transfer || "",
       colorSpace: v.color_space || "",
       colorPrimaries: v.color_primaries || "",
@@ -718,6 +726,9 @@ function probe(file, name = file, held = null, given = false) {
     // Whether a stream states where it starts, so that the origin is not
     // measured.
     startsGiven: starts.length > 0,
+    // Whether nothing else in it lasts, no sound either, so that the length it
+    // states is the picture's.
+    alone: streams.every((s) => s === v || s.codec_type === "attachment" || Boolean(s.disposition && s.disposition.attached_pic)),
     // How many sound tracks the file has; only the first is used.
     audioTracks: streams.filter((s) => s.codec_type === "audio").length,
     formatName: format.format_name || "",
@@ -726,6 +737,23 @@ function probe(file, name = file, held = null, given = false) {
     video,
     audio,
   };
+}
+
+// How the first frame of a stream lies, as ffmpeg decodes it: "tt" or "bb" for
+// two fields, of which the upper or the lower comes first, and null for a whole
+// picture. For a stream whose description does not say it. ffprobe would be
+// asked for the first packet, which holds one field alone where the two are
+// pictures of their own. A look that fails tells nothing, and the video is
+// taken as it was described.
+function fieldsOf(opened, index) {
+  const first = (is) => {
+    const args = ["-hide_banner", "-nostdin", "-v", "error", ...opening(opened), "-map", `0:${index}`, "-vf", `trim=end_frame=1,select='${is}'`, "-f", "framecrc", "-"];
+    debug(ffmpegPath(), args, opened.held);
+    const r = spawnSync(ffmpegPath(), args, { encoding: "utf8", stdio: ["pipe", "pipe", "pipe", ...(opened.held ? opened.held.fds : [])], timeout: 120_000, env: inColor() });
+    return /^0,/m.test(r.stdout || "");
+  };
+  if (!first("not(eq(interlace_type,PROGRESSIVE))")) return null;
+  return first("eq(interlace_type,BOTTOMFIRST)") ? "bb" : "tt";
 }
 
 // The length of a video whose container does not state it (probe()'s
@@ -739,15 +767,27 @@ function probe(file, name = file, held = null, given = false) {
 // disk. A list that fails, or that has no packet, stops the run with what
 // happened. Returns the info, measured. `name` is the video as it was
 // given.
-async function measureLength(info, name = info.file) {
-  if (!info.unstated) return info;
+//
+// With `last`, for a run that makes files of it, a video that leaves open how
+// long its last frame is shown (`rateUnsaid`) is measured though it states a
+// length: that is the second its longest track ends at, whichever that is, and
+// counts from 0, also where the first frame comes late. The last frame shows for
+// a thirtieth of a second at least, and to where the sound ends. A recording
+// without a sound has its stated length, as the screen can have stood till then:
+// a web app writes that in when the recording is over. It has not where the
+// file breaks off, as a download that stopped early does. A list that fails
+// leaves such a video as it is stated.
+const SHOWN_LEAST = 1 / 30;
+async function measureLength(info, name = info.file, { last = false } = {}) {
+  const open = last && info.video.rateUnsaid;
+  if (!info.unstated && !open) return info;
   const picture = String(info.video.index);
   const sound = info.audio ? String(info.audio.index) : null;
   const num = (x) => (x === undefined || x === "" || x === "N/A" ? NaN : Number(x));
   let first = Infinity;
   let end = -Infinity;
-  const frames = { count: 0, first: Infinity, end: -Infinity };
-  const blocks = { first: Infinity, end: -Infinity };
+  const frames = { count: 0, first: Infinity, last: -Infinity, end: -Infinity };
+  const blocks = { first: Infinity, last: -Infinity, end: -Infinity };
   const take = (line) => {
     const [index, pts, dts, dur] = line.trim().split(",");
     if (index !== picture && index !== sound) return;
@@ -759,6 +799,7 @@ async function measureLength(info, name = info.file) {
     const own = index === picture ? frames : blocks;
     if (index === picture) frames.count++;
     own.first = Math.min(own.first, at);
+    own.last = Math.max(own.last, at);
     own.end = Math.max(own.end, ends);
   };
   let rest = "";
@@ -773,9 +814,11 @@ async function measureLength(info, name = info.file) {
   });
   if (rest) take(rest);
   const cannot = (why) => Object.assign(new Error(`${name} ${why}`), { why: `it ${why}` });
+  const lacks = info.unstated ? "does not state its length" : "does not say how long its last frame is shown";
   // A signal that stops a run says nothing of the file: a check stops on
   // it. A crash, or a kill as when memory runs out, is the file's reason.
-  if (stops(r.signal)) throw Object.assign(new Error(`${name} does not state its length, and ffprobe ${endedBy(r.signal, " while it measured it")}`), { stopped: r.signal });
+  if (stops(r.signal)) throw Object.assign(new Error(`${name} ${lacks}, and ffprobe ${endedBy(r.signal, " while it measured it")}`), { stopped: r.signal });
+  if (!info.unstated && (r.signal || r.code !== 0 || !frames.count)) return info;
   if (r.signal) throw cannot(`does not state its length, and ffprobe ${endedBy(r.signal, " while it measured it")}`);
   if (r.code !== 0) {
     const last = reasonIn(r.stderr, info.held ? info.held.at : path.resolve(info.file));
@@ -783,6 +826,11 @@ async function measureLength(info, name = info.file) {
   }
   if (!Number.isFinite(first)) throw cannot("does not state its length, and ffprobe found no packet of its picture or its sound to measure it by");
   const origin = info.startsGiven ? info.origin : first;
+  if (open) end = Math.max(end, frames.last + SHOWN_LEAST);
+  if (!info.unstated) {
+    if (info.alone && !/ended prematurely/i.test(r.stderr)) end = Math.max(end, info.duration + Math.min(0, origin));
+    return { ...info, origin, duration: Math.max(0, end - origin) };
+  }
   const video = { ...info.video, frames: info.video.frames || frames.count };
   if (!(video.duration > 0) && frames.count) Object.assign(video, { startTime: frames.first, duration: Math.max(0, frames.end - frames.first) });
   const audio = info.audio && !(info.audio.duration > 0) && Number.isFinite(blocks.first) ? { ...info.audio, startTime: blocks.first, duration: Math.max(0, blocks.end - blocks.first) } : info.audio;
@@ -996,9 +1044,13 @@ async function gapsOf(info, name = info.file) {
 // digits ffprobe prints, which put every second frame one place off in a
 // video whose start is no whole number of microseconds. Both are null where a
 // packet states no time, as in an AVI or an MPEG-PS with B-frames, or where
-// there is none. ffprobe lists the packets through run(), as in gapsOf(), and
-// a list that fails stops the run with how ffprobe ended; the error of one
-// that no signal stopped is `unlisted`, for who can do without the list.
+// there is none. `last` is the second of the last frame where the file leaves
+// open how long that one is shown, else null: a browser that records a screen
+// writes a frame when something changes, and never how long one is on
+// (matroska.js), so the finished page at the end of a demo is a frame like any
+// other. ffprobe lists the packets through run(), as in gapsOf(), and a list
+// that fails stops the run with how ffprobe ended; the error of one that no
+// signal stopped is `unlisted`, for who can do without the list.
 async function packetTimes(info, name = info.file) {
   if (info.part) return partTimes(info, name);
   const ticks = [];
@@ -1031,10 +1083,26 @@ async function packetTimes(info, name = info.file) {
     const said = r.signal ? "" : reasonIn(r.stderr, [info.held ? info.held.at : path.resolve(info.file), info.file]);
     throw Object.assign(new Error(`${what} ${r.signal ? endedBy(r.signal) : `failed${said ? `: ${said}` : ""}`}`), { unlisted: true });
   }
-  if (timeless || !ticks.length || !(clockRate > 0)) return { times: null, keys: null };
+  if (timeless || !ticks.length || !(clockRate > 0)) return { times: null, keys: null, last: null };
   const off = Math.round(SHIFT / clockRate) - Number(fromOrigin(info)) / clockRate;
   const seconds = (list) => Float64Array.from(list, (n) => Math.trunc(n + off) * clockRate);
-  return { times: rising(seconds(ticks)), keys: seconds(keyTicks).sort() };
+  const times = rising(seconds(ticks));
+  return { times, keys: seconds(keyTicks).sort(), last: info.video.rateUnsaid ? times[times.length - 1] : null };
+}
+
+// The filters that have the last frame of a video, shown at `last`, stand to
+// the second `to`: a copy of it, put there. They go right before an fps filter,
+// which gives a frame out only once it knows of a later place in the file that
+// the picture reaches. Behind the last frame it goes by the picture's end, and
+// where the file leaves that open ffmpeg 4.4 takes the last frame's own time
+// for it, and later versions as much again as lies between the last two frames:
+// so that frame was left out, and the screen before it stood to the end. The
+// copy's own time is the last frame's or one frame later, as the version of
+// ffmpeg has it. They count on a clock of a microsecond (settb), and every
+// other frame is moved by `nudge` seconds (render.js nudgeOf()).
+function lastTill(last, to, nudge = 0) {
+  const own = nudge ? `PTS+${nudge.toFixed(6)}/TB` : "PTS";
+  return `tpad=stop_mode=clone:stop=1,setpts='if(gt(T,${(last - 0.0005).toFixed(4)})*eq(PTS,PREV_INPTS)+gt(T,${(last + 0.0005).toFixed(4)}),${to.toFixed(4)}/TB,${own})'`;
 }
 
 // The same for the part of a video a run is of (part.js), from the key frame
@@ -1148,10 +1216,11 @@ async function mediaEnd(info, name, times) {
 // The filters a part's picture goes through first where one frame stands all
 // through it (part.js onFilesClock()): that frame alone, at 0, and a copy of it
 // `lasts` seconds later, as the filters that fill the time between two frames
-// give none for one.
+// give none for one. Half a thousandth on either side of it, as Matroska can
+// have the frame before it a thousandth earlier.
 function standing(info, { shown, lasts }) {
   const at = shown + Number(fromOrigin(info));
-  return [`trim=start=${(at - 0.001).toFixed(4)}:end=${(at + 0.001).toFixed(4)}`, "tpad=stop_mode=clone:stop=1", "settb=AVTB", `setpts=N*${lasts.toFixed(6)}/TB`];
+  return [`trim=start=${(at - 0.0005).toFixed(4)}:end=${(at + 0.0005).toFixed(4)}`, "tpad=stop_mode=clone:stop=1", "settb=AVTB", `setpts=N*${lasts.toFixed(6)}/TB`];
 }
 
 // A list of seconds in order, each once, from the video's origin on.
@@ -1237,4 +1306,4 @@ function pickEncoder() {
   return encoder;
 }
 
-module.exports = { MISSING, ffmpegPath, ffprobePath, checkTools, unanswered, run, mustRun, unfinished, SHORT_FILE, sameGiven, withGiven, opening, probe, measureLength, pickEncoder, rational, ratesOf, lastLine, ownLines, saidBy, unsaid, failure, refusal, endedBy, stops, stopAll, stoppedLately, openVideo, openPicture, openSound, soundInPart, mediaEnd, standing, fromOrigin, seekTo, shownPicture, colorOf, colorIn, SHIFT, unindexed, readableCopy, gapsOf, packetTimes, together, frameTimes, STANDS, onShow };
+module.exports = { MISSING, ffmpegPath, ffprobePath, checkTools, unanswered, run, mustRun, unfinished, SHORT_FILE, sameGiven, withGiven, opening, probe, measureLength, pickEncoder, rational, ratesOf, lastLine, ownLines, saidBy, unsaid, failure, refusal, endedBy, stops, stopAll, stoppedLately, openVideo, openPicture, openSound, soundInPart, mediaEnd, standing, lastTill, fromOrigin, seekTo, shownPicture, colorOf, colorIn, SHIFT, unindexed, readableCopy, gapsOf, packetTimes, together, frameTimes, STANDS, onShow };

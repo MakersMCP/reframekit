@@ -286,6 +286,144 @@ function paintedVideo(file, { width = 320, height = 180, rate = "30", n, paint, 
   return file;
 }
 
+// A video as a browser records a screen, a frame for each millisecond in `at`:
+// nothing in the file says how long one is shown, neither its last nor any
+// other (Matroska's DefaultDuration, made an element that says nothing), nor
+// how long the video is (-live), unless both are `stated`. With `length` it
+// says how long it is alone: as many seconds, or with true what ffmpeg writes,
+// the second its longest track ends at, counted from 0. `sound` is the length
+// of its sound in seconds, 0 for none, which begins with the first frame, and
+// `second` that of another sound track. The number of each frame is in the
+// picture unless `paint` paints another one.
+function recording(file, { at, sound = 0, second = 0, stated = false, length = 0, paint = numbered, width = 320, height = 180 }) {
+  const webm = file.endsWith(".webm");
+  const coded = webm ? ["-c:v", "libvpx", "-deadline", "realtime", "-cpu-used", "8", "-b:v", "2M", "-c:a", "libopus"] : ["-bf", "0", "-c:a", "pcm_s16le"];
+  const times = at.map((ms, i) => `eq(N,${i})*${ms}`);
+  // The filter takes a hundred numbers in a sum, and not many more.
+  const sums = Array.from({ length: Math.ceil(times.length / 20) }, (_, i) => `(${times.slice(i * 20, i * 20 + 20).join("+")})`);
+  const sounds = [sound, second].filter(Boolean);
+  const maps = [`${sounds.length}:v`, ...sounds.map((_, i) => `${i}:a`)].flatMap((map) => ["-map", map]);
+  paintedVideo(file, {
+    width,
+    height,
+    n: at.length,
+    paint: (i, y, u, v) => paint(i, y, u, v),
+    input: sounds.flatMap((d) => ["-f", "lavfi", "-i", `sine=f=330:r=48000:d=${d}`]),
+    output: [...(sounds.length ? maps : []), ...coded, "-vf", `settb=1/1000,setpts='${sums.join("+")}'`, ...(at[0] ? ["-af", `asetpts=PTS+${at[0] / 1000}/TB`] : []), "-enc_time_base:v", "1:1000", ...(knows("-fps_mode") ? ["-fps_mode", "passthrough"] : ["-vsync", "0"]), ...(stated || length ? [] : ["-live", "1"])],
+  });
+  if (stated) return file;
+  const bytes = fs.readFileSync(file);
+  const lasts = bytes.indexOf(Buffer.from([0x23, 0xe3, 0x83]));
+  if (!(lasts > 0 && lasts < 4000)) throw new Error(`${file} does not say how long a frame is shown`);
+  const wide = bytes[lasts + 3] & 0x7f;
+  bytes.fill(0, lasts, lasts + 4 + wide);
+  bytes.writeUInt16BE(0xec80 | (wide + 2), lasts);
+  if (length > 0 && length !== true) {
+    const long = bytes.indexOf(Buffer.from([0x44, 0x89, 0x88]));
+    if (!(long > 0 && long < lasts)) throw new Error(`${file} does not say how long it is`);
+    bytes.writeDoubleBE(length * 1000, long + 3);
+  }
+  fs.writeFileSync(file, bytes);
+  return file;
+}
+
+// A frame's number as sixteen bars, light or dark, and the numbers of all the
+// frames of a file that shows the whole of a picture of 320x180.
+const numbered = (i, y) => {
+  for (let r = 0; r < 180; r++) for (let b = 0; b < 16; b++) y.fill((i >> b) & 1 ? 200 : 40, r * 320 + b * 20, r * 320 + b * 20 + 20);
+};
+function numbersOf(file) {
+  const r = spawnSync("ffmpeg", ["-v", "error", "-i", file, "-map", "0:v:0", "-vf", "scale=320:180:flags=area,format=gray", knows("-fps_mode") ? "-fps_mode" : "-vsync", "passthrough", "-f", "rawvideo", "-"], { maxBuffer: 1 << 28 });
+  if (r.status !== 0) throw new Error(String(r.stderr));
+  const size = 320 * 180;
+  return Array.from({ length: r.stdout.length / size }, (_, k) => Array.from({ length: 16 }, (_, b) => (r.stdout[k * size + 90 * 320 + b * 20 + 10] > 120 ? 2 ** b : 0)).reduce((x, y) => x + y));
+}
+
+// An H.264 of `n` frames whose two fields are pictures of their own, as some
+// camcorders and broadcasts have them and no encoder of ffmpeg's writes: a bar
+// that goes four pixels a field, its samples stored as they are.
+function fieldByField(name, n) {
+  const [width, height] = [160, 96];
+  const bits = () => {
+    const bytes = [];
+    let last = 0;
+    let k = 0;
+    const u = (v, l) => {
+      for (let i = l - 1; i >= 0; i--) {
+        last = (last << 1) | ((v >> i) & 1);
+        if (++k < 8) continue;
+        bytes.push(last);
+        last = k = 0;
+      }
+    };
+    const ue = (v) => u(v + 1, 2 * (32 - Math.clz32(v + 1)) - 1);
+    const align = () => {
+      while (k) u(0, 1);
+    };
+    const end = () => {
+      u(1, 1);
+      align();
+      return bytes;
+    };
+    return { bytes, u, ue, align, end };
+  };
+  const unit = (head, bytes) => {
+    const out = [0, 0, 0, 1, head];
+    let zeros = 0;
+    for (const x of bytes) {
+      if (zeros >= 2 && x <= 3) {
+        out.push(3);
+        zeros = 0;
+      }
+      out.push(x);
+      zeros = x ? 0 : zeros + 1;
+    }
+    return Buffer.from(out);
+  };
+  const set = (...fields) => {
+    const b = bits();
+    for (const [v, l] of fields) {
+      if (l) b.u(v, l);
+      else b.ue(v);
+    }
+    return b.end();
+  };
+  // The stream's own values, then the picture's: main profile, frames that may
+  // be two fields, one slice a field.
+  const sps = unit(0x67, set([77, 8], [0, 8], [30, 8], [0], [0], [0], [4], [1], [0, 1], [width / 16 - 1], [height / 32 - 1], [0, 1], [0, 1], [1, 1], [0, 1], [0, 1]));
+  const pps = unit(0x68, set([0], [0], [0, 1], [0, 1], [0], [0], [0], [0, 1], [0, 2], [0], [0], [0], [1, 1], [0, 1], [0, 1]));
+  const out = [];
+  for (let i = 0; i < 2 * n; i++) {
+    const [frame, field] = [i >> 1, i % 2];
+    const first = i % 50 === 0;
+    if (first) out.push(sps, pps);
+    const b = bits();
+    b.ue(0);
+    b.ue(7);
+    b.ue(0);
+    b.u((frame % 25) % 16, 4);
+    b.u(1, 1);
+    b.u(field, 1);
+    if (first) b.ue((i / 50) % 2);
+    b.u((i % 50) & 255, 8);
+    b.u(0, first ? 2 : 1);
+    b.ue(0);
+    b.ue(1);
+    const bar = 4 * (i % 25) + 20;
+    for (let m = 0; m < (width * height) / 512; m++) {
+      b.ue(25);
+      b.align();
+      const left = (m % (width / 16)) * 16 - bar;
+      for (let y = 0; y < 16; y++) for (let x = left; x < left + 16; x++) b.bytes.push(x >= 0 && x < 20 ? 220 : 60);
+      for (let c = 0; c < 128; c++) b.bytes.push(128);
+    }
+    out.push(unit(first ? 0x65 : 0x61, b.end()));
+  }
+  const file = path.join(dir, name);
+  fs.writeFileSync(file, Buffer.concat(out));
+  return file;
+}
+
 // Every frame of one file's picture as the kit's own filter graph makes it,
 // not encoded: the windows of `shots` for the shape `key`, cut from the
 // video for `place`. at(k, x, y) is frame k's [Y, U, V] there, and luma(k)
@@ -321,4 +459,4 @@ async function windowFrames(file, { shots, key = "9:16", place = "180x320", pad 
 // (lib/media.js hold()), where the system tells which that is.
 const GIVEN = "$* $(readlink /proc/$$/fd/3 2>/dev/null)";
 
-module.exports = { dir, CLI, ffmpeg, movingBox, keepsCase, fixture, wordedVideo, paintedVideo, windowFrames, probe, loudness, frameAt, cli, outDir, GIVEN, knows, paramsOf, runParams, TWO_SHOTS, ENCODE, SOUND };
+module.exports = { dir, CLI, ffmpeg, movingBox, keepsCase, fixture, wordedVideo, paintedVideo, recording, numbered, numbersOf, fieldByField, windowFrames, probe, loudness, frameAt, cli, outDir, GIVEN, knows, paramsOf, runParams, TWO_SHOTS, ENCODE, SOUND };

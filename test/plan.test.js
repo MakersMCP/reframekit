@@ -13,7 +13,7 @@ const { probe, checkTools } = require("../skills/reframekit/scripts/lib/ffmpeg")
 const { analyze } = require("../skills/reframekit/scripts/lib/analyze");
 const { shotsOf, planWindows, shapesFor, windowPath, pchip, keyframesOf, windowOf } = require("../skills/reframekit/scripts/lib/plan");
 const { parsePlaces } = require("../skills/reframekit/scripts/lib/places");
-const { fixture, frameAt, knows, paintedVideo, wordedVideo, cli, outDir, dir, TWO_SHOTS } = require("./helpers");
+const { fixture, ffmpeg, frameAt, knows, paintedVideo, recording, wordedVideo, cli, outDir, dir, TWO_SHOTS } = require("./helpers");
 
 async function planOf(name, places = "tiktok,feed,square") {
   checkTools();
@@ -98,6 +98,65 @@ test("the pages of a plan show the picture on show at their second, not the next
   for (let row = 0; row < 3; row++) for (let m = 0; m < 3; m++) {
     const [r] = sheet.at(24 + m * 334 + 300, 92 + row * 232 + 30 + 60);
     assert.ok(Math.abs(r - gray(row)) <= 3, `shot ${row + 1}, moment ${m + 1}: ${r}, not ${gray(row)}`);
+  }
+});
+
+test("the last screen of a recording that never says how long a frame is shown is read, sampled and on the sheet, though it is a single frame that stands to the end of the sound, also where it comes a thousandth after the one before it", async () => {
+  // A bar goes over a dark page for three seconds, and then the finished page
+  // comes, light, with a pattern on its right.
+  const paint = (i, y) => {
+    y.fill(i === 90 ? 215 : 50);
+    if (i < 90) for (let r = 100; r < 200; r++) y.fill(200, r * 640 + i * 6, r * 640 + i * 6 + 40);
+    else for (let r = 100; r < 260; r += 8) for (let x = 440; x < 600; x += 8) for (let q = 0; q < 4; q++) y.fill(30, (r + q) * 640 + x, (r + q) * 640 + x + 4);
+  };
+  const { sampled } = require("../skills/reframekit/scripts/lib/things");
+  const { packetTimes, probe: kitProbe } = require("../skills/reframekit/scripts/lib/ffmpeg");
+  for (const [ext, comes] of [["mkv", 3000], ["webm", 3000], ["mkv", 2968]]) {
+    const at = [...Array.from({ length: 90 }, (_, i) => Math.round((i * 1000) / 30)), comes];
+    const file = recording(path.join(dir, `finished-${comes}.${ext}`), { at, sound: 6, paint, width: 640, height: 360 });
+    const out = outDir(`finished-${comes}-${ext}`);
+    const run = cli([file, "--for", "180x320", "--plan", "--out", out, "--json"]);
+    assert.equal(run.status, 0, run.stderr);
+    const { shots } = JSON.parse(fs.readFileSync(path.join(out, "crop.json"), "utf8"));
+    assert.equal(shots.length, 2, `${ext}: ${JSON.stringify(shots.map((s) => s.start))}`);
+    const window = shots[1].windows["9:16"];
+    const [, left] = window.path[0];
+    assert.ok(left <= 442 && left + window.w >= 598, `${ext}: the window from ${left} on, ${window.w} wide, has the pattern: ${window.why}`);
+    // Every moment of the last shot in the sheet, right of the window's outline.
+    const sheet = frameAt(path.join(out, "sheet.png"), 0);
+    for (let m = 0; m < 3; m++) {
+      const [r] = sheet.at(24 + m * 334 + 20, 92 + 232 + 30 + 20);
+      assert.ok(r > 200, `${ext}, moment ${m + 1} of the last shot: ${r}`);
+    }
+    // What focus goes by: the shot as fifteen moments of it show it.
+    const info = kitProbe(file);
+    const { times, keys, last } = await packetTimes(info);
+    const [w, h] = [640, 360];
+    // One of over 20 s is read in another way.
+    for (const end of [6, 40]) {
+      const { list } = await sampled({ shot: { n: 1, start: 2.5, end }, info: { ...info, last }, name: file, work: fs.mkdtempSync(path.join(dir, "samples-")), picture: { x: 0, y: 0, w, h }, times, keyTimes: async () => keys, log: () => {} });
+      assert.equal(list.length, 15, `${ext}, to ${end} s`);
+      const { picture } = list[14];
+      assert.ok(picture.y[Math.floor(20 / picture.fy) * picture.w + Math.floor(620 / picture.fx)] > 200, `${ext}, ${comes}, to ${end} s: the last sample shows the last screen`);
+    }
+  }
+});
+
+test("the sheet of a part shows the picture a file holds past its picture's end, also where the last frame its file lists is one it hides", () => {
+  // An MP4 copied from an MPEG-TS whose frames come unevenly, with B-frames,
+  // hides the last one behind its edit list.
+  const n = 70;
+  const ts = path.join(dir, "hides-last.ts");
+  paintedVideo(ts, { n, paint: (i, y) => y.fill(120 + i), input: ["-f", "lavfi", "-i", "sine=f=330:r=48000:d=3"], output: ["-map", "1:v", "-map", "0:a", "-c:a", "aac", "-bf", "2", "-vf", "settb=1/1000,setpts='N*1000/30+8*sin(1.7*N)'", "-enc_time_base:v", "1:1000", ...(knows("-fps_mode") ? ["-fps_mode", "passthrough"] : ["-vsync", "0"])] });
+  const file = path.join(dir, "hides-last.mp4");
+  ffmpeg(["-i", ts, "-c", "copy", file]);
+  const out = outDir("hides-last");
+  const run = cli([file, "--for", "180x320", "--plan", "--from", "1.8", "--out", out]);
+  assert.equal(run.status, 0, run.stderr);
+  const sheet = frameAt(path.join(out, "sheet.png"), 0);
+  for (let m = 0; m < 3; m++) {
+    const [r] = sheet.at(24 + m * 334 + 160, 92 + 30 + 90);
+    assert.ok(r > 120, `moment ${m + 1}: ${r}`);
   }
 });
 

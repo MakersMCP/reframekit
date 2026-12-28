@@ -20,7 +20,7 @@
 
 const fs = require("node:fs");
 const path = require("node:path");
-const { run, ownLines, unsaid, failure, refusal, endedBy, openVideo, seekTo, fromOrigin, shownPicture } = require("./ffmpeg");
+const { run, ownLines, unsaid, failure, refusal, endedBy, openVideo, seekTo, fromOrigin, lastTill, shownPicture } = require("./ffmpeg");
 const { wayIn } = require("./folder");
 
 const LONG_SIDE = 128;
@@ -526,14 +526,20 @@ async function analyze(file, info, { work, log = () => {}, name = path.basename(
   // what comes before the frame on show where the part begins (`part.shown`)
   // and ends with it, on the video's clock all the same. The copies start with
   // the part and go on to its end, though a frame may stand from before the one
-  // or past the other, as in a recording of a screen. So a copy of the last
-  // frame stands at the part's end before the fps filters: they drop a frame
-  // that nothing follows for less than half their step, and a part that begins
-  // just before the picture stands still had none left. The copy's own time is
-  // the last frame's or one frame later, as the version of ffmpeg has it.
+  // or past the other, as in a recording of a screen. So the last frame stands
+  // to the part's end before the fps filters (ffmpeg.js lastTill()): they drop
+  // a frame that nothing follows for less than half their step, and a part that
+  // begins just before the picture stands still had none left.
+  //
+  // So it does to the end of a whole video that leaves open how long it is shown
+  // (`info.last`), and in a place of each rate at least: else the last screen of
+  // a recording was in none of the copies, and its shot was planned without a
+  // look at it.
   const within = part ? `,settb=AVTB,trim=start=${Math.max(0, (part.shown ?? part.from) - 0.001).toFixed(4)}:end=${(part.to - 0.001).toFixed(4)}` : "";
-  const goesOn = part && part.last !== undefined ? `tpad=stop_mode=clone:stop=1,setpts='if(eq(PTS,PREV_INPTS)+gt(T,${(part.last + 0.0005).toFixed(4)}),${part.to.toFixed(4)}/TB,PTS)',` : "";
-  const each = (rate) => (part ? `${goesOn}fps=${rate}:start_time=${part.from.toFixed(4)},tpad=stop_mode=clone:stop_duration=${(part.to - part.from).toFixed(4)},trim=end=${part.to.toFixed(4)}` : `fps=${rate}`);
+  const each = (rate) => {
+    if (part) return `${part.last === undefined ? "" : `${lastTill(part.last, part.to)},`}fps=${rate}:start_time=${part.from.toFixed(4)},tpad=stop_mode=clone:stop_duration=${(part.to - part.from).toFixed(4)},trim=end=${part.to.toFixed(4)}`;
+    return info.last === undefined ? `fps=${rate}` : `settb=AVTB,${lastTill(info.last, Math.max(info.duration, info.last + 1 / rate))},fps=${rate}`;
+  };
   const graph = [
     `[0:${v.index}]setpts=PTS-${fromOrigin(info)}/TB${within},${shownPicture(info)},metadata=mode=delete,split=3[a][b][c]`,
     `[a]scale=320:-2,format=gbrp,scdet=threshold=100,settb=AVTB,metadata=mode=print:file=scd.txt[ao]`,

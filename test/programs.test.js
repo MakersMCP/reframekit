@@ -259,7 +259,8 @@ run(["-hide_banner", "-version"]).then((r) => console.log(JSON.stringify({ width
     const r = spawnSync(process.execPath, [script, path.join(path.dirname(CLI), "lib", "ffmpeg.js")], { cwd: start, encoding: "utf8", env: { ...rest, PATH: `${first}:${abs}:${tools}` } });
     assert.equal(r.status, 0, r.stderr);
     assert.deepEqual(JSON.parse(r.stdout), { width: 640, code: 0 });
-    assert.deepEqual(ran(log), ["abs ffprobe", "abs ffmpeg"], first);
+    // ffmpeg a second time where ffprobe has no word on the fields, as 4.4 on an MP4.
+    assert.deepEqual([...new Set(ran(log))], ["abs ffprobe", "abs ffmpeg"], first);
   }
 });
 
