@@ -265,9 +265,10 @@ const real = (p) => {
 
 // Where a file is from a folder, as a run records its video: the same
 // whatever way the folder and the file are named on the command line,
-// through links or with .. in them.
+// through links or with .. in them, and before the folder is made, as /tmp is
+// a link on a Mac.
 function pathFrom(folder, file) {
-  return path.relative(real(folder), real(file)).split(path.sep).join("/");
+  return path.relative(realOf(folder), real(file)).split(path.sep).join("/");
 }
 
 // A path with its links followed, also for one that is not there yet: the

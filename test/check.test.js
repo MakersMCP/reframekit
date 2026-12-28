@@ -1066,6 +1066,24 @@ test("a lone MP4's check writes to a folder of its own, and never replaces a rep
   assert.equal(fs.readFileSync(outside, "utf8"), "keep me\n");
 });
 
+test("a check through a link to a folder finds its reports again: they say where the file is from the folder they really went to, also when the check makes that folder", () => {
+  const top = outDir("check-way");
+  const [home, way] = [path.join(top, "home"), path.join(top, "way")];
+  fs.mkdirSync(home, { recursive: true });
+  fs.copyFileSync(fixture("twoShots"), path.join(home, "clip.mp4"));
+  // As /tmp is a link on a Mac. Windows lets anybody make a junction.
+  fs.symlinkSync(home, way, "junction");
+  const checked = (...at) => JSON.parse(fs.readFileSync(path.join(home, ...at, "check.json"), "utf8")).checked;
+  for (const time of ["the first check", "the second"]) {
+    for (const out of [[], ["--out", path.join(way, "reports", "new")]]) {
+      const r = cli(["check", path.join(way, "clip.mp4"), "--for", "youtube", ...out]);
+      assert.equal(r.status, 0, `${time}: ${r.stdout}${r.stderr}`);
+    }
+    assert.deepEqual(fs.readdirSync(home).sort(), ["clip.mp4", "reframekit-check-clip", "reports"], time);
+    assert.deepEqual([checked("reframekit-check-clip"), checked("reports", "new")], ["../clip.mp4", "../../clip.mp4"], time);
+  }
+});
+
 test("a lone clip.mov checked after a clip.mp4 of the same folder gets a folder of its own for its reports", () => {
   const here = path.join(dir, "two-clips");
   fs.mkdirSync(here, { recursive: true });
@@ -1091,7 +1109,7 @@ test("a lone clip.mov checked after a clip.mp4 of the same folder gets a folder 
   assert.equal(cli(["check", "clip.mp4", "--for", "youtube", "--out", "checks"], { cwd: here }).status, 0);
 });
 
-test("a check that cannot write its reports says so before measuring, and how to send them elsewhere", { skip: process.getuid && process.getuid() === 0 }, () => {
+test("a check that cannot write its reports says so before measuring, and how to send them elsewhere", { skip: process.platform === "win32" || process.getuid() === 0 }, () => {
   const card = path.join(dir, "camera-card");
   fs.mkdirSync(card, { recursive: true });
   fs.copyFileSync(fixture("twoShots"), path.join(card, "clip.mp4"));
@@ -1353,6 +1371,7 @@ test("a check goes on in no other folder once the one it was started in is moved
   const mine = { "CHECK.md": "# mine", "check.json": '{"mine":true}' };
   const start = process.cwd();
   const real = { mkdirSync: fs.mkdirSync, openSync: fs.openSync, renameSync: fs.renameSync };
+  const byFolder = process.platform === "linux" && fs.existsSync("/proc/self/fd");
   // Each look at the film, and each step in or around the folder for the
   // reports or look a step goes by.
   const isStep = (name, at, flags) => at === film || ((name !== "openSync" || flags === "wx" || flags & fs.constants.O_DIRECTORY) && /reports|\.(CHECK\.md|check\.json)-/.test(String(at)));
@@ -1392,10 +1411,14 @@ test("a check goes on in no other folder once the one it was started in is moved
       }
       // A folder the check was about to make as the name changed is made there,
       // and stays empty.
-      const now = (at) => Object.fromEntries(fs.readdirSync(at, { recursive: true }).filter((name) => fs.statSync(path.join(at, name)).isFile()).map((name) => [path.basename(name), fs.readFileSync(path.join(at, name), "utf8")]));
+      // Only Linux opens a file in a folder whatever has its name by then:
+      // elsewhere a name taken right between the look at the folder and the
+      // opening gets that one file, new and under its passing name.
+      const passing = (name) => !byFolder && /^\.(CHECK\.md|check\.json)-[0-9a-f]{8}$/.test(path.basename(name));
+      const now = (at) => Object.fromEntries(fs.readdirSync(at, { recursive: true }).filter((name) => !passing(name) && fs.statSync(path.join(at, name)).isFile()).map((name) => [path.basename(name), fs.readFileSync(path.join(at, name), "utf8")]));
       assert.deepEqual([fs.readdirSync(other), now(other)], [there || made ? ["reports"] : [], there ? mine : {}], `${label}: ${said}`);
       const left = fs.existsSync(path.join(aside, "reports")) ? fs.readdirSync(path.join(aside, "reports")) : [];
-      assert.deepEqual(left.filter((name) => name.startsWith(".")), [], `${label}: ${said}`);
+      assert.deepEqual(left.filter((name) => name.startsWith(".") && !passing(name)), [], `${label}: ${said}`);
       if (said !== null) assert.equal(said, "Cannot write the check to reports: the folder reframekit runs in was moved or removed, or another came in its place, while the run worked", label);
       else assert.deepEqual(left.sort(), ["CHECK.md", "check.json"], label);
     }
