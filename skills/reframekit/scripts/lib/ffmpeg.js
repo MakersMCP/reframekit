@@ -279,10 +279,11 @@ function ownWords(stderr) {
     .map((line) => plain(line).trim())
     .filter(Boolean);
 }
-// Each of them without the [muxer @ 0x...] it can start with.
+// Each of them without the [muxer @ 0x...] it can start with, whose address
+// has no 0x on Windows.
 const ownLines = (stderr) =>
   ownWords(stderr)
-    .map((line) => line.replace(/^(\[[^\]]* @ 0x[0-9a-f]+\]\s*)+/i, ""))
+    .map((line) => line.replace(/^(\[[^\]]* @ (?:0x)?[0-9a-f]+\]\s*)+/i, ""))
     .filter(Boolean);
 
 // What a filter of a run, such as loudnorm, said last on its stderr, after

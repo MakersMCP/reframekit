@@ -1096,7 +1096,7 @@ test("a lone clip.mov checked after a clip.mp4 of the same folder gets a folder 
   const report = (name) => JSON.parse(fs.readFileSync(path.join(here, name, "check.json"), "utf8"));
   assert.deepEqual([report("reframekit-check-clip").checked, report("reframekit-check-clip-2").checked], ["../clip.mp4", "../clip.mov"]);
   // Each finds its own folder again.
-  assert.match(cli(["check", "clip.mp4", "--for", "youtube"], { cwd: here }).stdout, /reframekit-check-clip\/CHECK\.md/);
+  assert.match(cli(["check", "clip.mp4", "--for", "youtube"], { cwd: here }).stdout, /reframekit-check-clip[\\/]CHECK\.md/);
   // With --out, as an agent's tool gives one folder by the name, the check
   // of clip.mov stops instead of replacing that of clip.mp4.
   assert.equal(cli(["check", "clip.mp4", "--for", "youtube", "--out", "checks"], { cwd: here }).status, 0);
@@ -1247,13 +1247,13 @@ test("the check's summary names CHECK.md by the folder as it was given, after ./
   fs.copyFileSync(fixture("twoShots"), path.join(here, "video", "clip.mp4"));
   const run = cli(["video/clip.mp4", "--for", "360x640", "--out", "video/formats"], { cwd: here });
   assert.equal(run.status, 0, run.stderr);
-  assert.match(run.stdout, /Read \.\/video\/formats\/FORMATS\.md and look at \.\/video\/formats\/sheet\.png\./);
-  assert.match(cli(["check", "video/formats"], { cwd: here }).stdout, /\nRead \.\/video\/formats\/CHECK\.md\.\n$/);
-  assert.match(cli(["check", "video/formats/formats.json"], { cwd: here }).stdout, /\nRead \.\/video\/formats\/CHECK\.md\.\n$/);
-  assert.match(cli(["check", "video/clip.mp4", "--for", "youtube"], { cwd: here }).stdout, /\nRead \.\/video\/reframekit-check-clip\/CHECK\.md\.\n$/);
+  assert.match(run.stdout, /Read \.[\\/]video[\\/]formats[\\/]FORMATS\.md and look at \.[\\/]video[\\/]formats[\\/]sheet\.png\./);
+  assert.match(cli(["check", "video/formats"], { cwd: here }).stdout, /\nRead \.[\\/]video[\\/]formats[\\/]CHECK\.md\.\n$/);
+  assert.match(cli(["check", "video/formats/formats.json"], { cwd: here }).stdout, /\nRead \.[\\/]video[\\/]formats[\\/]CHECK\.md\.\n$/);
+  assert.match(cli(["check", "video/clip.mp4", "--for", "youtube"], { cwd: here }).stdout, /\nRead \.[\\/]video[\\/]reframekit-check-clip[\\/]CHECK\.md\.\n$/);
   // A folder whose name starts with a dash reads as a path, never an
   // option.
-  assert.match(cli(["check", "video/formats", "--out", "-checked"], { cwd: here }).stdout, /\nRead \.\/-checked\/CHECK\.md\.\n$/);
+  assert.match(cli(["check", "video/formats", "--out", "-checked"], { cwd: here }).stdout, /\nRead \.[\\/]-checked[\\/]CHECK\.md\.\n$/);
   const out = path.join(here, "elsewhere");
   const given = cli(["check", "video/clip.mp4", "--for", "youtube", "--out", out], { cwd: here });
   assert.ok(given.stdout.endsWith(`\nRead ${path.join(out, "CHECK.md")}.\n`), given.stdout);
@@ -1472,7 +1472,10 @@ test("a check makes the folder above its reports anew where that went while it m
     fs.openSync = openSync;
   }
   assert.equal(fs.existsSync(own), false);
-  assert.deepEqual(fs.readdirSync(`${own}-moved`), []);
+  // Only Linux reaches a folder that has lost its name: elsewhere the hidden
+  // file under way, still empty, stays in it.
+  const under = process.platform === "linux" ? /^$/ : /^\.CHECK\.md-[0-9a-f]{8}$/;
+  assert.deepEqual(fs.readdirSync(`${own}-moved`).filter((name) => !under.test(name)), []);
 });
 
 test("a check writes its reports into a folder that takes files and gives its user no look at what it holds, as one others drop files in", { skip: process.platform === "win32" || process.getuid() === 0 }, () => {

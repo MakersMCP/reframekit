@@ -10,7 +10,7 @@ const path = require("node:path");
 const test = require("node:test");
 const { spawnSync } = require("node:child_process");
 const { parse, parseTime } = require("../skills/reframekit/scripts/reframekit");
-const { fixture, ffmpeg, cli, outDir, dir, CLI, GIVEN } = require("./helpers");
+const { fixture, ffmpeg, keepsCase, cli, outDir, dir, CLI, GIVEN } = require("./helpers");
 const { READS } = require("../skills/reframekit/scripts/lib/media");
 
 test("the skill folder carries its own version, the same as the package's and every plugin manifest's", () => {
@@ -187,7 +187,8 @@ test("the parameters to render again are given to the program the way the run wa
     assert.equal(as("/home/me/.npm/_npx/0a1b2c/node_modules/.bin/reframekit"), `npx reframekit@${version}`);
     assert.equal(as("/home/me/site/node_modules/reframekit/skills/reframekit/scripts/reframekit.js"), `npx reframekit@${version}`);
     assert.equal(as("/home/me/.claude/skills/reframekit/scripts/reframekit.js"), "node /home/me/.claude/skills/reframekit/scripts/reframekit.js");
-    assert.equal(as("/home/me/My Skills/reframekit/scripts/reframekit.js"), "node '/home/me/My Skills/reframekit/scripts/reframekit.js'");
+    const quote = process.platform === "win32" ? '"' : "'";
+    assert.equal(as("/home/me/My Skills/reframekit/scripts/reframekit.js"), `node ${quote}/home/me/My Skills/reframekit/scripts/reframekit.js${quote}`);
     assert.equal(as("/usr/local/bin/reframekit"), "reframekit");
   } finally {
     process.argv[1] = was;
@@ -365,8 +366,10 @@ test("the parameters to render again sit whole on one line of the summary and in
   const r = cli(["a`b`.mp4", "--for", "180x320", "--plan", "--out", "bt"], { cwd: here });
   assert.equal(r.status, 0, r.stderr);
   const line = r.stdout.trim().split("\n").pop().trim();
-  assert.equal(line, '{"video": "./a\\u0060b\\u0060.mp4", "crop": "./bt/crop.json", "for": "180x320", "out": "./bt"}');
-  assert.equal(JSON.parse(line).video, "./a`b`.mp4");
+  // As JSON writes this system's paths.
+  const at = (file) => file.split("/").join(process.platform === "win32" ? "\\\\" : "/");
+  assert.equal(line, `{"video": "${at("./a\\u0060b\\u0060.mp4")}", "crop": "${at("./bt/crop.json")}", "for": "180x320", "out": "${at("./bt")}"}`);
+  assert.equal(JSON.parse(line).video, [".", "a`b`.mp4"].join(path.sep));
   assert.ok(fs.readFileSync(path.join(here, "bt", "FORMATS.md"), "utf8").includes(`\n\`\`\`json\n${line}\n\`\`\`\n`));
   const { codeSpan } = require("../skills/reframekit/scripts/lib/report");
   assert.equal(codeSpan("reframekit film.mp4"), "`reframekit film.mp4`");
@@ -755,7 +758,7 @@ test("the dry run names the folder the run would take, past one that holds anoth
   assert.deepEqual([dry(["acme/film.mp4", "--for", "360x640", "--plan"]).out, dry(["beta/film.mp4", "--for", "360x640", "--plan"]).out], ["reframekit-film", "reframekit-film-2"]);
   const told = cli(["beta/film.mp4", "--for", "360x640", "--out", "reframekit-film", "--dry-run"], { cwd: here, env });
   assert.equal(told.status, 0);
-  assert.match(told.stdout, /The run would stop: reframekit-film holds a run for acme\/film\.mp4, not for beta\/film\.mp4\. Pick another folder with --out\./);
+  assert.match(told.stdout, /The run would stop: reframekit-film holds a run for acme[\\/]film\.mp4, not for beta[\\/]film\.mp4\. Pick another folder with --out\./);
   // The real runs go where the dry runs said.
   assert.match(cli(["beta/film.mp4", "--for", "360x640", "--plan"], { cwd: here }).stdout, /in reframekit-film-2\n/);
   assert.equal(cli(["beta/film.mp4", "--for", "360x640", "--plan", "--out", "reframekit-film"], { cwd: here }).status, 1);
@@ -794,21 +797,24 @@ test("the dry run stops for every reason the run stops before any work, with the
   const crop = JSON.parse(fs.readFileSync(path.join(here, "edited", "crop.json"), "utf8"));
   crop.shots[1].windows["9:16"].path = [[2, 0, 0]];
   fs.writeFileSync(path.join(here, "edited", "crop.json"), JSON.stringify(crop, null, 2));
-  assert.match(refused([film, "--for", "360x640", "--out", "edited"]), /^edited\/crop\.json was edited by hand, and this run would plan over it\./);
+  assert.match(refused([film, "--for", "360x640", "--out", "edited"]), /^edited[\\/]crop\.json was edited by hand, and this run would plan over it\./);
   assert.equal(cli([film, "--for", "360x640", "--plan", "--out", "letters"], { cwd: here }).status, 0);
   fs.writeFileSync(path.join(here, "letters", "formats.md"), "# my notes\n");
-  assert.match(refused([film, "--for", "360x640", "--plan", "--out", "letters"]), /^formats\.md in letters is not a file reframekit wrote, and a run there would replace it: it writes FORMATS\.md/);
+  // A disk that ignores letter case has written over the run's own file.
+  const letters = keepsCase ? /^formats\.md in letters is not a file reframekit wrote, and a run there would replace it: it writes FORMATS\.md/ : /^FORMATS\.md in letters is not a file reframekit wrote, and a run there would replace it\. Move it/;
+  assert.match(refused([film, "--for", "360x640", "--plan", "--out", "letters"]), letters);
   // A check: someone's CHECK.md in the folder given, a folder that takes
   // no files.
   fs.mkdirSync(path.join(here, "theirs"));
   fs.writeFileSync(path.join(here, "theirs", "CHECK.md"), "# my checklist\n");
-  assert.match(refused(["check", film, "--for", "youtube", "--out", "theirs"]), /^theirs\/CHECK\.md is not a report reframekit wrote, and the check would replace it/);
+  assert.match(refused(["check", film, "--for", "youtube", "--out", "theirs"]), /^theirs[\\/]CHECK\.md is not a report reframekit wrote, and the check would replace it/);
   // Next to a file given, the check's folder is named as found there.
   fs.mkdirSync(path.join(here, "clips", "reframekit-check-short"), { recursive: true });
   fs.copyFileSync(film, path.join(here, "clips", "short.mp4"));
   fs.writeFileSync(path.join(here, "clips", "reframekit-check-short", "CHECK.md"), "# mine\n");
-  assert.match(refused(["check", "clips/short.mp4", "--for", "youtube"]), /^clips\/reframekit-check-short\/CHECK\.md is not a report reframekit wrote/);
-  if (process.getuid && process.getuid() === 0) return;
+  assert.match(refused(["check", "clips/short.mp4", "--for", "youtube"]), /^clips[\\/]reframekit-check-short[\\/]CHECK\.md is not a report reframekit wrote/);
+  // Windows closes no folder by its rights.
+  if (!process.getuid || process.getuid() === 0) return;
   const card = path.join(here, "card");
   fs.mkdirSync(card);
   fs.copyFileSync(film, path.join(card, "short.mp4"));
@@ -867,7 +873,7 @@ test("the dry run stops where the run stops on a file given that is not there or
   write("broken/formats.json", "{ not json");
   const broken = JSON.parse(cli(["check", "broken", "--dry-run", "--json"], { cwd: here, env }).stdout);
   assert.equal(broken.ok, false);
-  assert.match(broken.refused, /^broken\/formats\.json is not reframekit's formats\.json: /);
+  assert.match(broken.refused, /^broken[\\/]formats\.json is not reframekit's formats\.json: /);
   // A brand kit the run reads, and one --pad leaves out.
   const branded = cli(["film.mp4", "--for", "360x640", "--pad", "brand", "--brand", "kit", "--out", "o", "--dry-run"], { cwd: here, env });
   assert.match(branded.stdout, /padded shots on the brand's background/);
@@ -1541,7 +1547,7 @@ test("an ffmpeg on a mount where no program may be run (noexec) is named so befo
   }
 });
 
-test("a run with no file descriptor left to start ffmpeg with says so before any work, in plain words", { skip: process.platform === "win32" ? "it takes sh to lower the limit" : false }, () => {
+test("a run with no file descriptor left to start ffmpeg with says so before any work, in plain words", { skip: process.platform !== "linux" ? "Windows has no sh to lower the limit, and a Mac's node starts no program without a descriptor of its own" : false }, () => {
   // A node whose modules are loaded, holding every file descriptor it may
   // open but one, too few for ffmpeg's pipes.
   const hold = path.join(dir, "hold-descriptors.js");
@@ -1564,7 +1570,7 @@ fs.closeSync(held.pop());
   }
 });
 
-test("an ffmpeg run that cannot start for want of file descriptors once the run is under way fails in plain words, not on the pipe Node did not make", { skip: process.platform === "win32" ? "it takes sh to lower the limit" : false }, () => {
+test("an ffmpeg run that cannot start for want of file descriptors once the run is under way fails in plain words, not on the pipe Node did not make", { skip: process.platform !== "linux" ? "Windows has no sh to lower the limit, and a Mac's node starts no program without a descriptor of its own" : false }, () => {
   // A node holding every file descriptor it may open but one, too few for
   // ffmpeg's pipes, that starts ffmpeg as a run does part way.
   const lib = path.join(__dirname, "..", "skills", "reframekit", "scripts", "lib", "ffmpeg");
@@ -2194,7 +2200,7 @@ cp.spawnSync = function (file, args, ...rest) {
   assert.equal(check.stderr, `reframekit: ${said.EAGAIN}\n`);
 });
 
-test("an ffmpeg named only by LAUNCH_FILM_FFMPEG and LAUNCH_FILM_FFPROBE is the one that runs", () => {
+test("an ffmpeg named only by LAUNCH_FILM_FFMPEG and LAUNCH_FILM_FFPROBE is the one that runs", { skip: process.platform === "win32" ? "Windows runs no script in ffmpeg's place" : false }, () => {
   const bin = outDir("guard-bin");
   fs.mkdirSync(bin, { recursive: true });
   const log = path.join(bin, "calls");
@@ -2329,6 +2335,8 @@ test("what ffmpeg says of a full disk or a quota is read in the system's own wor
   assert.deepEqual([failure("[mp4 @ 0x1] Error writing trailer: Disc quota exceeded\nConversion failed!"), refusal("[out#0/mp4 @ 0x1] Error writing trailer: Disc quota exceeded")], ["the disk quota is used up", "EDQUOT"]);
   assert.deepEqual([failure("out.mp4: Input/output error"), refusal("out.mp4: Input/output error")], ["Input/output error", "EIO"]);
   assert.equal(failure("[aac @ 0x1] Too many bits per frame requested\nConversion failed!"), "Too many bits per frame requested");
+  // An address as Windows writes it.
+  assert.equal(failure("[aac @ 00000259135124c0] Too many bits per frame requested\nConversion failed!"), "Too many bits per frame requested");
   assert.equal(failure("Some line\nInvalid argument\nConversion failed!", { telling: true }), "Invalid argument");
 });
 

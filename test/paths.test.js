@@ -35,7 +35,8 @@ function takes(folder, name) {
   return true;
 }
 
-const posix = process.platform === "win32" ? "paths of 4095 bytes are Linux's and macOS's" : false;
+const posix = process.platform === "win32" ? "Windows counts the characters of a path" : false;
+const linux = process.platform === "linux" ? false : "only Linux takes paths of 4,095 bytes, a Mac 1,023";
 const bytes = (s) => Buffer.byteLength(s);
 
 // A name of exactly `size` bytes, ending in `end`: é, an emoji and a
@@ -94,7 +95,7 @@ test("the bounds are counted from the code: a path takes 4095 bytes, a name 255,
   assert.match(fs.readFileSync(path.join(path.dirname(CLI), "lib", "render.js"), "utf8"), /passlog: `pass-\$\{job\.id\}`/);
 });
 
-test("--out at its bound, 3553 bytes as a whole path with é and emoji in its names, plans and renders, and a render that sets aside a check's folder of a 255 byte name holding a file of 255 bytes more leaves nothing behind; at 3554 bytes, and at 4049 and 4067 as 0.2.0 failed at, it is refused before any work, a dry run too, by flags and by --params-once, whose file is left, as given or once the folder reframekit runs in is put before it", { skip: posix }, () => {
+test("--out at its bound, 3553 bytes as a whole path with é and emoji in its names, plans and renders, and a render that sets aside a check's folder of a 255 byte name holding a file of 255 bytes more leaves nothing behind; at 3554 bytes, and at 4049 and 4067 as 0.2.0 failed at, it is refused before any work, a dry run too, by flags and by --params-once, whose file is left, as given or once the folder reframekit runs in is put before it", { skip: linux }, () => {
   const video = fixture("twoShots");
   const root = outDir("out-edge");
   const out = pathOf(path.join(root, "a"), OUT_MOST);
@@ -349,7 +350,7 @@ test("a web address given for a file is said to be no file, however long a part 
   assert.deepEqual(fs.readdirSync(root), [], "no folder made");
 });
 
-test("a file a run or a check reads, the video, --crop, --steps, --cuts, --brand, --captions and the file to check, is read at 4095 bytes as a whole path, and at 4096 refused before any work, a dry run too, as given or once the folder reframekit runs in is put before a relative path, by flags and by --params-once, whose file is left", { skip: posix }, () => {
+test("a file a run or a check reads, the video, --crop, --steps, --cuts, --brand, --captions and the file to check, is read at 4095 bytes as a whole path, and at 4096 refused before any work, a dry run too, as given or once the folder reframekit runs in is put before a relative path, by flags and by --params-once, whose file is left", { skip: linux }, () => {
   const video = fixture("twoShots");
   const root = outDir("files-edge");
   const planned = path.join(outDir("files-edge-plan"));
@@ -408,7 +409,7 @@ test("a file a run or a check reads, the video, --crop, --steps, --cuts, --brand
   assert.equal(run.status, 0, run.stderr);
 });
 
-test("a folder --brand names, a folder to check and the folder a check of a file writes in are held once reframekit reads which they are: brand.json and _brand.yml, formats.json and the check's reports at 4095 bytes are read and written, and past it the run and its dry run stop before any work, saying why", { skip: posix }, () => {
+test("a folder --brand names, a folder to check and the folder a check of a file writes in are held once reframekit reads which they are: brand.json and _brand.yml, formats.json and the check's reports at 4095 bytes are read and written, and past it the run and its dry run stop before any work, saying why", { skip: linux }, () => {
   const video = fixture("twoShots");
   const root = outDir("folders-edge");
   const brand = JSON.stringify({ colors: [{ hex: "#112233", role: "surface" }] });
@@ -500,7 +501,7 @@ test("a folder --brand names, a folder to check and the folder a check of a file
   assert.equal(first(refused.stderr), `reframekit: --out takes a folder of at most ${REPORT_MOST} bytes as a whole path, so that what reframekit makes in it, up to ${REPORT_ROOM} bytes more, stays within the ${PATH_MOST} bytes a path may have, and ${cut(over)} is ${REPORT_MOST + 1} bytes. Pick a folder of a shorter path with --out.`);
 });
 
-test("the folder a run writes in by default, reframekit-<name> in the folder it runs in, is held as --out is, with room for the -2 to -50 a run adds to its name", { skip: posix }, () => {
+test("the folder a run writes in by default, reframekit-<name> in the folder it runs in, is held as --out is, with room for the -2 to -50 a run adds to its name", { skip: linux }, () => {
   const video = fixture("twoShots");
   const root = outDir("default-edge");
   // reframekit-twoshots and -50 take 23 bytes and the slash before them.
@@ -523,7 +524,7 @@ test("the folder a run writes in by default, reframekit-<name> in the folder it 
   assert.ok(!fs.existsSync(path.join(far, name)));
 });
 
-test("a file of parameters whose path takes more than 4095 bytes is refused in words that say so, and a --params-once file whose name beside it, where it is set aside to be removed, would pass 4095 bytes is refused before that and left as it was; one byte short of each, it is read, and a --params-once file removed", { skip: posix }, () => {
+test("a file of parameters whose path takes more than 4095 bytes is refused in words that say so, and a --params-once file whose name beside it, where it is set aside to be removed, would pass 4095 bytes is refused before that and left as it was; one byte short of each, it is read, and a --params-once file removed", { skip: linux }, () => {
   const video = fixture("twoShots");
   const root = outDir("params-edge");
   const params = JSON.stringify({ video, for: "180x320", "dry-run": true });

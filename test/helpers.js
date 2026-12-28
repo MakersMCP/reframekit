@@ -21,6 +21,20 @@ function ffmpeg(args) {
   if (r.status !== 0) throw new Error(`ffmpeg ${args.join(" ")}\n${r.stderr}`);
 }
 
+// A box that moves over a ground of one color, as a source of ffmpeg's own.
+// drawbox takes a place that goes by the time too, which ffmpeg 9.1 refuses.
+const movingBox = ({ on, box, x, y }) => `color=c=${on}[on];color=c=${box}:r=10[box];[on][box]overlay=x='${x}':y='${y}':shortest=1`;
+
+// Whether the disk the tests write to tells capitals from small letters in a
+// name: a Mac's and Windows' own does not.
+const keepsCase = (() => {
+  const at = path.join(dir, "letters");
+  fs.writeFileSync(at, "");
+  const kept = !fs.existsSync(path.join(dir, "LETTERS"));
+  fs.unlinkSync(at);
+  return kept;
+})();
+
 const ENCODE = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p"];
 const SOUND = ["-c:a", "aac", "-b:a", "128k"];
 
@@ -307,4 +321,4 @@ async function windowFrames(file, { shots, key = "9:16", place = "180x320", pad 
 // (lib/media.js hold()), where the system tells which that is.
 const GIVEN = "$* $(readlink /proc/$$/fd/3 2>/dev/null)";
 
-module.exports = { dir, CLI, ffmpeg, fixture, wordedVideo, paintedVideo, windowFrames, probe, loudness, frameAt, cli, outDir, GIVEN, knows, paramsOf, runParams, TWO_SHOTS, ENCODE, SOUND };
+module.exports = { dir, CLI, ffmpeg, movingBox, keepsCase, fixture, wordedVideo, paintedVideo, windowFrames, probe, loudness, frameAt, cli, outDir, GIVEN, knows, paramsOf, runParams, TWO_SHOTS, ENCODE, SOUND };

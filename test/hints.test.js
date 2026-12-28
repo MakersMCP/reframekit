@@ -10,7 +10,7 @@ const test = require("node:test");
 const { spawnSync } = require("node:child_process");
 const { parseCuts, timelineFor, stepsFor, brandColor } = require("../skills/reframekit/scripts/lib/hints");
 const { windowPath } = require("../skills/reframekit/scripts/lib/plan");
-const { fixture, ffmpeg, cli, outDir, dir, CLI, ENCODE } = require("./helpers");
+const { fixture, ffmpeg, movingBox, cli, outDir, dir, CLI, ENCODE } = require("./helpers");
 
 const write = (name, value) => {
   const file = path.join(dir, name);
@@ -282,7 +282,7 @@ test("a video of many shots gets sheets of twelve, one frame of each shot", () =
 
 test("a video of more shots than ten pages hold gets 120 of them on its sheets, and a summary of runs", () => {
   const file = path.join(dir, "many.mp4");
-  ffmpeg(["-f", "lavfi", "-i", "color=c=0x203040:s=160x90:r=10:d=54,drawbox=x='10+t':y=30:w=20:h=20:color=white:t=fill", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", file]);
+  ffmpeg(["-f", "lavfi", "-i", movingBox({ on: "0x203040:s=160x90:r=10:d=54", box: "white:s=20x20", x: "10+t", y: "30" }), "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", file]);
   const cuts = Array.from({ length: 129 }, (_, i) => ((i + 1) * 0.415).toFixed(3)).join(",");
   const out = outDir("very-many");
   const r = cli([file, "--for", "180x320", "--plan", "--cuts", cuts, "--out", out]);

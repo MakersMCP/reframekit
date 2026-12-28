@@ -15,7 +15,7 @@ const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
 const { spawn, spawnSync } = require("node:child_process");
-const { fixture, ffmpeg, cli, outDir, dir, CLI } = require("./helpers");
+const { fixture, ffmpeg, keepsCase, cli, outDir, dir, CLI } = require("./helpers");
 const { slug } = require("../skills/reframekit/scripts/lib/folder");
 
 const hashes = (folder) => Object.fromEntries(fs.readdirSync(folder).sort().map((n) => [n, require("node:crypto").createHash("sha256").update(fs.readFileSync(path.join(folder, n))).digest("hex")]));
@@ -99,12 +99,14 @@ test("a file named like one the run writes in other letters is someone's, and st
   const before = hashes(out);
   const r = cli([fixture("twoShots"), "--for", "360x640", "--plan", "--out", out]);
   assert.equal(r.status, 1, r.stdout);
-  assert.match(r.stderr, /formats\.md in .* is not a file reframekit wrote, and a run there would replace it: it writes FORMATS\.md, which a disk that ignores letter case takes for formats\.md/);
+  // A disk that ignores letter case has written over the run's own file.
+  if (keepsCase) assert.match(r.stderr, /formats\.md in .* is not a file reframekit wrote, and a run there would replace it: it writes FORMATS\.md, which a disk that ignores letter case takes for formats\.md/);
+  else assert.match(r.stderr, /FORMATS\.md in .* is not a file reframekit wrote, and a run there would replace it\. Move it/);
   assert.doesNotMatch(r.stderr, /Reading/);
   assert.deepEqual(hashes(out), before);
 });
 
-test("a file in other letters that turns up while the run goes on stops the move, and the folder stays as it was", () => {
+test("a file in other letters that turns up while the run goes on stops the move, and the folder stays as it was", { skip: keepsCase ? false : "this disk ignores letter case" }, () => {
   const { openStage, finishStage } = require("../skills/reframekit/scripts/lib/folder");
   const out = outDir("late-letters");
   fs.mkdirSync(out, { recursive: true });
@@ -179,7 +181,7 @@ test("windows edited by hand stay protected after a --crop render, and a run tha
   assert.equal(cli([fixture("twoShots"), "--for", "360x640", "--plan", "--out", other]).status, 0);
   const replace = cli([fixture("twoShots"), "--crop", path.join(other, "crop.json"), "--for", "360x640", "--plan", "--out", out]);
   assert.equal(replace.status, 1);
-  assert.match(replace.stderr, /crop\.json was edited by hand, and this run would replace it with the windows of .*edited-other\/crop\.json\. Render it by giving it with --crop instead/);
+  assert.match(replace.stderr, /crop\.json was edited by hand, and this run would replace it with the windows of .*edited-other[\\/]crop\.json\. Render it by giving it with --crop instead/);
   // An unedited crop.json rendered with --crop is not marked.
   assert.equal(cli([fixture("twoShots"), "--crop", path.join(other, "crop.json"), "--for", "360x640", "--plan", "--out", other]).status, 0);
   assert.equal(JSON.parse(fs.readFileSync(path.join(other, "crop.json"), "utf8")).edited, undefined);
@@ -315,7 +317,23 @@ test("two films of one name from two folders, as launch-film names every film, g
   assert.match(cli(["acme/film.mp4", "--for", "360x640", "--plan"], { cwd: here }).stdout, /in reframekit-film\n/);
   const forced = cli(["beta/film.mp4", "--for", "360x640", "--plan", "--out", "reframekit-film"], { cwd: here });
   assert.equal(forced.status, 1);
-  assert.match(forced.stderr, /reframekit-film holds a run for acme\/film\.mp4, not for beta\/film\.mp4/);
+  assert.match(forced.stderr, /reframekit-film holds a run for acme[\\/]film\.mp4, not for beta[\\/]film\.mp4/);
+});
+
+test("a refusal names the other film from the start folder also where the system gives that folder by another name than its real one, as Windows does of one entered by a short name or through a link", { skip: process.platform === "win32" ? "making links takes rights there; the tests above run by a short name" : false }, () => {
+  const here = outDir("start-real");
+  for (const sub of ["acme", "beta"]) {
+    fs.mkdirSync(path.join(here, sub), { recursive: true });
+    fs.copyFileSync(fixture("twoShots"), path.join(here, sub, "film.mp4"));
+  }
+  assert.equal(cli(["acme/film.mp4", "--for", "360x640", "--plan"], { cwd: here }).status, 0);
+  const by = outDir("start-by-link");
+  fs.symlinkSync(here, by);
+  const preload = outDir("start-by-link.js");
+  fs.writeFileSync(preload, `process.cwd = () => ${JSON.stringify(by)};\n`);
+  const r = spawnSync(process.execPath, ["--require", preload, CLI, "beta/film.mp4", "--for", "360x640", "--plan", "--out", "reframekit-film"], { cwd: here, encoding: "utf8" });
+  assert.equal(r.status, 1, r.stdout);
+  assert.match(r.stderr, /^reframekit: reframekit-film holds a run for acme\/film\.mp4, not for beta\/film\.mp4\. Pick another folder with --out\.$/m);
 });
 
 test("the earlier run or check a folder holds is named in a refusal cut as a value of the parameters is cut, so a crop.json or a check.json written by hand that names a file of 100 KB gives a refusal of a few hundred bytes, on stderr and as JSON, where it gave one of 100 KB", () => {
@@ -402,7 +420,7 @@ test("a plan into a folder of rendered files leaves them there and says so", () 
   assert.match(fs.readFileSync(path.join(out, "FORMATS.md"), "utf8"), /The files of an earlier render are still in this folder \(360x640-cover\.jpg and 360x640\.mp4\)/);
 });
 
-test("an output folder under a folder that takes no new files is written all the same", { skip: process.getuid && process.getuid() === 0 }, () => {
+test("an output folder under a folder that takes no new files is written all the same", { skip: !process.getuid || process.getuid() === 0 }, () => {
   const parent = outDir("ro-parent");
   const out = path.join(parent, "out");
   fs.mkdirSync(out, { recursive: true });
@@ -453,7 +471,7 @@ test("an --out name too long for the disk is told before any work, a dry run too
   }
 });
 
-test("a run that fails half way leaves none of the folders it made, and a hidden folder a killed run left is removed", () => {
+test("a run that fails half way leaves none of the folders it made, and a hidden folder a killed run left is removed", { skip: process.platform === "win32" ? "Windows runs no script in ffmpeg's place" : false }, () => {
   // A wrapper that fails the second picture encode.
   const bin = outDir("failing-bin");
   fs.mkdirSync(bin, { recursive: true });
@@ -478,7 +496,7 @@ test("a run that fails half way leaves none of the folders it made, and a hidden
   assert.ok(!fs.existsSync(left), "the dead run's hidden folder is gone");
 });
 
-test("a run whose terminal closes stops and leaves nothing; one whose reader goes away finishes quietly", async () => {
+test("a run whose terminal closes stops and leaves nothing; one whose reader goes away finishes quietly", { skip: process.platform === "win32" ? "Windows ends a program without a signal it could hear" : false }, async () => {
   const out = outDir("hup");
   const child = spawn(process.execPath, [CLI, fixture("twoShots"), "--for", "1080x1920,1920x1080", "--out", out], { stdio: ["ignore", "ignore", "pipe"] });
   let said = "";
@@ -525,9 +543,10 @@ test("a folder on a drive or share that is not there is told, not walked up fore
   const { checkWritable } = require("../skills/reframekit/scripts/lib/folder");
   // As on Windows, where Z:\\ is its own parent: nothing exists at all.
   const existsSync = fs.existsSync;
+  const top = path.parse(process.cwd()).root;
   fs.existsSync = () => false;
   try {
-    assert.throws(() => checkWritable(path.resolve("/nowhere/exports/out"), "/nowhere/exports/out"), /Cannot write to \/nowhere\/exports\/out: \/ is not there/);
+    assert.throws(() => checkWritable(path.resolve("/nowhere/exports/out"), "/nowhere/exports/out"), (err) => err.message.includes(`Cannot write to /nowhere/exports/out: ${top} is not there`));
   } finally {
     fs.existsSync = existsSync;
   }

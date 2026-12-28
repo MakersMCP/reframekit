@@ -406,7 +406,10 @@ test("a --params-once file whose parameters the kit takes is gone before the run
     // ledAway()).
     const way = new Set();
     for (const from of [dir, fs.realpathSync.native(dir)]) for (let at = from; !way.has(at); at = path.dirname(at)) way.add(at);
-    const onItsWay = (l) => way.has(JSON.parse((/^there (?:lstatSync|statSync|realpathSync\.native) (".*")$/.exec(l) || [, "null"])[1]));
+    // By its real path too, where the way to it leads through a link, as a
+    // Mac's folder for passing files does.
+    way.add(path.join(fs.realpathSync.native(dir), path.basename(file)));
+    const onItsWay = (l) => way.has(JSON.parse((/^there (?:lstatSync|statSync|readlinkSync|realpathSync\.native) (".*")$/.exec(l) || [, "null"])[1]));
     assert.deepEqual(lines.filter((l) => !l.startsWith("gone ") && !onItsWay(l)), []);
     if (name === "dry") assert.deepEqual(lines.filter((l) => spawns.test(l)), []);
     else assert.ok(lines.filter((l) => spawns.test(l)).length >= 3, lines.join("\n"));
@@ -1583,12 +1586,16 @@ test("before any other check, a path past 4095 bytes, --for past 4096 bytes and 
     while (size - Buffer.byteLength(p) - 1 > 255) p = path.join(p, "p".repeat(200));
     return path.join(p, "q".repeat(size - Buffer.byteLength(p) - 1));
   };
-  for (const object of [
-    { video: whole(4095), out: whole(3553), brand: whole(4095), "dry-run": true, json: true },
+  const texts = [
     { video: "a.mp4", cuts: cutsText(1048575), for: `square${",".repeat(4090)}`, "dry-run": true, json: true },
     { video: "a.mp4", for: [...Array(4090).fill(""), "square"], "dry-run": true, json: true },
+  ];
+  // Linux's bound is the kit's: a Mac takes paths of 1,023 bytes.
+  const paths = process.platform !== "linux" ? [] : [
+    { video: whole(4095), out: whole(3553), brand: whole(4095), "dry-run": true, json: true },
     { command: "check", target: whole(4095), captions: whole(4095), "dry-run": true, json: true },
-  ]) {
+  ];
+  for (const object of [...paths, ...texts]) {
     // The dry run's JSON gives the cuts back whole, past a megabyte.
     const r = params(object, { maxBuffer: 64 * 1048576 });
     assert.equal(r.status, 0, r.stderr.slice(0, 300));

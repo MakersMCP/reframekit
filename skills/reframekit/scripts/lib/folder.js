@@ -1072,8 +1072,11 @@ function otherVideo(run, full, video) {
   const other = run.file ? run.file !== pathFrom(full, video) : Boolean(run.video) && run.video !== path.basename(video);
   if (!other) return null;
   const at = run.file ? path.resolve(real(full), run.file) : run.video;
+  // From the start folder's real path, as `at` is a real one: on Windows
+  // the start folder can go by a short name, C:\Users\RUNNER~1, or through a
+  // link, and the way from there led up to the drive and down again.
   const [was, now] = apart(
-    { name: run.file ? path.relative(process.cwd(), at) || run.file : at, at },
+    { name: run.file ? path.relative(realOf(process.cwd()), at) || run.file : at, at },
     { name: run.file ? path.relative(process.cwd(), path.resolve(video)) || video : path.basename(video), at: real(video) },
   );
   return { was, now };

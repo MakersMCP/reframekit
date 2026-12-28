@@ -11,7 +11,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const test = require("node:test");
 const { spawnSync } = require("node:child_process");
-const { fixture, ffmpeg, probe, loudness, frameAt, cli, outDir, dir, knows, CLI, ENCODE, SOUND } = require("./helpers");
+const { fixture, ffmpeg, movingBox, probe, loudness, frameAt, cli, outDir, dir, knows, CLI, ENCODE, SOUND } = require("./helpers");
 
 const make = (name, args) => fixture(name, { name: "x", make: (file) => ffmpeg([...args, file]) });
 const moving = (size = "640x360", d = 2, rate = 30) => ["-f", "lavfi", "-i", `color=c=0x203040:s=${size}:r=${rate}:d=${d}`, "-f", "lavfi", "-i", `color=c=white:s=40x40:r=${rate}:d=${d}`];
@@ -50,7 +50,7 @@ test("a video of two sound tracks keeps the first, and FORMATS.md says the secon
   const { out, formats } = run(file, ["--for", "360x640"], "two-tracks");
   assert.match(formats.notes.join(" "), /The video has 2 sound tracks; only the first is in the files\./);
   assert.match(fs.readFileSync(path.join(out, "FORMATS.md"), "utf8"), /only the first is in the files/);
-  const streams = spawnSync("ffprobe", ["-v", "error", "-show_entries", "stream=codec_type", "-of", "csv=p=0", path.join(out, "360x640.mp4")], { encoding: "utf8" }).stdout.split("\n").filter(Boolean);
+  const streams = spawnSync("ffprobe", ["-v", "error", "-show_entries", "stream=codec_type", "-of", "csv=p=0", path.join(out, "360x640.mp4")], { encoding: "utf8" }).stdout.split(/\r?\n/).filter(Boolean);
   assert.deepEqual(streams, ["video", "audio"]);
 });
 
@@ -668,8 +668,8 @@ test("the frames of the sheet of a video over 8 megapixels a frame, as 3840x2160
   // Two shots of 1.5 s at 3840x2160, three frames of each on the sheet.
   const uhd = path.join(dir, "uhd-two-shots.mp4");
   ffmpeg([
-    "-f", "lavfi", "-i", "color=c=0x202830:s=3840x2160:r=10:d=1.5,drawbox=x='400+1200*t':y=900:w=360:h=360:color=white:t=fill",
-    "-f", "lavfi", "-i", "color=c=0x305070:s=3840x2160:r=10:d=1.5,drawbox=x=3000:y='300+600*t':w=300:h=300:color=0xffcc00:t=fill",
+    "-f", "lavfi", "-i", movingBox({ on: "0x202830:s=3840x2160:r=10:d=1.5", box: "white:s=360x360", x: "400+1200*t", y: "900" }),
+    "-f", "lavfi", "-i", movingBox({ on: "0x305070:s=3840x2160:r=10:d=1.5", box: "0xffcc00:s=300x300", x: "3000", y: "300+600*t" }),
     "-filter_complex", "[0][1]concat=n=2:v=1:a=0[v]", "-map", "[v]", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", uhd,
   ]);
   for (const [name, video, most] of [["3840x2160", uhd, 2], ["640x360", fixture("twoShots"), 4]]) {
@@ -716,11 +716,11 @@ test("a video whose picture lasts less than a quarter of a second can be refused
   assert.match(limits, /^- A video whose picture lasts less than a quarter of a second can be refused on ffmpeg 8 and 9 in ffmpeg's words, Nothing was written into output file, because at least one of its streams received no packets\.$/m);
   // Seven frames at 30 fps, a picture of 0.23 s, and eight, of 0.27 s. The
   // reading looks for black bars in two frames a second, and ffmpeg 8 and
-  // 9 fail a run that wrote nothing into one of its outputs, as that one
+  // 9.0 fail a run that wrote nothing into one of its outputs, as that one
   // is for a picture of less than a quarter of a second. ffmpeg 4.4 plans
-  // both.
+  // both, and so does 9.1.
   const said = "reframekit: Reading the picture failed: Nothing was written into output file, because at least one of its streams received no packets.";
-  const newer = /^ffmpeg version n?[89]\./.test(spawnSync("ffmpeg", ["-version"], { encoding: "utf8" }).stdout || "");
+  const newer = /^ffmpeg version n?(?:8\.|9\.0)/.test(spawnSync("ffmpeg", ["-version"], { encoding: "utf8" }).stdout || "");
   for (const [seconds, frames] of [[0.25, 7], [0.27, 8]]) {
     const file = make(`picture-${frames}`, ["-f", "lavfi", "-i", "testsrc2=s=320x180:r=30:d=1", "-f", "lavfi", "-i", `sine=f=440:r=48000:d=${seconds}`, "-frames:v", String(frames), ...ENCODE, ...SOUND]);
     const counted = spawnSync("ffprobe", ["-v", "error", "-select_streams", "v", "-count_packets", "-show_entries", "stream=nb_read_packets", "-of", "csv=p=0", file], { encoding: "utf8" }).stdout.trim();
