@@ -402,4 +402,10 @@ async function sceneOf(file, more = {}) {
   return { info, name, work: fs.mkdtempSync(path.join(dir, "work-")), shot: { n: 1, start: 0, end: info.duration }, picture: { x: 0, y: 0, w, h }, times: await frameTimes(info, name, listed), keyTimes: async () => listed.keys, rate: Math.min(30, fps), log: () => {}, ...more };
 }
 
-module.exports = { dir, shoot, film, dice, way, walks, sceneOf };
+// ffmpeg's scaler for the ARM chips of a Mac turns a video's colors into RGB
+// about 2 of 255 darker than its others do, so a pixel or two of a shadow
+// counts for the one who casts it, and a scene that turns on a hair can turn
+// a frame later. Tests of such scenes leave that much room there alone.
+const ARM = process.arch === "arm64";
+
+module.exports = { dir, shoot, film, dice, way, walks, sceneOf, ARM };

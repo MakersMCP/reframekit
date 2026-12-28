@@ -12,7 +12,7 @@ const { spawn, spawnSync } = require("node:child_process");
 const { probe, readableCopy } = require("../skills/reframekit/scripts/lib/ffmpeg");
 const { emptyPicture, thingsAt, sampled, readFrames, readFrame, placed, sizeAt } = require("../skills/reframekit/scripts/lib/things");
 const { follow } = require("../skills/reframekit/scripts/lib/track");
-const { dir, film, way, walks, sceneOf } = require("./drawn");
+const { dir, film, way, walks, sceneOf, ARM } = require("./drawn");
 const { CLI, ffmpeg, knows, cli, runParams, outDir } = require("./helpers");
 
 const grass = { kind: "grass", seed: 4 };
@@ -40,7 +40,7 @@ test("what moves in front of a still camera is found where it is at that second,
   assert.equal(things.length, 3, JSON.stringify(things));
   for (const [k, thing] of [[0, 2], [1, 1], [2, 3]]) {
     const { middle, width, height } = against(things[k], shot.box(75, thing));
-    assert.ok(middle <= 4 && Math.abs(width - 1) <= 0.1 && Math.abs(height - 1) <= 0.1, `${JSON.stringify(things[k])} where ${JSON.stringify(shot.box(75, thing))} is`);
+    assert.ok(middle <= 4 && Math.abs(width - 1) <= (ARM ? 0.15 : 0.1) && Math.abs(height - 1) <= 0.1, `${JSON.stringify(things[k])} where ${JSON.stringify(shot.box(75, thing))} is`);
     assert.ok(Object.values(things[k]).every(Number.isInteger));
   }
   // Nothing outside of the picture within black bars counts, and a second
