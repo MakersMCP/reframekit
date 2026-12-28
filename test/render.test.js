@@ -1059,7 +1059,8 @@ test("every frame of a video is in the file once where its picture starts half a
     for (let r = 0; r < 180; r++) for (let b = 0; b < 16; b++) y.fill((i >> b) & 1 ? 200 : 40, r * 320 + b * 20, r * 320 + b * 20 + 20);
   };
   const tone = ["-f", "lavfi", "-i", "sine=f=330:r=48000:d=6"];
-  const both = ["-map", "1:v", "-map", "0:a", "-c:a", "aac"];
+  // Without B-frames, as ffmpeg 4.4 writes the first two of them 21 ms too early.
+  const both = ["-map", "1:v", "-map", "0:a", "-c:a", "aac", "-bf", "0"];
   // On a clock of a millisecond, `late` of them after the sound and each off by up to `off` more.
   const rounded = (fps, late, off) => [...both, "-vf", `settb=1/1000,setpts='N*1000/${fps}+${late}+${off}*sin(1.7*N)'`, "-enc_time_base", "1:1000", ...PASS()];
   for (const [name, rate, per, input, output] of [
