@@ -446,12 +446,12 @@ test("a window moved in the plan once more is in the clip rendered again, as oft
   fs.copyFileSync(path.join(plan, "crop.json"), path.join(third, "crop.json"));
   for (const r of [cli([talk(), "--crop", path.join(third, "crop.json"), "--from", "7", "--to", "8", "--for", "square", "--out", clip]), cli([talk(), "--from", "7", "--to", "8", "--for", "square", "--out", clip])]) {
     assert.equal(r.status, 1);
-    assert.match(r.stderr, /moved-clip\/crop\.json was edited by hand/);
+    assert.match(r.stderr, /moved-clip[\\/]crop\.json was edited by hand/);
   }
   // Moved in the clip itself, the plan's do not replace it, nor once it was
   // rendered with that.
   move(clip, 77);
-  assert.match(again().stderr, /moved-clip\/crop\.json was edited by hand, and this run would replace it with the windows of .*moved-plan\/crop\.json/);
+  assert.match(again().stderr, /moved-clip[\\/]crop\.json was edited by hand, and this run would replace it with the windows of .*moved-plan[\\/]crop\.json/);
   said(cli([talk(), "--crop", path.join(clip, "crop.json"), "--plan", "--for", "square", "--out", clip]));
   assert.equal(again().status, 1);
   assert.equal(windowIn(clip), 77);
