@@ -49,6 +49,7 @@
 const { windowOf, pchip, WIDTH_LEAST } = require("./plan");
 const { shapeOf } = require("./places");
 const { onShow, STANDS } = require("./ffmpeg");
+const { windowWithin } = require("./part");
 const { cut, cutJson } = require("./params");
 
 const even = (n) => 2 * Math.round(n / 2);
@@ -632,15 +633,19 @@ function onFrames(points, scene, times) {
 
 // Every shot that holds a point gets windows on what its points name; the
 // others keep those they have. `eyes` is what follows and finds things, the
-// kit's own two modules but in a test.
-async function focusShots({ points, close = "medium", steady = 0.6, info, name, work, picture, shots, shapes, places, times = null, keyTimes = null, log = () => {}, eyes = null }) {
+// kit's own two modules but in a test. For a part of a video (part.js) `begins`
+// is the second the reading of its first shot starts at, where that is before
+// the part: at a point given for a moment before it, or at the frame on show as
+// it begins. What comes back is of the part alone all the same.
+async function focusShots({ points, close = "medium", steady = 0.6, info, name, work, picture, shots, shapes, places, times = null, keyTimes = null, log = () => {}, eyes = null, begins = null }) {
   for (const p of points) {
     if (p.x < picture.x || p.y < picture.y || p.x > picture.x + picture.w || p.y > picture.y + picture.h) throw new Error(`${p.name} is at ${p.x}, ${p.y}, in the black bars; the picture goes from ${picture.x}, ${picture.y} to ${picture.x + picture.w}, ${picture.y + picture.h}`);
   }
   const { looksFor, follow } = eyes || require("./track");
   const own = shots.map(() => []);
   for (const p of points) own[shotOf(shots, p.at)].push(p);
-  const seconds = shots.reduce((sum, s, i) => sum + (own[i].length ? s.end - s.start : 0), 0);
+  const readOf = (s, i) => (i || begins === null ? s : { ...s, start: begins });
+  const seconds = shots.reduce((sum, s, i) => sum + (own[i].length ? s.end - readOf(s, i).start : 0), 0);
   const rate = looksFor(seconds, info.video.fps > 0 ? info.video.fps : 30);
   const keys = Object.keys(shapes);
   const widest = Object.fromEntries(keys.map((key) => [key, Math.max(...places.filter((p) => shapeOf(p.width, p.height) === key).map((p) => p.width))]));
@@ -648,23 +653,25 @@ async function focusShots({ points, close = "medium", steady = 0.6, info, name, 
   const out = [];
   const told = [];
   const seen = [];
-  for (const [n, shot] of shots.entries()) {
+  for (const [n, whole] of shots.entries()) {
     if (!own[n].length) {
-      out.push(shot);
+      out.push(whole);
       continue;
     }
+    const shot = readOf(whole, n);
     const scene = sceneOf(shot, { info, name, work, picture, times, keyTimes, rate, log });
     const { kept, left } = onFrames(own[n], scene, times);
     const followed = kept.filter((p) => !p.hold);
-    if (followed.length) log(`Following focus ${names(followed.map((p) => p.i))} in shot ${shot.n} (${shot.start.toFixed(2)} to ${shot.end.toFixed(2)} s)`);
-    const found = await follow(scene, kept.map(({ i, from, x, y, w, h, hold }) => ({ i, at: from, x, y, w, h, hold })));
+    if (followed.length) log(`Following focus ${names(followed.map((p) => p.i))} in shot ${shot.n} (${whole.start.toFixed(2)} to ${shot.end.toFixed(2)} s)`);
+    const all = await follow(scene, kept.map(({ i, from, x, y, w, h, hold }) => ({ i, at: from, x, y, w, h, hold })));
+    const found = shot === whole ? all : foundWithin(all, whole.start);
 
     // Each point's turn: from when it counts, how it took over, what it
     // looks at, and the size of that.
     const turns = kept.map((p, k) => {
-      const join = found.joins.find((j) => j.point === p.i);
+      const join = all.joins.find((j) => j.point === p.i);
       const outline = found.outlines.find((o) => o.point === p.i) || { box: [p.x - (p.w || 0) / 2, p.y - (p.h || 0) / 2, p.x + (p.w || 0) / 2, p.y + (p.h || 0) / 2], how: "given" };
-      const looks = found.looks.filter((l) => l.point === p.i);
+      const looks = all.looks.filter((l) => l.point === p.i);
       return {
         p,
         outline,
@@ -704,18 +711,31 @@ async function focusShots({ points, close = "medium", steady = 0.6, info, name, 
       if (!wide.axis && widths.every((v) => v === wide.w)) windows[key] = { mode: "full" };
       else windows[key] = { mode: "follow", ...geo, path: windowOver({ shot, turns, widths, geo, picture, steady, times }), keeps: null, spread: null, why: `it ${kept.map((p) => `${p.hold ? "holds on" : "follows"} focus ${p.i}`).join(", then ")}` };
     }
-    out.push({ ...shot, windows });
+    if (shot !== whole) for (const [key, win] of Object.entries(windows)) if (win.path) windows[key] = windowWithin([{ ...shot, windows }], key, 0, whole.start, whole.end, win);
+    out.push({ ...whole, windows });
     const ends = turns.map((turn, k) => (k + 1 < turns.length ? turns[k + 1].leaves : shot.end));
     told.push({
       shot: shot.n,
-      words: [...left.map((p) => `${titleOf(p)} was left out: focus ${p.by.i} comes to the same frame of shot ${shot.n}.`), ...turns.flatMap((turn, k) => wordsOf(turn, { from: turn.joined, seen: stretchOf(turn.p.i, turn.joined, ends[k], found.doubts), sizes: sizes[k], earlier: k ? turns[k - 1].p.i : null, close })), ...doubtsOf(found, shot)],
+      words: [...left.map((p) => `${titleOf(p)} was left out: focus ${p.by.i} comes to the same frame of shot ${shot.n}.`), ...turns.flatMap((turn, k) => (ends[k] <= whole.start ? [] : wordsOf(turn, { from: turn.joined, seen: stretchOf(turn.p.i, Math.max(turn.joined, whole.start), ends[k], found.doubts), sizes: sizes[k], earlier: k && turn.joined > whole.start ? turns[k - 1].p.i : null, close }))), ...doubtsOf(found, whole)],
       joins: found.joins.map((j) => ({ ...j, at: r3(j.at) })),
       doubts: found.doubts.map(({ from, to, point, why }) => ({ from: r3(from), to: r3(to), point, why })),
       larger,
     });
-    seen.push({ shot, points: kept, looks: found.looks, doubts: found.doubts, still: found.still, guessed: turns.filter((turn) => !turn.p.hold && turn.outline.how === "guess").map((turn) => turn.p) });
+    seen.push({ shot: whole, points: kept, looks: found.looks, doubts: found.doubts, still: found.still, guessed: turns.filter((turn) => !turn.p.hold && turn.outline.how === "guess").map((turn) => turn.p) });
   }
   return { shots: out, focus: { points: points.map(asGiven), close, steady, words: restWords(shots, own), shots: told }, seen };
+}
+
+// What was seen of a shot from `start` on, where its reading began before
+// that.
+function foundWithin(found, start) {
+  const looks = found.looks.filter((l) => l.t >= start - 1e-6);
+  return {
+    ...found,
+    looks: looks.length ? looks : found.looks.slice(-1),
+    joins: found.joins.filter((j) => j.at >= start),
+    doubts: found.doubts.filter((d) => d.to > start).map((d) => ({ ...d, from: Math.max(d.from, start) })),
+  };
 }
 
 // A point as it was given, without what it did not say.
@@ -837,7 +857,7 @@ function restWords(shots, own) {
 // frame of each shot that is padded because what moves in it is far apart,
 // and in a plan one of every other shot, those without a point first and the
 // longest first. `rest` is how many shots of a plan have none.
-function pagesFor({ shots, look = null, plan = false, seen = [], held = null, fps = 30, times = null }) {
+function pagesFor({ shots, look = null, plan = false, seen = [], held = null, fps = 30, times = null, shown = null }) {
   const wanted = [];
   const put = (shot, at, from) => {
     if (wanted.length < LOOKS_MOST && !wanted.some((p) => p.shot === shot && Math.abs(p.at - at) < 0.05)) wanted.push({ shot, at, ...from });
@@ -848,6 +868,8 @@ function pagesFor({ shots, look = null, plan = false, seen = [], held = null, fp
     // page is drawn from that second too (`from`), as to the hundredth it can
     // lie before the frame, where the one before is on show.
     const own = onShow(times, at);
+    // The first shot of a part can begin inside of a frame, the one `shown`.
+    if (own < shot.start && shot === shots[0] && shown !== null) return put(shot, Math.round(Math.max(at, shot.start) * 100) / 100, { from: own });
     if (own < at && own >= shot.start - 0.003) put(shot, Math.floor((own + 0.001) * 100 + 1e-6) / 100, { from: own });
     else put(shot, own < at ? shot.start : Math.round(at * 100) / 100, {});
   };
@@ -897,8 +919,9 @@ async function lookAt(pages, { info, name, work, picture, times = null, keyTimes
   let n = 0;
   const out = [];
   for (const page of pages) {
-    const scene = sceneOf(page.shot, { info, name, work, picture, times, keyTimes, log });
-    const find = () => thingsAt(scene, page.at);
+    const inside = page.from !== undefined && page.from < page.shot.start - 0.003;
+    const scene = sceneOf(inside ? { ...page.shot, start: page.from } : page.shot, { info, name, work, picture, times, keyTimes, log });
+    const find = () => thingsAt(scene, inside ? page.from : page.at);
     // What the system killed, as when memory runs out, is done once more, as
     // a frame of the sheet is (sheet.js grabAll()).
     const { still, things, more = 0 } = await find().catch((err) => {

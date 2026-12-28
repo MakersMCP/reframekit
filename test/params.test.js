@@ -623,11 +623,11 @@ test("an object of more than 64 members is refused before JSON.parse meets it, b
   assert.equal(over.stderr, "reframekit: What --params - read on stdin holds more than 64 members, more than any parameters have\n");
 });
 
-test("SKILL.md and README name the members that take a number, the ones the parameters take one for, seconds, cover, lufs, fps, close, steady and look, and README says a lone - on the command line is a video", () => {
+test("SKILL.md and README name the members that take a number, the ones the parameters take one for, from, to, seconds, cover, lufs, fps, close, steady and look, and README says a lone - on the command line is a video", () => {
   const { readObject } = require("../skills/reframekit/scripts/reframekit");
   // Each option that takes a value, given a number: read, or refused as
   // a member that takes a text.
-  const valued = ["for", "mode", "pad", "brand", "crop", "cuts", "steps", "close", "steady", "look", "seconds", "lufs", "fps", "cover", "out", "captions"];
+  const valued = ["for", "mode", "pad", "brand", "crop", "cuts", "steps", "close", "steady", "look", "from", "to", "seconds", "lufs", "fps", "cover", "out", "captions"];
   const numbers = valued.filter((member) => {
     try {
       readObject({ video: "a.mp4", [member]: 5 });
@@ -636,11 +636,11 @@ test("SKILL.md and README name the members that take a number, the ones the para
       return !/takes a text/.test(err.message);
     }
   });
-  assert.deepEqual(numbers, ["close", "steady", "look", "seconds", "lufs", "fps", "cover"]);
+  assert.deepEqual(numbers, ["close", "steady", "look", "from", "to", "seconds", "lufs", "fps", "cover"]);
   const skill = fs.readFileSync(path.join(__dirname, "..", "skills", "reframekit", "SKILL.md"), "utf8").replace(/\s+/g, " ");
-  assert.ok(skill.includes("Each option below is the member named by its flag without the two dashes, its value as text (`seconds`, `cover`, `lufs`, `fps`, `close`, `steady` and `look` also as a number, `for` and `look` also as a list), a switch as true"), "SKILL.md");
+  assert.ok(skill.includes("Each option below is the member named by its flag without the two dashes, its value as text (`from`, `to`, `seconds`, `cover`, `lufs`, `fps`, `close`, `steady` and `look` also as a number, `for` and `look` also as a list), a switch as true"), "SKILL.md");
   const readme = fs.readFileSync(path.join(__dirname, "..", "README.md"), "utf8").replace(/\s+/g, " ");
-  assert.ok(readme.includes("`seconds`, `cover`, `lufs`, `fps`, `close`, `steady` and `look` as text or a number"), "README's members");
+  assert.ok(readme.includes("`from`, `to`, `seconds`, `cover`, `lufs`, `fps`, `close`, `steady` and `look` as text or a number"), "README's members");
   assert.ok(readme.includes("any other name that starts with a dash is refused as an option reframekit does not know, but a lone `-`, which is a video of that name."), "README's lone -");
   const lone = kit(["-", "--dry-run", "--json"]);
   assert.equal(JSON.parse(lone.stdout).video, "-");
@@ -1642,6 +1642,16 @@ function counted(target) {
   });
   return [proxy, () => reads];
 }
+
+test("a part that ends before it begins, or that lasts too short, is refused by the reading of the parameters itself, which looks at no file: makersmcp judges a call by it before a job starts", () => {
+  const { readObject, build } = require("../skills/reframekit/scripts/reframekit");
+  const judged = (part) => build(readObject({ video: "film.mp4", out: "made", ...part }));
+  assert.throws(() => judged({ from: "1:15", to: 60 }), /--to is 60\.00 s \(1:00\) and --from 75\.00 s \(1:15\), so there is no part between them/);
+  assert.throws(() => judged({ from: 25, to: 25.4 }), /lasts 0\.4 s, and a part lasts 0\.5 s at least/);
+  assert.throws(() => judged({ to: 0 }), /--to is 0\.00 s, where the video begins/);
+  const { from, to } = judged({ from: "12:30", to: 795 });
+  assert.deepEqual([from, to], [750, 795]);
+});
 
 test("a refusal writes only the head of the value it shows: no list of all its characters, no JSON text of all of it, and no member of a list or an object read past what the message shows", () => {
   const { readObject, build } = require("../skills/reframekit/scripts/reframekit");

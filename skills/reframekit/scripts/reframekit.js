@@ -6,6 +6,7 @@ const path = require("node:path");
 const version = require("./lib/version");
 const { PLACES, NAMES, parsePlaces, shapeOf, shapeWords } = require("./lib/places");
 const { SECONDS_LIST, normHex } = require("./lib/hints");
+const { askedPart, partWords, timeWords } = require("./lib/part");
 
 const USAGE = `Usage: reframekit <video> [options]
        reframekit <video> --plan [options]
@@ -14,13 +15,14 @@ const USAGE = `Usage: reframekit <video> [options]
 
 Turns one finished video into the version each place takes: 9:16 for
 TikTok, Reels and Shorts, 4:5 for the feeds, 1:1, and 16:9 for YouTube, X
-and LinkedIn. The crop follows what moves in each shot (not faces), and a
-shot whose action is too wide for the crop is padded instead. Each file is
-cut at a shot change to the place's length, kept under its file size limit
-and set to -14 LUFS. Writes one MP4 and a cover per place, crop.json (a
-window per shot and shape, to edit), sheet.png (every window on its
-frames), formats.json and FORMATS.md. With focus the windows follow the
-thing pointed at instead: a ball, a person, a product, a corner.
+and LinkedIn, of the whole video or of a part of it. The crop follows what
+moves in each shot (not faces), and a shot whose action is too wide for the
+crop is padded instead. Each file is cut at a shot change to the place's
+length, kept under its file size limit and set to -14 LUFS. Writes one MP4
+and a cover per place, crop.json (a window per shot and shape, to edit),
+sheet.png (every window on its frames), formats.json and FORMATS.md. With
+focus the windows follow the thing pointed at instead: a ball, a person, a
+product, a corner.
 
 Options:
   --for <places>     any of tiktok, reels, shorts, youtube, x, linkedin,
@@ -54,6 +56,11 @@ Options:
                      (default: 0.6)
   --look <times>     the moments look.png shows, up to 8, e.g. 3,12.5
                      (default: one of each shot)
+  --from <time>      the part of the video to use: where it begins and where
+  --to <time>        it ends, as a player shows them, e.g. 12:30 and 13:15.
+                     One alone goes to the video's end, or from its start.
+                     Every other time, given or written, counts from the
+                     video's own beginning too
   --seconds <time>   keep at most this long in every file, cut at a shot
                      change, e.g. 30 or 1:30
   --no-trim          never cut a file to a place's length; say it is over
@@ -61,7 +68,8 @@ Options:
   --fps <n>          frame rate of the files, 10 to 60 (default: the
                      video's, kept between 23 and 60)
   --cover <time>     the moment the covers show (default: picked)
-  --out <dir>        where to save (default: ./reframekit-<video name>). A
+  --out <dir>        where to save (default: ./reframekit-<video name>,
+                     with the part's times, as -12m30s-13m15s). A
                      folder of an earlier run of the same video is used
                      again: the files this run makes are replaced, the
                      other places' files kept, and a crop.json edited by
@@ -97,8 +105,8 @@ Its members are command (reframe, the default, or check), video, target
 (what check measures), plan (true or false) and each option by its
 flag's name without the two dashes, as {"video": "film.mp4", "for":
 "tiktok,square", "lufs": -16}: for takes a text or a list of places,
-seconds, cover, lufs, fps, close and steady a text or a number, look
-those or a list, and a switch true or false. On the command line -- ends
+from, to, seconds, cover, lufs, fps, close and steady a text or a number,
+look those or a list, and a switch true or false. On the command line -- ends
 the options: the word after it is the video, or what check measures, also
 one whose name starts with a dash.
 
@@ -118,14 +126,14 @@ Needs Node 22 or newer and ffmpeg 4.4 or newer in a build made with
 
 // Each option by its flag's name without the two dashes, as the parameters
 // of --params name it too (see lib/params.js).
-const VALUED_NAMES = ["for", "mode", "pad", "brand", "crop", "cuts", "steps", "close", "steady", "look", "seconds", "lufs", "fps", "cover", "out", "captions"];
+const VALUED_NAMES = ["for", "mode", "pad", "brand", "crop", "cuts", "steps", "close", "steady", "look", "from", "to", "seconds", "lufs", "fps", "cover", "out", "captions"];
 const SWITCH_NAMES = ["plan", "json", "dry-run", "no-trim"];
 const VALUED = new Set(VALUED_NAMES.map((n) => `--${n}`));
 const SWITCHES = new Set(SWITCH_NAMES.map((n) => `--${n}`));
 // The options whose value the parameters may give as a JSON number too: a
 // time as seconds, the loudness, the frame rate and the window's lines as
 // that number.
-const NUMBERS = new Set(["seconds", "cover", "lufs", "fps", "close", "steady"]);
+const NUMBERS = new Set(["from", "to", "seconds", "cover", "lufs", "fps", "close", "steady"]);
 const MODES = ["follow", "center", "pad", "fit"];
 const COMMANDS = ["reframe", "check"];
 // The longest path a value may give: no file's path is longer, as Linux's
@@ -321,7 +329,7 @@ function takeChecks(options) {
     // reframekit-<name> in the folder it runs in, or reframekit-<name>-2
     // to -50 where that holds another video's run (lib/reframe.js
     // pickFolder()).
-    const name = require("./lib/folder").defaultOut(options.video);
+    const name = require("./lib/folder").defaultOut(options.video, askedPart(options));
     const size = pathSize(path.resolve(name)) + "-50".length;
     if (size > OUT_MOST) throw new Error(`The folder by default, ${cut(name)}, would be up to ${size} bytes as a whole path in the folder reframekit runs in, past the ${OUT_MOST} bytes reframekit takes for the folder it writes in, so that what it makes in it, up to ${OUT_ROOM} bytes more, stays within the ${PATH_MOST} bytes a path may have. Give a folder with --out.`);
   }
@@ -516,6 +524,8 @@ function build(r) {
   if (raw.close !== undefined) options.close = readClose(raw.close);
   if (raw.steady !== undefined) options.steady = readSteady(raw.steady);
   if (raw.look !== undefined) options.look = readLook(raw.look, parseTime);
+  for (const side of ["from", "to"]) if (raw[side] !== undefined) options[side] = parseTime(`--${side}`, raw[side]);
+  askedPart(options);
   if (raw.seconds !== undefined) {
     options.seconds = parseTime("--seconds", raw.seconds);
     if (!(options.seconds >= 1 && options.seconds <= 43200)) throw new Error("--seconds takes 1 second to 12 hours");
@@ -541,7 +551,7 @@ function build(r) {
 // The options a command line gives.
 const parse = (argv) => build(readArgv(argv));
 
-const { size: bytes, limitSize, madeBefore, quote, paramsLine, runWith } = require("./lib/report");
+const { size: bytes, limitSize, lengthText, madeBefore, quote, paramsLine, runWith } = require("./lib/report");
 const { moves } = require("./lib/plan");
 const sec = (t) => `${Number(t).toFixed(2)} s`;
 // A path the summary says to read, as it names it: after ./ when it is
@@ -623,6 +633,8 @@ function dryRunPlan(options) {
     mode: options.mode,
     pad: options.pad || (options.brand ? "brand" : "blur"),
     places: options.places.map((p) => ({ name: p.name, width: p.width, height: p.height, ...(p.width ? {} : { shape: shapeWords(p) }), ...(p.upright ? { upright: "the video's shape" } : {}), ...lengthOf(p), bytes: p.limits && p.limits.bytes ? p.limits.bytes.max || null : null })),
+    // The part of the video, null for the end that is the video's own.
+    ...(args && args.part ? { from: args.part.from, to: args.part.to } : {}),
     seconds: options.seconds ?? null,
     trim: options.trim,
     lufs: options.lufs ?? -14,
@@ -659,6 +671,7 @@ function dryRunText(d) {
     }
     const behind = d.pad === "blur" ? "a blurred copy" : d.pad === "brand" ? "the brand's background" : d.pad;
     lines.push(`  mode ${d.mode}, padded shots on ${behind}, loudness ${d.lufs} LUFS${d.seconds ? `, at most ${d.seconds} s` : ""}${d.trim ? "" : ", no cutting to length"}`);
+    if (d.from !== undefined) lines.push(`  ${d.to === null ? `the part from ${timeWords(d.from)} on` : partWords(d)}`);
     if (d.focus) lines.push(`  focus on ${d.focus.map((p) => `${p.x}, ${p.y} from ${p.at} s`).join("; ")}, ${typeof d.close === "number" ? `${d.close} lines high` : d.close}, ${d.steady} s steady`);
   }
   for (const n of d.notes || []) lines.push(`  Note: ${n}`);
@@ -697,7 +710,7 @@ function summary(result) {
   const lines = [];
   if (result.plan) {
     const c = result.crop;
-    lines.push(`Planned ${c.video} (${c.width}x${c.height}, ${sec(c.duration)}, ${c.shots.length} ${c.shots.length === 1 ? "shot" : "shots"}) in ${result.dir}`);
+    lines.push(`Planned ${c.video} (${c.width}x${c.height}, ${lengthText(c, c.duration)}, ${c.shots.length} ${c.shots.length === 1 ? "shot" : "shots"}) in ${result.dir}`);
     for (const key of Object.keys(c.shapes)) if (c.shots.every((s) => s.windows[key])) lines.push(`  ${key.padEnd(5)} ${shotRuns(c.shots, key)}`);
     if (c.mode === "fit") lines.push("  With --mode fit the windows are not used: every file keeps the picture's shape.");
     if (c.focus) for (const w of focusWords(c.focus)) lines.push(`  ${w}`);
@@ -714,7 +727,7 @@ function summary(result) {
   }
   const f = result.formats;
   const made = f.files.filter((x) => !x.earlier);
-  lines.push(`Reframed ${f.video} (${f.source.width}x${f.source.height}, ${sec(f.source.seconds)}, ${f.shots.length} ${f.shots.length === 1 ? "shot" : "shots"}) into ${result.dir}`);
+  lines.push(`Reframed ${f.video} (${f.source.width}x${f.source.height}, ${lengthText(f, f.source.seconds)}, ${f.shots.length} ${f.shots.length === 1 ? "shot" : "shots"}) into ${result.dir}`);
   const width = Math.max(...f.files.map((x) => x.file.length)) + 2;
   for (const x of f.files) {
     const fails = x.pass ? "" : `, fails ${x.checks.filter((c) => c.status === "fail").map((c) => c.name).join(", ")}`;

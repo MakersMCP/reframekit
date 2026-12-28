@@ -11,6 +11,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
 const { probe, measureLength, sameGiven, withGiven } = require("./ffmpeg");
+const { partWords } = require("./part");
 const { SOURCES, placeFor, parsePlaces, SOCIAL, PLACES, sized, shapeOf, safeAreaFor } = require("./places");
 const { readCaptions, boxesFor } = require("./captions");
 const { slug, readJson, readText, marked, pathFrom, real, apart, unwritable, wayTo, reportWritten, makeMissing, removeMade, hold: holdFolder, letGo, into, through, reach, halfChanged, turn, WHY, LINK, LINKED, isLink } = require("./folder");
@@ -378,6 +379,15 @@ function writeReports(dir, report, md, target, shown, way) {
   return json;
 }
 
+// Whether a file of a part of a video is as long as the part, or shorter, as
+// one cut to its place's length: a longer one was made of something else. The
+// part's last frame is whole in it, and a block of its sound can end after it.
+function partRow(part, info) {
+  const lasts = part.to - part.from;
+  const over = Math.max(0.05, 2 / (info.video.fps > 0 ? info.video.fps : 30));
+  return { name: "length of the part", status: info.duration > lasts + over ? "fail" : "pass", expected: `${secs(lasts)} at most, ${partWords(part)}`, found: secs(info.duration), source: null };
+}
+
 // The place a checked folder's formats.json gives a file: one of PLACES,
 // or a size as WxH, read as --for reads it (parsePlaces()), as a run reads
 // the places of the files it keeps (reframe.js keptEntry()), with that
@@ -399,11 +409,12 @@ function listedPlace(name, label) {
   return { name: given(name) || "none", label: given(label) || given(name) || "no place", width: null, height: null, limits: {}, custom: true };
 }
 
-// The files a formats.json lists, each with the place to check it for
-// ([{ file, place }]), only those of `places` when given, or why they
-// cannot be read. Reads no video, so the dry run stops where the check
-// would. `given` is whether formats.json was given itself, whose link is
-// followed, as the person's own; one found in the folder given is not.
+// The files a formats.json lists, each with the place to check it for, and the
+// part of the video they are of or null ([{ file, place, part }]), only those
+// of `places` when given, or why they cannot be read. Reads no video, so the
+// dry run stops where the check would. `given` is whether formats.json was given
+// itself, whose link is followed, as the person's own; one found in the folder
+// given is not.
 function listedFiles(formats, places = null, given = false) {
   let raw;
   let text;
@@ -423,13 +434,16 @@ function listedFiles(formats, places = null, given = false) {
   if (!raw || !Array.isArray(raw.files)) throw new Error(`${formats} is not reframekit's formats.json`);
   const base = path.dirname(formats);
   const files = [];
+  // The part of a video the files are of, where they are of one (part.js).
+  const { from, to } = raw;
+  const part = Number.isFinite(from) && Number.isFinite(to) && from >= 0 && to > from ? { from, to } : null;
   for (const [i, f] of raw.files.entries()) {
     // A file's name only, so a formats.json names files in its own folder
     // and no other.
     if (!f || typeof f.file !== "string" || !f.file) throw new Error(`${formats}: file ${i + 1} has no file name`);
     if (places && !places.some((p) => p.name === f.place)) continue;
     const place = places ? places.find((p) => p.name === f.place) : listedPlace(f.place, f.label);
-    files.push({ file: path.join(base, path.basename(f.file)), place });
+    files.push({ file: path.join(base, path.basename(f.file)), place, part });
   }
   if (!files.length) throw new Error(`${formats} lists no file for ${places ? places.map((p) => p.name).join(", ") : "any place"}`);
   return files;
@@ -480,7 +494,7 @@ async function checked(target, { places = null, captions = null, out = null, ver
   // hold()): formats.json, which can come from someone else, only names it,
   // and a link of such a name had the size, the length, the sound and the
   // bytes of the file it led to, anywhere on the disk, in CHECK.md.
-  for (const { file, place } of files) {
+  for (const { file, place, part } of files) {
     await turn();
     if (!infos.has(file)) {
       let held = null;
@@ -501,6 +515,7 @@ async function checked(target, { places = null, captions = null, out = null, ver
       continue;
     }
     const checks = checkFile(file, place, { info, layout });
+    if (part && info.video) checks.push(partRow(part, info));
     let outside = [];
     if (cap) {
       const c = checkCaptions(cap, place, info.duration, info.video ? { width: info.video.displayWidth, height: info.video.displayHeight } : null);

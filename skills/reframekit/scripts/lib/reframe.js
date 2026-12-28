@@ -10,7 +10,7 @@
 
 const fs = require("node:fs");
 const path = require("node:path");
-const { checkTools, probe, measureLength, pickEncoder, stopAll, sameGiven, withGiven, unindexed, readableCopy, gapsOf, packetTimes, frameTimes, STANDS, ratesOf } = require("./ffmpeg");
+const { checkTools, probe, measureLength, pickEncoder, stopAll, sameGiven, withGiven, unindexed, readableCopy, gapsOf, packetTimes, frameTimes, soundInPart, mediaEnd, STANDS, ratesOf } = require("./ffmpeg");
 const { analyze } = require("./analyze");
 const { shotsOf, planWindows, coverTime, cropJson, readCrop, changes, shapesFor } = require("./plan");
 const { parseCuts, timelineFor, stepsFor, readSteps, brandColor, normHex } = require("./hints");
@@ -22,13 +22,31 @@ const { cutText } = require("./mp4");
 const { hold } = require("./media");
 const { formatsJson, formatsMarkdown, planMarkdown, nextParams, madeBefore, resizedText } = require("./report");
 const { parsePlaces, placeFor, sized, PLACES } = require("./places");
-const { slug, defaultOut, digestOf, handMade, claim, wayTo, sweep, undoneNotes, openStage, wayIn, sure, NEW, finishStage, drop, turn, printOf, printOfBytes, readGiven, sizeOf, folded, pathFrom, fromStart, SHEET, LOOKS, WHY, LINK } = require("./folder");
+const { askedPart, plannedPart, partWanted, partIn, partWords, spanOf, cropOfPart, partShown, onFilesClock, backAt } = require("./part");
+const { slug, defaultOut, digestOf, handMade, planBehind, claim, wayTo, sweep, undoneNotes, openStage, wayIn, sure, NEW, finishStage, drop, turn, printOf, printOfBytes, readGiven, sizeOf, folded, pathFrom, fromStart, SHEET, LOOKS, WHY, LINK } = require("./folder");
 const version = require("./version");
 const { parsed, whereItBreaks, toJson } = require("./json");
 const { escaped } = require("./text");
 
 const r3 = (x) => Math.round(x * 1000) / 1000;
 const MEDIA = /\.mp4$|-cover\.jpg$/;
+
+// The windows of focus for a run (focus.js focusShots()), and the frames'
+// times they went by. For a part of the video its first shot is read from the
+// frame on show as it begins, or from the point of focus given before that
+// (`lead`, heldFrom()).
+async function focused(ask, lead) {
+  const { info, name } = ask;
+  const { part } = info;
+  if (!part) return { ...(await focusShots(ask)), times: ask.times };
+  const first = Math.min(lead ?? part.from, part.shown ?? part.from);
+  const begins = first < part.from - 0.0005 ? first : null;
+  if (lead === null) return { ...(await focusShots({ ...ask, begins })), times: ask.times };
+  const longer = { ...info, part: { ...part, from: lead } };
+  const listed = await packetTimes(longer, name);
+  const times = await frameTimes(longer, name, listed);
+  return { ...(await focusShots({ ...ask, info: longer, times, keyTimes: async () => listed.keys, begins })), times };
+}
 
 // The cuts to plan with: --cuts alone when given (they replace the rest);
 // else launch-film's timeline, whose clips are a film's shots, as
@@ -114,45 +132,97 @@ function padFor(options) {
 
 // The files the arguments name, read before the video, so the dry run,
 // which reads no video, stops on each of them with the run's own words:
-// the video itself, crop.json, steps.json, the brand kit and the cuts.
+// the video itself, crop.json, steps.json, the brand kit and the cuts. So does
+// a part (part.js) that ends before it begins, or that reaches out of the
+// crop.json's.
 // Each is read once, and what it held kept, so one given through a pipe,
 // as <(...) gives it, which a second read finds empty, is what the run
 // uses. Returns { crop (crop.json's contents), cropPrint (what it held),
-// steps (steps.json's contents), pad, cuts }.
+// steps (steps.json's contents), pad, cuts, part }.
 function readArguments(video, options) {
+  const asked = askedPart(options);
   if (!fs.existsSync(video)) throw new Error(`Cannot read ${video}: no such file`);
   if (fs.statSync(video).isDirectory()) throw new Error(`${video} is a folder; give a video file`);
   const read = options.crop ? cropFile(options.crop) : null;
   const steps = options.steps ? readSteps(options.steps) : null;
   const pad = padFor(options);
   const cuts = options.cuts ? parseCuts(options.cuts) : null;
-  return { crop: read && read.raw, cropPrint: read && read.print, steps, pad, cuts };
+  return { crop: read && read.raw, cropPrint: read && read.print, steps, pad, cuts, part: partWanted(asked, read && read.raw) };
 }
 
 // A crop.json given with --crop, checked against the video before
 // anything is made. A shape asked for that no shot of it has a window of
 // is left to plan (`lacking`), as for a place of another shape added to
-// an edited plan.
-function givenCrop(file, raw, info, shapes) {
-  const v = info.video;
-  const lacking = lackedBy(raw, shapes);
-  const has = Object.fromEntries(Object.entries(shapes).filter(([key]) => !Object.hasOwn(lacking, key)));
-  return { file: path.resolve(file), raw, lacking, ...readCrop(raw, { width: v.displayWidth, height: v.displayHeight, duration: info.duration, shapes: has }) };
+// an edited plan. For a part of what it was planned for, `raw` holds the
+// windows of that part alone (part.js cropOfPart()), and `whole` what the file
+// does.
+function givenCrop(file, raw, info, shapes, part) {
+  const within = (planned) => ({ width: info.video.displayWidth, height: info.video.displayHeight, duration: info.duration, part: planned });
+  const own = plannedPart(raw);
+  const planned = own.from === 0 && own.to === null ? null : { from: own.from, to: own.to ?? info.duration };
+  const read = (crop, stretch) => {
+    const lacking = lackedBy(crop, shapes);
+    const has = Object.fromEntries(Object.entries(shapes).filter(([key]) => !Object.hasOwn(lacking, key)));
+    return { file: path.resolve(file), raw: crop, whole: raw, lacking, ...readCrop(crop, { ...within(stretch), shapes: has }) };
+  };
+  const found = read(raw, planned);
+  const { from, to } = part || { from: 0, to: info.duration };
+  const all = planned || { from: 0, to: info.duration };
+  if (Math.abs(from - all.from) < 0.002 && Math.abs(to - all.to) < 0.002) return found;
+  // The windows of a shape this run does not take, where the file's own words
+  // for the shape are those of one, else null: they stay as they were written.
+  const pathsOf = (key) => {
+    const s = shapes[key] || (raw.shapes && Object.hasOwn(raw.shapes, key) ? raw.shapes[key] : null);
+    if (!s || !(Number(s.width) > 0 && Number(s.height) > 0)) return null;
+    try {
+      return readCrop(raw, { ...within(planned), shapes: { [key]: { width: Number(s.width), height: Number(s.height), places: [] } } }).shots;
+    } catch {
+      return null;
+    }
+  };
+  return read(cropOfPart(raw, { from, to }, info.duration, pathsOf), part);
+}
+
+// The points of focus a part keeps (part.js), and what a note says of those it
+// does not. Of the points before the part the last one can still hold where it
+// begins, so that one is kept, `before` it, till its shot is known (heldFrom()).
+function pointsWithin(points, part) {
+  if (!points || !part) return { points, before: null, left: [] };
+  const early = points.filter((p) => p.at < part.from - 0.05).sort((a, b) => a.at - b.at);
+  const inside = points.filter((p) => p.at >= part.from - 0.05 && p.at < part.to);
+  // One given for the frame the part begins with takes over from any before.
+  const taken = inside.some((p) => p.at <= part.from + 0.05);
+  const before = !taken && early.length ? early[early.length - 1] : null;
+  return { points: inside, before, left: points.filter((p) => p !== before && !inside.includes(p)) };
+}
+
+// The note for the points of focus a part leaves out.
+function leftOut(left, part) {
+  if (!left.length) return [];
+  const named = [...left].sort((a, b) => a.i - b.i).map((p) => `focus ${p.i} (at ${p.at} s)`);
+  const listed = named.length > 1 ? `${named.slice(0, -1).join(", ")} and ${named[named.length - 1]}` : named[0];
+  return [`${listed[0].toUpperCase()}${listed.slice(1)} ${left.length > 1 ? "were" : "was"} left out: ${left.length > 1 ? "they hold" : "it holds"} nowhere in ${partWords(part)}, whose seconds, like all of them, count from the video's own beginning.`];
 }
 
 // What the arguments come to against the video's size and length: the
 // points of focus and the moments of look, the crop.json given and the cuts
-// given, checked, and what a note says of them. Returns { given, cuts,
-// cutsNote, notes }.
+// given, checked, and what a note says of them, for the part of the video the
+// run is of. Returns { given, cuts, cutsNote, notes, part, focus: { points,
+// before }, look }.
 function fitArguments(args, info, shapes, options) {
   const v = info.video;
   fitFocus({ points: options.focus, look: options.look }, info);
-  const given = args.crop ? givenCrop(options.crop, args.crop, info, shapes) : null;
+  const { part, notes: partNotes } = partIn(args.part, info.duration);
+  const { left, ...focus } = pointsWithin(options.focus, part);
+  const look = options.look && part ? options.look.filter((t) => t >= part.from - 0.05 && t < part.to).map((t) => Math.max(t, part.from)) : options.look;
+  const unseen = (options.look || []).length - (look || []).length;
+  const given = args.crop ? givenCrop(options.crop, args.crop, info, shapes, part) : null;
   const { cuts, note: cutsNote } = args.cuts ? givenCuts(args.cuts, info.duration) : { cuts: null, note: null };
   // The windows of a crop.json given for shapes this run does not render
   // are kept as they are; when a run that renders them would refuse them,
   // it is said now. A shape it has no window of at all a run would plan.
-  const notes = [];
+  const notes = [...partNotes, ...leftOut(left, part)];
+  if (unseen) notes.push(`look asks for ${unseen === 1 ? "a moment" : `${unseen} moments`} outside of ${partWords(part)}, which ${unseen === 1 ? "has" : "have"} no page. Its seconds count from the video's own beginning.`);
   if (given) {
     const other = {};
     for (const [key, s] of shapeEntries(given.raw.shapes)) {
@@ -160,12 +230,33 @@ function fitArguments(args, info, shapes, options) {
     }
     for (const key of Object.keys(lackedBy(given.raw, other))) delete other[key];
     try {
-      if (Object.keys(other).length) readCrop(given.raw, { width: v.displayWidth, height: v.displayHeight, duration: info.duration, shapes: other });
+      if (Object.keys(other).length) readCrop(given.raw, { width: v.displayWidth, height: v.displayHeight, duration: info.duration, part, shapes: other });
     } catch (err) {
       notes.push(`crop.json's ${Object.keys(other).join(" and ")} windows are kept as they are, though a run that renders them would refuse them: ${err.message.replace(/^crop\.json: /, "").split(". ")[0]}.`);
     }
   }
-  return { given, cuts, cutsNote, notes };
+  return { given, cuts, cutsNote, notes, part, focus, look: look && look.length ? look : null };
+}
+
+// Where the point of focus given for a moment before the part (`before`) holds
+// as the part begins: the second from which the windows' reading has to begin
+// for it, or null where another shot begins in between. The cuts given say so,
+// or launch-film's timeline; else the picture is read back from the part,
+// twice as far each time, till a cut is found or the point is reached. This is
+// the one thing of a part that reads what lies before it.
+async function heldFrom(before, { info, only, known, read }) {
+  const { from } = info.part;
+  const parted = (cuts) => cuts.some((c) => c.at > before.at + 0.05 && c.at <= from + 0.05);
+  if (parted(known)) return null;
+  if (only) return before.at;
+  for (let end = Math.min(info.duration, from + 1), far = 20; ; far *= 2) {
+    const start = Math.max(0, before.at - 1, end - far);
+    const part = { from: start, to: end };
+    const { cuts, dissolves } = await read({ ...info, part: partShown(part, await frameTimes({ ...info, part }), info.video.fps) });
+    if (parted([...cuts, ...dissolves])) return null;
+    if (start <= Math.max(0, before.at - 1)) return before.at;
+    end = start + 2;
+  }
 }
 
 // The rate the files run at, when it is not the video's own and --fps did
@@ -217,7 +308,8 @@ function gapNotes({ picture, sound }, name) {
 
 // Where the picture ends, when it ends more than half a second before the
 // sound: { from, to }, in seconds from the origin, `to` where the sound
-// ends or the video does, the earlier; else null. The picture's end and
+// ends or the video does, the earlier; else null. Of a part `to` is no later
+// than its end, and `sound` says where the sound does end. The picture's end and
 // the sound's are as the file states the length of each (probe(),
 // measureLength()), the picture's else where the reading found its last
 // frame; one neither tells is not taken to end early.
@@ -226,11 +318,12 @@ function heldPicture(info, data = null) {
   const v = info.video;
   const a = info.audio;
   let picture = v.duration > 0 ? v.startTime + v.duration - origin : null;
-  if (picture === null && data && data.scores > 0 && Number.isFinite(data.lastFrameTime)) picture = data.lastFrameTime + (v.fps > 0 ? 1 / v.fps : 0);
+  // The reading of a part ends with the part.
+  if (picture === null && !info.part && data && data.scores > 0 && Number.isFinite(data.lastFrameTime)) picture = data.lastFrameTime + (v.fps > 0 ? 1 / v.fps : 0);
   const sound = a && a.duration > 0 ? a.startTime + a.duration - origin : null;
   if (picture === null || sound === null) return null;
-  const to = Math.min(sound, info.duration);
-  return picture < to - 0.5 ? { from: r3(picture), to: r3(to) } : null;
+  const to = Math.min(sound, spanOf(info).to);
+  return picture < to - 0.5 ? { from: r3(picture), to: r3(to), ...(info.part ? { sound: r3(Math.min(sound, info.duration)) } : {}) } : null;
 }
 
 // The note for the fades from a padded shot to a cropped one, or back: the
@@ -259,7 +352,7 @@ function jumpNote(shots, endOf = () => Infinity) {
 // ends before the picture does, as with --seconds or a place's length.
 function heldNote(name, held, jobs = null) {
   const at = `${held.from.toFixed(2)} s`;
-  const said = `The picture of ${name} ends at ${at} and its sound at ${held.to.toFixed(2)} s`;
+  const said = `The picture of ${name} ends at ${at} and its sound at ${(held.sound ?? held.to).toFixed(2)} s`;
   if (!jobs) return `${said}: a file that runs past ${at} holds the picture's last frame from there.`;
   const files = jobs.filter((j) => j.hold > 0).flatMap((j) => j.places.map((p) => `${p.name}.mp4`));
   if (!files.length) return null;
@@ -425,7 +518,7 @@ function folderRules(video, options, places, args = null) {
   const runNames = new Map(["crop.json", "FORMATS.md", ...(options.plan ? [] : ["formats.json", ...places.flatMap((p) => [`${p.name}.mp4`, `${p.name}-cover.jpg`])])].map((n) => [folded(n), n]));
   const looks = Boolean(options.look) || (!options.crop && (options.mode || "follow") === "follow");
   const writes = (name) => runNames.get(folded(name)) || (SHEET.test(folded(name)) || (looks && LOOKS.test(folded(name)) && (options.focus || folded(name) !== "followed.png")) ? folded(name) : null);
-  return { video, writes, crop: options.crop || null, cropPrint: (args && args.cropPrint) || null, inputs };
+  return { video, writes, crop: options.crop || null, cropPrint: (args && args.cropPrint) || null, inputs, part: (args && args.part) || null };
 }
 
 // A write the disk refused in the run's folder, named with the folder as
@@ -447,30 +540,32 @@ const refusedWrite = (err, dir, told = null) => {
 };
 
 // The folder a run takes, with what `take` (claim(), or wouldClaim() for a
-// dry run) found in it: --out, or reframekit-<name>, where a folder that
-// holds a run for another video of the same name (clip.mov after
-// clip.mp4, or the film.mp4 of another folder) is left alone and the next
+// dry run) found in it: --out, or reframekit-<name>, with the part's times
+// for a part of the video, where a folder that holds a run for another video
+// of the same name (clip.mov after clip.mp4, or the film.mp4 of another
+// folder), or of another part, is left alone and the next
 // free name taken, once `undid` was told what was undone in it and its name.
 // What `take` throws is thrown with the folder (`dir`).
 function pickFolder(video, options, places, take, args = null, undid = () => {}) {
   const rules = folderRules(video, options, places, args);
-  let dir = options.out || defaultOut(video);
+  const own = defaultOut(video, rules.part);
+  let dir = options.out || own;
   for (let n = 2; ; n++) {
     try {
       return { dir, folder: take(dir, rules) };
     } catch (err) {
       if (err.code !== "OTHER_VIDEO" || options.out || n > 50) throw Object.assign(err, { dir });
       undid(err.undone || [], dir);
-      dir = `${defaultOut(video)}-${n}`;
+      dir = `${own}-${n}`;
     }
   }
 }
 
 // options: { places, mode, pad, brand, crop, cuts, steps, focus, close,
-// steady, look, seconds, trim, lufs, fps, cover, out, plan, log, eyes (what
-// follows and finds things in a test, focus.js), program (the command it was
-// started with, which FORMATS.md says to give the parameters that render
-// again),
+// steady, look, from, to (the part of the video, in seconds), seconds, trim,
+// lufs, fps, cover, out, plan, log, eyes (what follows and finds things in a
+// test, focus.js), program (the command it was started with, which FORMATS.md
+// says to give the parameters that render again),
 // putBack (given each note on a folder that was put back after a killed run,
 // as soon as it was; log gets them without it) }
 const reframe = (video, options = {}) => withGiven(() => reframed(video, options));
@@ -612,8 +707,24 @@ async function reframed(video, options) {
       fitted = fitArguments(args, info, shapes, options);
       notes.push(...fitted.notes);
     }
+    const { given, cuts, cutsNote, part } = fitted;
+    // The part of the video, which every reading of it keeps to (part.js).
+    let times = null;
+    if (part) {
+      info = { ...info, part };
+      times = await frameTimes(info, video);
+      info.part = partShown(part, times, info.video.fps);
+      // The index can state more than the picture and the sound have. A part
+      // that begins past both, or right before their end, is refused as one at
+      // the video's end is, and the files of any other end where the media does.
+      const ends = await mediaEnd(info, video, times);
+      if (ends !== null) {
+        partIn(part, r3(ends));
+        info.part.ends = ends;
+      }
+    }
     const v = info.video;
-    const { given, cuts, cutsNote } = fitted;
+    const span = spanOf(info);
     // A plan made with --mode fit is rendered in fit mode with --crop too.
     const mode = options.mode === "fit" || (given && given.mode === "fit") ? "fit" : given ? "follow" : options.mode || "follow";
     if (v.variable) notes.push(variableNote(v, options.fps));
@@ -629,6 +740,12 @@ async function reframed(video, options) {
     const steps = given ? null : stepsFor(source, { given: options.steps || "", read: args.steps, duration: info.duration, width: v.displayWidth, height: v.displayHeight });
     if (steps && steps.ignored) notes.push(`${steps.name} was left out: ${steps.ignored}.`);
     if (steps && steps.notes) notes.push(...steps.notes);
+    const pageStarts = (steps && steps.cuts) || [];
+    if (steps && !steps.ignored && part) {
+      const inside = (at) => at > part.from + 0.05 && at < part.to - 0.05;
+      steps.cuts = steps.cuts.filter((c) => inside(c.at));
+      steps.presses = steps.presses.filter((p) => inside(p.at));
+    }
 
     let picture;
     let shots;
@@ -638,7 +755,6 @@ async function reframed(video, options) {
     // What focus came to, what it saw, and when each frame is shown.
     let focus = null;
     let seen = [];
-    let times = null;
     // The list of the picture's packets, made once, where something first asks
     // for it. The key frames in it spare a long shot readings (things.js
     // sampled()), and a list that fails leaves only them unknown.
@@ -654,7 +770,7 @@ async function reframed(video, options) {
     };
     if (given) {
       ({ picture, shots, cover } = given);
-      if (options.cover !== undefined) cover = r3(Math.min(info.duration, options.cover));
+      if (options.cover !== undefined) cover = r3(Math.max(span.from, Math.min(span.to, options.cover)));
       log(`Using ${path.basename(given.file)}: ${shots.length} ${shots.length === 1 ? "shot" : "shots"}`);
       // The windows of a shape crop.json has none of, planned for its
       // shots as a plan plans them; the windows it has are kept.
@@ -668,7 +784,7 @@ async function reframed(video, options) {
         notes.push(`crop.json had no ${lacking.join(" or ")} windows, so this run planned them for its shots; look at them on the sheet before the files go out.`);
       }
     } else {
-      log(`Reading ${path.basename(video)} (${v.displayWidth}x${v.displayHeight}, ${info.duration.toFixed(2)} s)`);
+      log(`Reading ${path.basename(video)} (${v.displayWidth}x${v.displayHeight}, ${info.duration.toFixed(2)} s)${part ? `, ${partWords(part)}` : ""}`);
       data = await read(info, work, dir);
       picture = data.picture || { x: 0, y: 0, w: v.displayWidth, h: v.displayHeight };
       if (data.picture) {
@@ -676,7 +792,7 @@ async function reframed(video, options) {
         settle(picture.w, picture.h);
       }
       data.picture = picture;
-      shots = shotsOf(info.duration, cutsFrom({ given: cuts, timeline: timeline && !timeline.ignored ? timeline : null, steps: steps && !steps.ignored ? steps : null, found: data.cuts, dissolves: data.dissolves }));
+      shots = shotsOf(span.to, cutsFrom({ given: cuts, timeline: timeline && !timeline.ignored ? timeline : null, steps: steps && !steps.ignored ? steps : null, found: data.cuts, dissolves: data.dissolves }), span.from);
       if (cuts) notes.push("The shots start where --cuts says, and only there: the cuts found in the picture were not used.");
       if (cutsNote) notes.push(cutsNote);
       if (timeline && !timeline.ignored) notes.push(`The shots start where launch-film's ${path.basename(timeline.file)} says its clips do, and only there: a change inside a clip, as a title that comes in, is no cut.`);
@@ -684,11 +800,20 @@ async function reframed(video, options) {
       if (data.flashes.length && !cuts && !(timeline && !timeline.ignored)) notes.push(`${data.flashes.length === 1 ? "A flash" : `${data.flashes.length} flashes`} (at ${data.flashes.map((t) => `${t.toFixed(2)} s`).join(", ")}), where the picture turns and comes back within a quarter second, ${data.flashes.length === 1 ? "was" : "were"} not taken for a cut.`);
       log(`${shots.length} ${shots.length === 1 ? "shot" : "shots"}`);
       shots = planWindows(data, shots, shapes, { mode: mode === "fit" ? "follow" : mode, presses: steps && !steps.ignored ? steps.presses : [], box: steps && !steps.ignored ? steps.box : null });
-      if (options.focus) {
-        times = await frameTimes(info, video, await packets());
-        ({ shots, focus, seen } = await focusShots({ points: options.focus, close: options.close, steady: options.steady, info, name: video, work, picture, shots, shapes, places, times, keyTimes, log, eyes: options.eyes }));
+      let { points, before } = fitted.focus;
+      let lead = null;
+      if (before) {
+        log(`Reading back from ${part.from.toFixed(2)} s for the shot of focus ${before.i}`);
+        const sure = cuts || (timeline && !timeline.ignored ? timeline.cuts : null);
+        lead = await heldFrom(before, { info, only: Boolean(sure), known: sure || (steps && !steps.ignored ? pageStarts : []), read: (stretch) => read(stretch, work, dir) });
+        if (lead === null) notes.push(...leftOut([before], part));
+        else points = [before, ...points];
       }
-      cover = options.cover !== undefined ? r3(Math.min(info.duration, options.cover)) : coverTime(data, shots, info.duration);
+      if (points && points.length) {
+        if (!part) times = await frameTimes(info, video, await packets());
+        ({ shots, focus, seen, times } = await focused({ points, close: options.close, steady: options.steady, info, name: video, work, picture, shots, shapes, places, times, keyTimes, log, eyes: options.eyes }, lead));
+      } else if (options.focus) notes.push(`No point of focus is in ${partWords(part)}, so its windows were planned as without focus.`);
+      cover = options.cover !== undefined ? r3(Math.max(span.from, Math.min(span.to, options.cover))) : coverTime(data, shots, Math.min(span.to, info.part?.ends ?? span.to), span.from);
     }
     // A video that is not wider than high keeps its shape on some of the places
     // that get a wide one of every other (places.js sized()).
@@ -703,7 +828,8 @@ async function reframed(video, options) {
     const held = heldPicture(info, data);
     if (held && options.plan) notes.push(heldNote(path.basename(video), held));
     // A --cover at or past the end, as frames given as seconds, is said.
-    if (options.cover !== undefined && options.cover >= info.duration) notes.push(`--cover asked for ${options.cover} s, at or past the end of the ${info.duration.toFixed(2)} s video, so the covers are from near its end.`);
+    if (options.cover !== undefined && part && (options.cover < part.from || options.cover >= part.to)) notes.push(`--cover asked for ${options.cover} s, outside of ${partWords(part)}, so the covers are from near its ${options.cover < part.from ? "beginning" : "end"}. Its second counts from the video's own beginning.`);
+    else if (options.cover !== undefined && options.cover >= info.duration) notes.push(`--cover asked for ${options.cover} s, at or past the end of the ${info.duration.toFixed(2)} s video, so the covers are from near its end.`);
 
     // When each frame is shown, where some may stand for longer than others:
     // the pages show the one on show at their second, not the next (ffmpeg.js
@@ -716,7 +842,7 @@ async function reframed(video, options) {
       }
     }
     log("Drawing sheet.png");
-    const title = (room) => sheetTitle(path.basename(video), v, info.duration, shots.length, room);
+    const title = (room) => sheetTitle(path.basename(video), v, span.to - span.from, shots.length, room);
     const sheets = await drawSheets({ info, picture, shots, shapes, work, title, held: held ? held.from : null, times });
     for (const s of sheets.pages) fs.writeFileSync(path.join(sure(stage), s.file), s.png, NEW);
     const sheetFiles = sheets.pages.map((s) => s.file);
@@ -726,7 +852,7 @@ async function reframed(video, options) {
     // apart, or where focus needs one more point, and each those look asks
     // for.
     let looks = [];
-    const looking = options.look || (!given && mode === "follow") ? pagesFor({ shots, look: options.look, plan: Boolean(options.plan), seen, held, fps: v.fps, times }) : { pages: [], rest: 0 };
+    const looking = fitted.look || (!given && mode === "follow") ? pagesFor({ shots, look: fitted.look, plan: Boolean(options.plan), seen, held, fps: v.fps, times, shown: part ? info.part.shown ?? null : null }) : { pages: [], rest: 0 };
     if (looking.pages.length) {
       log(`Drawing ${looking.pages.map((p) => p.file).join(", ")}`);
       looks = await lookAt(looking.pages, { info, name: video, work, picture, times, keyTimes, log, eyes: options.eyes });
@@ -740,7 +866,14 @@ async function reframed(video, options) {
     const crop = mergeGiven(cropJson({ version, video: path.basename(video), source: { file: sourceFile, bytes: sourceBytes }, info, data: { width: v.displayWidth, height: v.displayHeight, picture }, shots, shapes, cover, mode, notes, focus, look }), given);
     // Windows set by hand stay marked as such in the crop.json this run
     // writes, so no later run without --crop plans over them.
-    if (given && handMade(given.raw)) crop.edited = true;
+    if (given && handMade(given.whole)) {
+      crop.edited = true;
+      const plan = part && planBehind(folder.dir, { given: given.file, whole: given.whole, ownCrop: folder.ownCrop });
+      if (plan) {
+        crop.plan = plan;
+        crop.help += " plan is the crop.json the windows were cut from, by its path from this folder: a run of this part with that one again replaces this file, unless it was edited.";
+      }
+    }
     if (focus) {
       log("Drawing followed.png");
       const followed = await drawFollowed({ info, picture, seen, work, title: followedTitle(path.basename(video)) });
@@ -749,7 +882,7 @@ async function reframed(video, options) {
     // The parameters that render crop.json again, the video, the folder and
     // the brand kit given from the folder this run was started in, and the
     // program they are given to, the way this run was started.
-    const next = nextParams({ video: fromStart(video), dir: fromStart(dir), places: places.map((p) => p.name), pad: options.pad || null, brand: options.brand ? fromStart(options.brand) : null, seconds: options.seconds ?? null, trim: options.trim !== false, lufs: options.lufs ?? null, fps: options.fps ? rateText(outputRate(v, options.fps)) : null });
+    const next = nextParams({ video: fromStart(video), dir: fromStart(dir), places: places.map((p) => p.name), pad: options.pad || null, brand: options.brand ? fromStart(options.brand) : null, from: part && r3(part.from), to: part && r3(part.to), seconds: options.seconds ?? null, trim: options.trim !== false, lufs: options.lufs ?? null, fps: options.fps ? rateText(outputRate(v, options.fps)) : null });
     const program = options.program || "reframekit";
 
     // What the earlier run in the folder leaves: the files this run makes
@@ -812,16 +945,25 @@ async function reframed(video, options) {
     const lufs = options.lufs === undefined ? -14 : options.lufs;
     // When each frame of the video is shown, where a window has to know.
     if (!times && mode !== "fit" && Object.keys(shapes).some((key) => changes(shots, key))) times = await frameTimes(info, video, await packets());
-    const ctx = { info, picture, shots, mode, pad, seconds: options.seconds, trim: options.trim !== false, lufs, fps, cover, work, log, version, held, times };
+    // From here to the files' entries the times are those of the files, which
+    // begin at 0 where a part begins (part.js): onVideo() gives the video's again.
+    const limits = [options.seconds, ...(options.trim !== false ? places.map((p) => p.limits && p.limits.seconds && p.limits.seconds.max) : [])].filter((s) => s > 0);
+    const ctx = onFilesClock({ info, picture, shots, mode, pad, seconds: options.seconds, trim: options.trim !== false, lufs, fps, cover, work, log, version, held, times }, limits);
+    if (part && info.audio && !(await soundInPart(info, video))) {
+      ctx.info.audio = null;
+      notes.push(`${path.basename(video)} has no sound in ${partWords(part)}, so the files have none.`);
+    }
+    const lasts = ctx.info.duration;
+    const onVideo = (t) => backAt(ctx.info, t);
     const jobs = jobsFor(places, ctx);
     const holding = held ? heldNote(path.basename(video), held, jobs) : null;
     if (holding) notes.push(holding);
-    if (mode !== "fit") notes.push(...jumpNote(shots, (key) => Math.max(...jobs.filter((job) => job.key === key).map((job) => (job.trim ? job.trim.end : info.duration)))));
+    if (mode !== "fit") notes.push(...jumpNote(shots, (key) => Math.max(...jobs.filter((job) => job.key === key).map((job) => onVideo(job.trim ? job.trim.end : lasts)))));
     // The sound measured once for each length the files are cut to.
     const measured = new Map();
     for (const job of jobs) {
       const end = job.trim ? job.trim.end : 0;
-      if (!measured.has(end)) measured.set(end, await measureLoudness(info.file, info, { end, lufs, work }));
+      if (!measured.has(end)) measured.set(end, await measureLoudness(ctx.info, { end, lufs, work }));
       job.measured = measured.get(end);
     }
     const files = [];
@@ -842,7 +984,8 @@ async function reframed(video, options) {
         }
         const checks = checkFile(path.join(work, file), place, { info: { ...made.made, file: path.join(work, file) }, layout: layoutOf(path.join(work, file)) });
         loudnorm[file] = { why: made.dynamicWhy || null, first: (made.firstTry && made.firstTry.why) || null, lra: job.measured && Number.isFinite(job.measured.lra) ? job.measured.lra : null };
-        const planned = job.trim ? job.trim.end : info.duration;
+        const planned = job.trim ? job.trim.end : part ? ctx.info.cut.asked : lasts;
+        const cut = job.cuts[place.name];
         const aimed = made.aim !== null && Math.abs(made.aim - lufs) > 0.05 ? Math.round(made.aim * 10) / 10 : null;
         files.push({
           place: place.name,
@@ -867,10 +1010,10 @@ async function reframed(video, options) {
           heldByPeak: made.held,
           twoPass: made.twoPass,
           raised: made.raised,
-          trimmed: job.cuts[place.name],
+          trimmed: cut && { ...cut, end: onVideo(cut.end), ...(cut.before === undefined ? {} : { before: onVideo(cut.before) }) },
           // When the cover was taken: the cover time, or near the file's
           // end for a file that ends before it.
-          coverAt: made.coverAt,
+          coverAt: onVideo(made.coverAt),
           short: made.made.duration < planned - 1.5 / rateValue(fps) ? r3(planned) : null,
           sameAs: i > 0 ? made.file : null,
           videoBytes: sourceBytes,

@@ -20,7 +20,7 @@
 
 const fs = require("node:fs");
 const path = require("node:path");
-const { run, ownLines, unsaid, failure, refusal, endedBy, openVideo, fromOrigin, shownPicture } = require("./ffmpeg");
+const { run, ownLines, unsaid, failure, refusal, endedBy, openVideo, seekTo, fromOrigin, shownPicture } = require("./ffmpeg");
 const { wayIn } = require("./folder");
 
 const LONG_SIDE = 128;
@@ -478,7 +478,8 @@ function cutShort({ scores, counted, piped, times, cropLast }) {
 // longer, or that has no frame at all. ffmpeg 8 fails such a reading, as
 // its fps filters get no frame, and 4.4 reads a frame or none.
 function briefPicture(scd, info) {
-  if (!info.audio || !(info.duration > 0.2) || !scd.length) return null;
+  // A part can lie where one frame stands, as in a recording of a screen.
+  if (info.part || !info.audio || !(info.duration > 0.2) || !scd.length) return null;
   const frame = info.video.fps > 0 ? 1 / info.video.fps : 0.04;
   const seconds = scd.length ? scd.t[scd.length - 1] - scd.t[0] + frame : 0;
   return seconds < 0.2 ? { frames: scd.length, seconds } : null;
@@ -502,7 +503,8 @@ async function analyze(file, info, { work, log = () => {}, name = path.basename(
   const W = v.displayWidth;
   const H = v.displayHeight;
   const { gw, gh } = gridOf(W, H);
-  const fps = analysisFps(info.duration);
+  const { part = null } = info;
+  const fps = analysisFps(part ? part.to - part.from : info.duration);
   const cells = gw * gh;
   // Every frame at the size it is shown, so a picture that changes size
   // or format part way comes to each branch as the first frames did, and
@@ -511,11 +513,24 @@ async function analyze(file, info, { work, log = () => {}, name = path.basename(
   // the metadata filters below would print into the notes this reads, where
   // a line break in one made lines of its own there: cuts the picture has
   // none of, or a video that seemed to end after 0.05 s.
+  //
+  // For a part (part.js) the reading starts at the key frame before it, drops
+  // what comes before the frame on show where the part begins (`part.shown`)
+  // and ends with it, on the video's clock all the same. The copies start with
+  // the part and go on to its end, though a frame may stand from before the one
+  // or past the other, as in a recording of a screen. So a copy of the last
+  // frame stands at the part's end before the fps filters: they drop a frame
+  // that nothing follows for less than half their step, and a part that begins
+  // just before the picture stands still had none left. The copy's own time is
+  // the last frame's or one frame later, as the version of ffmpeg has it.
+  const within = part ? `,settb=AVTB,trim=start=${Math.max(0, (part.shown ?? part.from) - 0.001).toFixed(4)}:end=${(part.to - 0.001).toFixed(4)}` : "";
+  const goesOn = part && part.last !== undefined ? `tpad=stop_mode=clone:stop=1,setpts='if(eq(PTS,PREV_INPTS)+gt(T,${(part.last + 0.0005).toFixed(4)}),${part.to.toFixed(4)}/TB,PTS)',` : "";
+  const each = (rate) => (part ? `${goesOn}fps=${rate}:start_time=${part.from.toFixed(4)},tpad=stop_mode=clone:stop_duration=${(part.to - part.from).toFixed(4)},trim=end=${part.to.toFixed(4)}` : `fps=${rate}`);
   const graph = [
-    `[0:${v.index}]setpts=PTS-${fromOrigin(info)}/TB,${shownPicture(info)},metadata=mode=delete,split=3[a][b][c]`,
+    `[0:${v.index}]setpts=PTS-${fromOrigin(info)}/TB${within},${shownPicture(info)},metadata=mode=delete,split=3[a][b][c]`,
     `[a]scale=320:-2,format=gbrp,scdet=threshold=100,settb=AVTB,metadata=mode=print:file=scd.txt[ao]`,
-    `[b]fps=${fps},scale=${gw}:${gh}:flags=area:out_range=full,format=yuv420p,metadata=mode=add:key=rk:value=1,metadata=mode=print:file=grid.txt[bo]`,
-    `[c]fps=2,cropdetect=limit=0.07:round=2:reset=0,metadata=mode=print:file=crop.txt[co]`,
+    `[b]${each(fps)},scale=${gw}:${gh}:flags=area:out_range=full,format=yuv420p,metadata=mode=add:key=rk:value=1,metadata=mode=print:file=grid.txt[bo]`,
+    `[c]${each(2)},cropdetect=limit=0.07:round=2:reset=0,metadata=mode=print:file=crop.txt[co]`,
   ].join(";");
 
   // A frame as it comes: the brightness, then the two colors at half size.
@@ -651,7 +666,7 @@ async function analyze(file, info, { work, log = () => {}, name = path.basename(
     prevRows = lumaRows;
   };
 
-  const r = await run(["-hide_banner", "-nostdin", "-nostats", "-v", "error", "-progress", "pipe:2", ...openVideo(info, file), "-an", "-sn", "-dn", "-filter_complex", graph, "-map", "[ao]", "-f", "null", "-", "-map", "[co]", "-f", "null", "-", "-map", "[bo]", "-f", "rawvideo", "pipe:1"], {
+  const r = await run(["-hide_banner", "-nostdin", "-nostats", "-v", "error", "-progress", "pipe:2", ...(part ? seekTo(info, part.shown ?? part.from) : []), ...openVideo(info, file), "-an", "-sn", "-dn", "-filter_complex", graph, "-map", "[ao]", "-f", "null", "-", "-map", "[co]", "-f", "null", "-", "-map", "[bo]", "-f", "rawvideo", "pipe:1"], {
     cwd: work,
     onStdout: (chunk) => {
       pending = pending.length ? Buffer.concat([pending, chunk]) : chunk;
@@ -727,7 +742,7 @@ async function analyze(file, info, { work, log = () => {}, name = path.basename(
     flashes,
     scores: scd.length,
     picture,
-    lastFrameTime: scd.length ? scd.t[scd.length - 1] : info.duration,
+    lastFrameTime: scd.length ? scd.t[scd.length - 1] : part ? part.to : info.duration,
   };
 }
 

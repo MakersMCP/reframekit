@@ -9,12 +9,14 @@
 const { SOURCES } = require("./places");
 const { windowLabel } = require("./sheet");
 const { moves } = require("./plan");
+const { partWords } = require("./part");
 const { focusWords, pageWords, howWords, names } = require("./focus");
 // A name an earlier run's formats.json or the folder gives, a note and what
 // a check found, as Markdown on one line (kit lessons 3.18).
 const { md, escaped, HIDES } = require("./text");
 
 const r2 = (x) => Math.round(x * 100) / 100;
+const r3 = (x) => Math.round(x * 1000) / 1000;
 const secs = (t) => `${Number(t).toFixed(2)} s`;
 // Sizes as the places' limits are read: a thousand bytes to a KB, a
 // million to a MB.
@@ -51,6 +53,9 @@ function formatsJson({ version, video, sourceFile = null, sourceBytes = null, in
   return {
     reframekit: version,
     video,
+    // The part of the video the files are of, where they are not of the whole.
+    // Every second here is the video's own but the files' lengths.
+    ...(info.part ? { from: r3(info.part.from), to: r3(info.part.to) } : {}),
     source: {
       // Where the video is from this folder, and its size.
       file: sourceFile,
@@ -134,7 +139,8 @@ const codeSpan = (text) => {
 // object --params-once reads: the video, the crop.json in the folder, the
 // places, the folder and the brand kit by their paths from the folder the
 // run was started in (reframe.js gives them so, folder.js fromStart()),
-// and the options of this run that crop.json does not hold, so the files
+// the part of the video the run was of, though crop.json holds that too, and
+// the options of this run that it does not hold, so the files
 // come out as this run made them: what goes behind a padded picture, the
 // length in seconds, the loudness and the frame rate. crop.json's path is
 // the folder's and its name, after the separator of the system the run is
@@ -147,9 +153,11 @@ const codeSpan = (text) => {
 // reframekit 0.1.5 gave as a command line holding every name, quoted for
 // a shell, where cmd on Windows takes no single quotes, so the & of a
 // video named a$&calc&.mp4 would have started calc there.
-function nextParams({ video, dir, places, pad = null, brand = null, seconds = null, trim = true, lufs = null, fps = null, platform = process.platform }) {
+function nextParams({ video, dir, places, pad = null, brand = null, from = null, to = null, seconds = null, trim = true, lufs = null, fps = null, platform = process.platform }) {
   const crop = platform === "win32" ? `${dir.replace(/[\\/]+$/, "")}\\crop.json` : `${dir.replace(/\/+$/, "")}/crop.json`;
   const next = { video, crop, for: places.join(","), out: dir };
+  if (from !== null) next.from = from;
+  if (to !== null) next.to = to;
   if (brand) next.brand = brand;
   if (pad) next.pad = pad;
   if (seconds !== null && seconds !== undefined) next.seconds = seconds;
@@ -247,12 +255,13 @@ function resizedText(f) {
 // The words for how a file was cut to length: at a shot change, just
 // before one that falls on its place's limit, on the frame of the video
 // after it or in its last tenth of a second (render.js trimFor()), or at
-// the limit with a fade. `limits` are its place's.
-function trimText(f, { seconds = {}, bytes = {} } = {}) {
+// the limit with a fade. `limits` are its place's, and `part` says the files
+// are of a part, whose times are the video's and not the file's.
+function trimText(f, { seconds = {}, bytes = {} } = {}, part = false) {
   const t = f.trimmed;
   const where = t.atCut ? (typeof t.before === "number" ? `at ${secs(t.end)}, just before the shot change at ${secs(t.before)}` : `at the shot change at ${secs(t.end)}`) : `at ${secs(t.end)}, with a half second fade, since no shot change fell in the last 30% of the time allowed`;
   const why = t.why === "asked" ? `--seconds asked for ${t.limit} s at most` : seconds.cut ? `${f.label} recommends ${t.limit} s at most, and a longer video would look poor in the ${limitSize(bytes.max)} it takes` : `${f.label} takes ${t.limit} s at most`;
-  return `${f.file} ends ${where}: ${why}.`;
+  return `${f.file} ends ${where}${part ? ", in the video's own time" : ""}: ${why}.`;
 }
 
 // What the windows go by, in the words before "so look at" or "so check".
@@ -308,6 +317,11 @@ function reasons(shots, keys, { given = [], padsOnly = false } = {}) {
 
 const LEGEND = "moves: the crop goes with what moves. still: it stays put for the shot. A share is how much of what moves stays inside the crop. padded: the whole picture, smaller, on a blurred copy of itself or a color. whole: the picture already has that shape.";
 
+// How long a video is, and which part of it the run is of (part.js), where it
+// is not the whole: its times are those a player shows for the video, and every
+// time in the reports is on the same clock.
+const lengthText = (part, seconds) => (typeof part.from === "number" && typeof part.to === "number" ? `${partWords(part)} of its ${secs(seconds)}` : secs(seconds));
+
 // options: { modeNotes, next (nextParams()), program, removed, given,
 // sheets, followed (whether followed.png is of these windows) }
 function formatsMarkdown(r, { modeNotes = [], next = null, program = "reframekit", removed = [], given = [], sheets = ["sheet.png"], followed = Boolean(r.focus) } = {}) {
@@ -318,7 +332,8 @@ function formatsMarkdown(r, { modeNotes = [], next = null, program = "reframekit
   // as the names a folder's files give are (kit lessons 3.18).
   lines.push(`# ${md(r.video)} for ${made.length} ${made.length === 1 ? "place" : "places"}`, "");
   const s = r.source;
-  lines.push(`From ${md(r.video)}: ${s.width}x${s.height} at ${s.fps} fps, ${secs(s.seconds)}, ${r.shots.length} ${r.shots.length === 1 ? "shot" : "shots"}${s.sound ? "" : ", no sound"}. ${r.mode === "fit" ? "Each file keeps the picture's own shape (--mode fit), as large as the place's frame allows." : `${goBy(r.focus, r.shots.length, given, Object.keys(r.shots[0].windows).length)}, so look at ${names([...sheets, ...(followed ? ["followed.png"] : [])])} before the files go out.`}`, "");
+  const part = typeof r.from === "number" && typeof r.to === "number";
+  lines.push(`From ${md(r.video)}: ${s.width}x${s.height} at ${s.fps} fps, ${lengthText(r, s.seconds)}, ${r.shots.length} ${r.shots.length === 1 ? "shot" : "shots"}${s.sound ? "" : ", no sound"}. ${r.mode === "fit" ? "Each file keeps the picture's own shape (--mode fit), as large as the place's frame allows." : `${goBy(r.focus, r.shots.length, given, Object.keys(r.shots[0].windows).length)}, so look at ${names([...sheets, ...(followed ? ["followed.png"] : [])])} before the files go out.`}`, "");
   lines.push("| File | For | Size | Length | File size | Loudness | Limits |", "| --- | --- | --- | --- | --- | --- | --- |");
   for (const f of r.files) {
     const loud = f.lufs === null || f.lufs === undefined ? (s.sound ? "silent" : "no sound") : `${f.lufs.toFixed(1)} LUFS, ${f.truePeak.toFixed(1)} dBTP`;
@@ -341,7 +356,7 @@ function formatsMarkdown(r, { modeNotes = [], next = null, program = "reframekit
     if (t && typeof t.end === "number" && Math.abs(f.coverAt - Math.max(0, t.end - (t.atCut ? 0.1 : 0.6))) < 0.0015) return !t.atCut ? "before its half second fade" : typeof t.before === "number" ? `just before it ends, ahead of the shot change at ${secs(t.before)}` : "just before the shot change it ends at";
     return "near the end of its picture";
   };
-  if (made.length) lines.push("", [`Each file has a cover next to it, like ${made[0].cover}: the frame at ${secs(r.cover)} of that file.`, ...early.map((f) => `${f.file}'s cover is from ${secs(f.coverAt)}, ${coverWhy(f)}.`)].join(" "));
+  if (made.length) lines.push("", [`Each file has a cover next to it, like ${made[0].cover}: the frame at ${secs(r.cover)} of ${part ? "the video" : "that file"}.`, ...early.map((f) => `${f.file}'s cover is from ${secs(f.coverAt)}, ${coverWhy(f)}.`)].join(" "));
   if (kept.length) lines.push("", `${names(kept.map((f) => md(f.file)))} ${kept.length === 1 ? "was" : "were"} not made again: ${kept.length === 1 ? "it is" : "they are"} from an earlier run in this folder, for ${kept.length === 1 ? "a place" : "places"} this run was not asked for, and may come from other windows than these. Give ${kept.length === 1 ? "its place" : "their places"} in --for to make ${kept.length === 1 ? "it" : "them"} again.`);
   const before = kept.filter((f) => madeBefore(f, r));
   if (before.length) lines.push("", `${names(before.map((f) => md(f.file)))} ${before.length === 1 ? "was" : "were"} made before ${md(r.video)} changed, so ${before.length === 1 ? "it shows" : "they show"} the video as it was then.`);
@@ -352,7 +367,7 @@ function formatsMarkdown(r, { modeNotes = [], next = null, program = "reframekit
   lines.push("## Length", "");
   const cut = made.filter((f) => f.trimmed && !f.sameAs);
   const outside = made.filter((f) => f.checks.some((c) => c.name === "length" && /^(fail|warn)$/.test(c.status)));
-  for (const f of cut) lines.push(`- ${trimText(f, r.limits[f.place])}`);
+  for (const f of cut) lines.push(`- ${trimText(f, r.limits[f.place], part)}`);
   for (const f of outside) {
     const c = f.checks.find((x) => x.name === "length");
     const { max, hard, cut: cuts } = (r.limits[f.place] || {}).seconds || {};
@@ -362,7 +377,7 @@ function formatsMarkdown(r, { modeNotes = [], next = null, program = "reframekit
     lines.push(`- ${f.file} is ${secs(f.seconds)}, ${c.status === "fail" ? `outside what ${f.label} takes` : `${over ? "longer" : "shorter"} than ${f.label} asks for`} (${c.expected})${why}.`);
   }
   for (const f of made.filter((x) => x.short && !x.sameAs)) lines.push(`- ${f.file} is ${secs(f.seconds)}, shorter than the ${secs(f.short)} planned: the video's picture or sound ends before its stated length.`);
-  if (!cut.length && !outside.length) lines.push(r.trim === false ? "- No file was cut to its place's length (--no-trim), and every file is within it." : "- No file was cut: the video fits every place's length.");
+  if (!cut.length && !outside.length) lines.push(r.trim === false ? "- No file was cut to its place's length (--no-trim), and every file is within it." : `- No file was cut: the ${part ? "part" : "video"} fits every place's length.`);
   else if (!cut.length && r.trim === false) lines.push("- No file was cut to its place's length (--no-trim).");
   lines.push("");
 
@@ -474,7 +489,7 @@ function planMarkdown({ video, info, picture = null, shots, shapes, cover, notes
   const lines = [];
   const files = sheets.pages.map((s) => s.file);
   lines.push(`# The plan for ${md(video)}`, "");
-  lines.push(`${info.video.displayWidth}x${info.video.displayHeight}, ${secs(info.duration)}, ${shots.length} ${shots.length === 1 ? "shot" : "shots"}. Nothing was rendered for this plan.`, "");
+  lines.push(`${info.video.displayWidth}x${info.video.displayHeight}, ${lengthText(info.part || {}, info.duration)}, ${shots.length} ${shots.length === 1 ? "shot" : "shots"}. Nothing was rendered for this plan.`, "");
   const frames = sheets.many ? "one of its frames" : shots.some((s) => s.end - s.start < 1.2) ? "one to three of its frames (one for a shot under 1.2 s)" : "three of its frames";
   lines.push(`Look at ${names(files)}: ${sheets.note ? `${sheets.drawn} of the shots` : "every shot"}, with each shape's window drawn on ${frames}. ${goBy(focus, shots.length, given, Object.keys(shapes).length)}, so check that each one holds what matters.${followed && !focus ? " followed.png shows what focus followed for them." : ""}${sheets.note ? ` ${sheets.note}` : ""}`, "");
   if (mode === "fit") lines.push("With --mode fit the windows are not used: every file keeps the picture's shape, as large as each place's frame allows. crop.json says so with its top mode, and renders that way with --crop; set that mode to windows to render the windows instead.", "");
@@ -498,4 +513,4 @@ function planMarkdown({ video, info, picture = null, shots, shapes, cover, notes
   return lines.join("\n").replace(/\n+$/, "") + "\n";
 }
 
-module.exports = { formatsJson, formatsMarkdown, planMarkdown, sourcesOf, nextParams, paramsLine, runWith, madeBefore, quote, codeSpan, size, limitSize, resizedText };
+module.exports = { lengthText, formatsJson, formatsMarkdown, planMarkdown, sourcesOf, nextParams, paramsLine, runWith, madeBefore, quote, codeSpan, size, limitSize, resizedText };

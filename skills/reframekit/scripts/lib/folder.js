@@ -55,6 +55,7 @@ const { holdWay } = require("./links");
 const { homeOf } = require("./given");
 const { parsed } = require("./json");
 const { NAMES } = require("./places");
+const { partName, otherPart } = require("./part");
 const { PATH_MOST } = require("./paths");
 const { notFile } = require("./errors");
 
@@ -133,7 +134,9 @@ function slug(file) {
   return s || "video";
 }
 
-const defaultOut = (video) => `reframekit-${slug(video)}`;
+// The folder a run writes in by default, named for the video, and for the part
+// of it the run is of (part.js), as reframekit-talk-12m30s-13m15s.
+const defaultOut = (video, part = null) => `reframekit-${slug(video)}${part ? `-${partName(part)}` : ""}`;
 
 // A file a run opens under a name it picks itself: one of its own in a
 // folder (a formats.json, a crop.json, a check.json, a hidden folder's
@@ -219,7 +222,23 @@ function digestOf(raw) {
 // wrote it, so its digest no longer matches, or written by a run that
 // rendered such a crop.json, which marks it "edited" so the mark outlives
 // the new digest.
-const handMade = (raw) => marked(raw) && (raw.edited === true || !(typeof raw.digest === "string" && raw.digest === digestOf(raw)));
+const asWritten = (raw) => typeof raw.digest === "string" && raw.digest === digestOf(raw);
+const handMade = (raw) => marked(raw) && (raw.edited === true || !asWritten(raw));
+
+// The crop.json a clip's own was cut from, by its path from the clip's folder
+// `dir`, for a run of a part of the video (part.js) whose windows were set by
+// hand in that other file, `given` its path and `whole` what it held: null for
+// one of any other run. The hand's work lies in the plan then, so the next run
+// with that same plan, its windows moved once more, may write over the clip's.
+// A clip rendered with its own crop.json keeps the plan that one names, where
+// nobody changed it. What a shell hands over is no file to know again.
+function planBehind(dir, { given, whole, ownCrop }) {
+  if (ownCrop) return planOf(whole);
+  return sizeOf(real(given)) === null ? null : pathFrom(dir, given);
+}
+
+// The plan a folder's crop.json names, where that stands as the run wrote it.
+const planOf = (raw) => (marked(raw) && typeof raw.plan === "string" && asWritten(raw) ? raw.plan : null);
 
 // The size of a file, or null for what is no file, a link, a folder or
 // nothing at all: never a number, which a formats.json or a check.json
@@ -467,8 +486,12 @@ function survey(full, shown = full, { ownCrop = false, places = new Map(), aside
       file: source ? source.file : null,
       bytes: source && typeof source.bytes === "number" ? source.bytes : null,
       formats: listed(formats) && Array.isArray(formats.files) ? formats : null,
+      // The part of the video it was of, and how long that was.
+      part: listed(crop) ? partRan(crop, crop.duration) : partRan(formats, formats && formats.source && formats.source.seconds),
       // crop.json as reframekit wrote it, or edited since.
       cropEdited: own.has("crop.json") && handMade(crop),
+      // The plan its windows were cut from (planBehind()).
+      plan: planOf(crop),
     };
   }
   // A check's report: check.json says it is reframekit's, and the size of
@@ -500,6 +523,12 @@ function survey(full, shown = full, { ownCrop = false, places = new Map(), aside
     }
   }
   return { exists: true, names, run, own, checks, prints, unread, at };
+}
+
+// The part of the video a crop.json or a formats.json says its run was of.
+function partRan(raw, duration) {
+  const time = (t) => (typeof t === "number" && t >= 0 ? t : null);
+  return { from: time(raw && raw.from), to: time(raw && raw.to), duration: time(duration) };
 }
 
 // Whether the CHECK.md in `dir` is the one the check.json there says the
@@ -1108,7 +1137,7 @@ function judged(dir, full, list, places, rules) {
 }
 
 // What claim() decides from the folder's survey `s`.
-function judge(dir, full, s, { video, writes, crop = null, ownCrop = false, cropPrint = null, inputs = [] }) {
+function judge(dir, full, s, { video, writes, crop = null, ownCrop = false, cropPrint = null, inputs = [], part = null }) {
   if (!s.exists) return { dir: full, exists: false, ownCrop: false, run: null, own: s.own, checks: s.checks, prints: s.prints, unread: false };
   const givenCrop = crop ? idOf(crop) : null;
   const given = new Set(inputs.map(idOf).filter(Boolean));
@@ -1138,7 +1167,12 @@ function judge(dir, full, s, { video, writes, crop = null, ownCrop = false, crop
   if (s.run) {
     const other = ownCrop ? null : otherVideo(s.run, full, video);
     if (other) throw Object.assign(new Error(`${dir} holds a run for ${other.was}, not for ${other.now}. Pick another folder with --out.`), { code: "OTHER_VIDEO" });
-    if (s.run.cropEdited && !ownCrop) {
+    // Nor over a run of another part, also where its own crop.json is given: a
+    // plan of a whole talk gives several clips, each in a folder of its own.
+    const stretch = otherPart(s.run.part, part);
+    if (stretch) throw Object.assign(new Error(`${dir} holds a run for ${stretch.was}, not for ${stretch.now}. Pick another folder with --out, or leave it out for one named for the part.`), { code: "OTHER_VIDEO" });
+    const samePlan = Boolean(crop) && s.run.plan !== null && s.run.plan === pathFrom(full, crop);
+    if (s.run.cropEdited && !ownCrop && !samePlan) {
       // The crop.json named as the folder was given, and what to do with it
       // in words: reframekit 0.1.5 gave the --crop to render it with as a
       // word for the shell, where cmd on Windows takes no single quotes.
@@ -1914,4 +1948,4 @@ function finishStage(rec, remove = [], folder = null) {
   unguard();
 }
 
-module.exports = { slug, defaultOut, digestOf, handMade, survey, claim, wouldClaim, checkWritable, unwritable, wayTo, WHY, CHECKS, SYSTEM, SIGNALS, guard, turn, openStage, wayIn, sure, NEW, finishStage, drop, sweep, halfChanged, placeOf, undoneNotes, withNotes, running, startOf, holds, going, readText, readGiven, readJson, readOwner, LINK, LINKED, isLink, marked, printOf, printOfBytes, sizeOf, folded, pathFrom, fromStart, real, apart, idOf, reportWritten, makeMissing, removeMade, hold, letGo, into, through, reach, SHEET, STAGE, LOOKS };
+module.exports = { slug, defaultOut, digestOf, handMade, planBehind, survey, claim, wouldClaim, checkWritable, unwritable, wayTo, WHY, CHECKS, SYSTEM, SIGNALS, guard, turn, openStage, wayIn, sure, NEW, finishStage, drop, sweep, halfChanged, placeOf, undoneNotes, withNotes, running, startOf, holds, going, readText, readGiven, readJson, readOwner, LINK, LINKED, isLink, marked, printOf, printOfBytes, sizeOf, folded, pathFrom, fromStart, real, apart, idOf, reportWritten, makeMissing, removeMade, hold, letGo, into, through, reach, SHEET, STAGE, LOOKS };

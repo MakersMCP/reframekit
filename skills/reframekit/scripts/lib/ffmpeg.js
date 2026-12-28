@@ -823,6 +823,17 @@ function seekTo(info, at) {
   return seek < SEEK_LEAST ? [] : ["-noaccurate_seek", "-ss", seek.toFixed(3)];
 }
 
+// The video as rendering opens it for a part of it (part.js onFilesClock()),
+// so that nothing before the part is decoded but what its first frame needs:
+// for the picture from the key frame before that one, and for the sound from
+// well before the part, since a jump goes by the picture, and a Matroska file
+// can hold its sound seconds ahead of the picture it belongs to, before the
+// place such a jump comes to. The graph drops what comes before the part and
+// ends the reading where it ends. A whole video is opened as ever.
+const SOUND_AHEAD = 10;
+const openPicture = (info) => [...(info.cut && info.cut.read.from !== null ? seekTo(info, info.cut.read.from) : []), ...openVideo(info)];
+const openSound = (info) => [...(info.cut ? seekTo(info, -SOUND_AHEAD) : []), ...openVideo(info)];
+
 // Which of the seconds `list`, rising, one reading takes: [[at, ...], ...].
 // Those in a row with no key frame between them go together, as each would
 // start at the same key frame and decode all that the one before did. A video
@@ -988,6 +999,7 @@ async function gapsOf(info, name = info.file) {
 // a list that fails stops the run with how ffprobe ended; the error of one
 // that no signal stopped is `unlisted`, for who can do without the list.
 async function packetTimes(info, name = info.file) {
+  if (info.part) return partTimes(info, name);
   const ticks = [];
   const keyTicks = [];
   let timeless = 0;
@@ -1024,6 +1036,123 @@ async function packetTimes(info, name = info.file) {
   return { times: rising(seconds(ticks)), keys: seconds(keyTicks).sort() };
 }
 
+// The same for the part of a video a run is of (part.js), from the key frame
+// before it to a little past it, so that a part of a video of hours is listed
+// at once. ffmpeg lists them, as it copies those packets and names each: asked
+// for a stretch, ffprobe takes one that holds a % sign, which a guard round it
+// can refuse. Its notes give a packet as its stream, its decoding time, its
+// own time, its length and its size, its sum, and F=0x0 where it is no key
+// frame, on the clock its first lines name.
+const LISTED_PAST = 2;
+async function partTimes(info, name) {
+  const { from, to } = info.part;
+  const list = async (begin) => {
+    const ticks = [];
+    const keyTicks = [];
+    let timeless = 0;
+    let clockRate = null;
+    const take = (line) => {
+      const rate = /^#tb 0: (\d+)\/(\d+)/.exec(line);
+      if (rate) clockRate = Number(rate[1]) / Number(rate[2]);
+      const note = /^0,\s*(-?\d+|NOPTS),\s*(-?\d+|NOPTS),(.*)$/.exec(line);
+      if (!note) return;
+      const tick = Number(note[2]);
+      if (!Number.isFinite(tick) || tick < -(2 ** 62)) return void timeless++;
+      ticks.push(tick);
+      if (!/\bF=0x/.test(note[3])) keyTicks.push(tick);
+    };
+    let rest = "";
+    await mustRun(["-v", "error", "-nostats", ...seekTo(info, begin), ...openVideo(info), "-map", `0:${info.video.index}`, "-c", "copy", "-copypriorss", "1", "-to", (Number(fromOrigin(info)) + to + LISTED_PAST).toFixed(3), "-f", "framecrc", "-"], `Reading when the frames of ${name} are shown`, {
+      onStdout: (chunk) => {
+        const lines = (rest + chunk.toString("latin1")).split("\n");
+        rest = lines.pop();
+        for (const line of lines) take(line);
+      },
+    });
+    if (rest) take(rest);
+    if (timeless || !ticks.length || !(clockRate > 0)) return { times: null, keys: null };
+    const off = Number(fromOrigin(info)) / clockRate;
+    const seconds = (all) => Float64Array.from(all, (n) => Math.trunc(n - off) * clockRate);
+    // Frames decoded later than they are shown can be missing among the last.
+    return { times: rising(seconds(ticks)).filter((t) => t <= to + LISTED_PAST / 2), keys: seconds(keyTicks).sort() };
+  };
+  // A file whose index goes by the time a frame is decoded can lead to the key
+  // frame after `from`: then once more, from further ahead.
+  for (const ahead of [0, 5, 60]) {
+    const found = await list(from - ahead);
+    if (!found.times || from - ahead < SEEK_LEAST || found.times[0] <= from + 0.001) return found;
+  }
+  return list(0);
+}
+
+// The packets of some of the video's streams, `maps` by their numbers, from
+// `begin` on or a little before it, to `end` where one is given, else to the
+// file's end: `take` gets each one's place in `maps`, its second and how long
+// it lasts, NaN where the file does not say. They are copied to nothing, and
+// ffmpeg names each, as in partTimes().
+async function packetsFrom(info, maps, { begin, end = null, what }, take) {
+  // The seconds of each stream's tick, which the first lines give.
+  const ticks = [];
+  let rest = "";
+  const read = (line) => {
+    const rate = /^#tb (\d+): (\d+)\/(\d+)/.exec(line);
+    if (rate) ticks[Number(rate[1])] = Number(rate[2]) / Number(rate[3]);
+    const [stream, , pts, lasts] = line.split(",").map((s) => s.trim());
+    const tick = /^\d+$/.test(stream) ? ticks[Number(stream)] : 0;
+    if (tick > 0) take(Number(stream), Number(pts) * tick - Number(fromOrigin(info)), Number(lasts) * tick);
+  };
+  await mustRun(["-v", "error", "-nostats", ...seekTo(info, begin), ...openVideo(info), ...maps.flatMap((n) => ["-map", `0:${n}`]), "-c", "copy", "-copypriorss", "1", ...(end === null ? [] : ["-to", (Number(fromOrigin(info)) + end).toFixed(3)]), "-f", "framecrc", "-"], what, {
+    onStdout: (chunk) => {
+      const lines = (rest + chunk.toString("latin1")).split("\n");
+      rest = lines.pop();
+      for (const line of lines) read(line);
+    },
+  });
+  if (rest) read(rest);
+}
+
+// Whether the video's sound has anything in the part a run is of: the sound of
+// a video can end long before its picture does.
+async function soundInPart(info, name) {
+  const { from, to } = info.part;
+  let any = false;
+  await packetsFrom(info, [info.audio.index], { begin: from - SOUND_AHEAD, end: to, what: `Looking for sound in the part of ${name}` }, (_, at, lasts) => {
+    if (!Number.isFinite(at) || (at < to && at + lasts > from + 0.001)) any = true;
+  });
+  return any;
+}
+
+// The second the later of the picture and the sound ends at, where that is
+// before the end of the part a run is of, else null: the index of a file can
+// state more than the file holds, as that of a Matroska file whose times start
+// late. `times` are the frames' (frameTimes()). Where they do not reach the
+// part's end the rest of the file is listed, as a frame can stand till one that
+// comes long after, and the sound can go on without a picture.
+async function mediaEnd(info, name, times) {
+  const { from, to, last = from } = info.part;
+  const frame = info.video.fps > 0 ? 1 / info.video.fps : 0.04;
+  // The end to a frame and a half, as a file's own length is held to.
+  const near = 1.5 * Math.min(frame, 0.04);
+  if (times && times[times.length - 1] + near >= to) return null;
+  let ends = -Infinity;
+  let timeless = false;
+  const maps = [info.video.index, ...(info.audio ? [info.audio.index] : [])];
+  await packetsFrom(info, maps, { begin: last - SOUND_AHEAD, what: `Looking for where the picture and the sound of ${name} end` }, (stream, at, lasts) => {
+    if (!Number.isFinite(at)) timeless = true;
+    else ends = Math.max(ends, at + (lasts > 0 ? lasts : stream ? 0 : frame));
+  });
+  return timeless || ends === -Infinity || ends + near >= to ? null : ends;
+}
+
+// The filters a part's picture goes through first where one frame stands all
+// through it (part.js onFilesClock()): that frame alone, at 0, and a copy of it
+// `lasts` seconds later, as the filters that fill the time between two frames
+// give none for one.
+function standing(info, { shown, lasts }) {
+  const at = shown + Number(fromOrigin(info));
+  return [`trim=start=${(at - 0.001).toFixed(4)}:end=${(at + 0.001).toFixed(4)}`, "tpad=stop_mode=clone:stop=1", "settb=AVTB", `setpts=N*${lasts.toFixed(6)}/TB`];
+}
+
 // A list of seconds in order, each once, from the video's origin on.
 function rising(list) {
   const times = list.sort();
@@ -1055,7 +1184,8 @@ async function notedTimes(info, name) {
     const note = /^frame:\d+\s+pts:(-?\d+)/.exec(line);
     if (note) times.push(Number(note[1]) / 1e6);
   };
-  await mustRun(["-v", "error", "-nostats", "-max_error_rate", "1", ...openVideo(info), "-map", `0:${info.video.index}`, "-vf", `setpts=PTS-${fromOrigin(info)}/TB,settb=AVTB,metadata=mode=add:key=rk:value=1,metadata=mode=print:file=-`, "-f", "null", "-"], `Reading when the frames of ${name} are shown`, {
+  const { from, to } = info.part || { from: 0, to: 0 };
+  await mustRun(["-v", "error", "-nostats", "-max_error_rate", "1", ...(info.part ? seekTo(info, from) : []), ...openVideo(info), "-map", `0:${info.video.index}`, "-vf", `setpts=PTS-${fromOrigin(info)}/TB,settb=AVTB,${info.part ? `trim=end=${(to + LISTED_PAST).toFixed(3)},` : ""}metadata=mode=add:key=rk:value=1,metadata=mode=print:file=-`, "-f", "null", "-"], `Reading when the frames of ${name} are shown`, {
     onStdout: (chunk) => {
       const lines = (rest + chunk.toString("latin1")).split("\n");
       rest = lines.pop();
@@ -1106,4 +1236,4 @@ function pickEncoder() {
   return encoder;
 }
 
-module.exports = { MISSING, ffmpegPath, ffprobePath, checkTools, unanswered, run, mustRun, unfinished, SHORT_FILE, sameGiven, withGiven, opening, probe, measureLength, pickEncoder, rational, ratesOf, lastLine, ownLines, saidBy, unsaid, failure, refusal, endedBy, stops, stopAll, stoppedLately, openVideo, fromOrigin, seekTo, shownPicture, colorOf, colorIn, SHIFT, unindexed, readableCopy, gapsOf, packetTimes, together, frameTimes, STANDS, onShow };
+module.exports = { MISSING, ffmpegPath, ffprobePath, checkTools, unanswered, run, mustRun, unfinished, SHORT_FILE, sameGiven, withGiven, opening, probe, measureLength, pickEncoder, rational, ratesOf, lastLine, ownLines, saidBy, unsaid, failure, refusal, endedBy, stops, stopAll, stoppedLately, openVideo, openPicture, openSound, soundInPart, mediaEnd, standing, fromOrigin, seekTo, shownPicture, colorOf, colorIn, SHIFT, unindexed, readableCopy, gapsOf, packetTimes, together, frameTimes, STANDS, onShow };

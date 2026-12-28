@@ -9,10 +9,14 @@
 // its size takes a second crop after the scale (fineCrops()); a padded shot is
 // drawn over the cropped stream for its own stretch of time. The sound is set
 // to the loudness asked for with loudnorm in two passes.
+//
+// Every time in this file is on the files' clock, which begins at 0 where the
+// files do: for a part of a video part.js onFilesClock() has turned all that
+// comes in here to it, and the length of `info` is the part's.
 
 const fs = require("node:fs");
 const path = require("node:path");
-const { run, mustRun, unfinished, SHORT_FILE, opening, pickEncoder, probe, failure, refusal, saidBy, endedBy, openVideo, fromOrigin, shownPicture, colorOf, colorIn, STANDS } = require("./ffmpeg");
+const { run, mustRun, unfinished, SHORT_FILE, opening, pickEncoder, probe, failure, refusal, saidBy, endedBy, openPicture, openSound, standing, fromOrigin, shownPicture, colorOf, colorIn, STANDS } = require("./ffmpeg");
 const { wayIn, NEW } = require("./folder");
 const { windowPath, windowOf, shotAt, slackAt } = require("./plan");
 const { shapeOf, OWNERS } = require("./places");
@@ -22,6 +26,8 @@ const r3 = (x) => Math.round(x * 1000) / 1000;
 const even = (n) => 2 * Math.round(n / 2);
 // The samples ffmpeg's AAC encoder puts before the sound.
 const PRIMING = 1024;
+// The fade of the sound at an end that --from or --to set, in seconds.
+const CUT_FADE = 0.01;
 
 // The frame rates platforms take, for snapping a variable or odd rate.
 const RATES = [
@@ -318,6 +324,17 @@ function storedColor(hex) {
   return [16 + 219 * y, 128 + (224 * (b - y)) / 1.8556, 128 + (224 * (r - y)) / 1.5748].map(Math.round);
 }
 
+// The filters that keep the frames of a part (part.js onFilesClock()), from the
+// one on show where it begins to the one before its end, where the reading of
+// the video stops, on a clock of a microsecond, as an AVI's own ticks once a
+// frame.
+function partFrames(info) {
+  const { read, still } = info.cut;
+  if (still) return standing(info, { shown: read.from + 0.001, lasts: info.duration });
+  const ends = [read.from === null ? "" : `start=${read.from.toFixed(4)}`, read.to === null ? "" : `end=${read.to.toFixed(4)}`].filter(Boolean);
+  return [`setpts=PTS-${fromOrigin(info)}/TB`, "settb=AVTB", ...(ends.length ? [`trim=${ends.join(":")}`] : [])];
+}
+
 // The picture part of a run's filter graph, ending in [v].
 function videoGraph(job, ctx) {
   const { info, picture, shots, pad, work } = ctx;
@@ -330,14 +347,17 @@ function videoGraph(job, ctx) {
   // first's (ffmpeg.js); an interlaced picture field by field, before it
   // is deinterlaced.
   const interlaced = /^(tt|bb|tb|bt)$/.test(v.fieldOrder);
-  const prep = [`setpts=PTS-${fromOrigin(info)}/TB`, shownPicture(info, `:flags=lanczos${interlaced ? ":interl=-1" : ""}`)];
+  const prep = info.cut ? partFrames(info) : [`setpts=PTS-${fromOrigin(info)}/TB`];
+  prep.push(shownPicture(info, `:flags=lanczos${interlaced ? ":interl=-1" : ""}`));
   if (interlaced) prep.push("bwdif=mode=send_frame:parity=auto:deint=interlaced");
   // A picture that starts after the sound starts on its first frame,
   // held, so the two stay together, and one that ends before the sound
   // holds its last frame to the end of the sound (job.hold seconds).
   prep.push(`fps=${rateText(fps)}:start_time=0`);
-  if (job.hold > 0) prep.push(`tpad=stop_mode=clone:stop_duration=${job.hold.toFixed(4)}`);
-  if (trim) prep.push(`trim=end=${trim.end.toFixed(4)}`);
+  // So does the last frame of a part, where it stands to the part's end.
+  const hold = info.cut ? info.duration : job.hold;
+  if (hold > 0) prep.push(`tpad=stop_mode=clone:stop_duration=${hold.toFixed(4)}`);
+  if (trim || info.cut) prep.push(`trim=end=${(trim ? trim.end : info.duration).toFixed(4)}`);
   // The last scale also turns the colors into BT.709 in TV range, which
   // every output is tagged with, when the source stores them another way
   // (ffmpeg.js colorOf()). One that does so and does not say it is said to:
@@ -435,12 +455,23 @@ function videoGraph(job, ctx) {
   return { graph: parts.join(";"), commands: crops && crops.files };
 }
 
+// The trims that keep the sound of a file that ends at `end`, 0 where it goes
+// on to the end of the video. That of a part begins and ends where --from and
+// --to say, to the sample, while its picture's first frame may start a moment
+// before and its last one end a moment after.
+function soundWithin(info, end) {
+  const { from = null, to = null } = info.cut ? info.cut.sound : {};
+  const last = Math.min(end || info.duration, to ?? Infinity);
+  if (info.cut) return [`atrim=start=${Math.max(0, from ?? 0).toFixed(6)}:end=${last.toFixed(6)}`];
+  return end ? [`atrim=end=${end.toFixed(4)}`] : [];
+}
+
 // The loudness of the sound over [0, end), measured by loudnorm's first
 // pass. Returns its numbers, or null when there is no sound to measure.
-async function measureLoudness(file, info, { end, lufs, work }) {
+async function measureLoudness(info, { end, lufs, work }) {
   if (!info.audio) return null;
-  const chain = [`asetpts=PTS-${fromOrigin(info)}/TB`, ...(end ? [`atrim=end=${end.toFixed(4)}`] : []), "aformat=channel_layouts=stereo", `loudnorm=I=${lufs}:TP=-1:LRA=11:print_format=json`].join(",");
-  const r = await mustRun(["-nostats", "-loglevel", "info", ...openVideo(info, file), "-vn", "-sn", "-dn", "-map", `0:${info.audio.index}`, "-af", chain, "-f", "null", "-"], "Measuring the sound", { cwd: work });
+  const chain = [`asetpts=PTS-${fromOrigin(info)}/TB`, ...soundWithin(info, end), "aformat=channel_layouts=stereo", `loudnorm=I=${lufs}:TP=-1:LRA=11:print_format=json`].join(",");
+  const r = await mustRun(["-nostats", "-loglevel", "info", ...openSound(info), "-vn", "-sn", "-dn", "-map", `0:${info.audio.index}`, "-af", chain, "-f", "null", "-"], "Measuring the sound", { cwd: work });
   const m = /\{\s*"input_i"[\s\S]*?\}/.exec(saidBy("loudnorm", r.stderr));
   if (!m) throw new Error("Measuring the sound: loudnorm printed no measurement");
   const raw = JSON.parse(m[0]);
@@ -521,7 +552,7 @@ function audioGraph(job, ctx, measured, ceiling = -2, aim = ctx.lufs) {
   if (!info.audio) return null;
   // Its times from the video's origin, as every run that reads it counts.
   const chain = [`asetpts=PTS-${fromOrigin(info)}/TB`];
-  if (job.trim) chain.push(`atrim=end=${job.trim.end.toFixed(4)}`);
+  chain.push(...soundWithin(info, job.trim ? job.trim.end : 0));
   // Sound that starts after the picture starts with silence, so the two
   // stay together.
   chain.push("aresample=first_pts=0", "aformat=channel_layouts=stereo");
@@ -543,6 +574,11 @@ function audioGraph(job, ctx, measured, ceiling = -2, aim = ctx.lufs) {
     const d = job.trim.atCut ? 0.15 : 0.5;
     chain.push(`afade=t=out:st=${Math.max(0, job.trim.end - d - PRIMING / 48000).toFixed(4)}:d=${d}`);
   }
+  // Where --from and --to cut the sound it goes to silence over a hundredth of
+  // a second, too short to be heard, so that no cut inside a wave clicks.
+  const { from = null, to = null } = info.cut ? info.cut.sound : {};
+  if (from !== null) chain.push(`afade=t=in:st=${Math.max(0, from - PRIMING / 48000).toFixed(6)}:d=${CUT_FADE}`);
+  if (to !== null && !job.trim) chain.push(`afade=t=out:st=${Math.max(0, to - CUT_FADE - PRIMING / 48000).toFixed(6)}:d=${CUT_FADE}`);
   return `[0:${info.audio.index}]${chain.join(",")}[a]`;
 }
 
@@ -602,7 +638,7 @@ async function encodeSound(job, ctx) {
   for (let attempt = 1; attempt <= 5; attempt++) {
     const name = `sound-${job.id}-${attempt}.m4a`;
     const graph = audioGraph(job, ctx, job.measured, ceiling, aim);
-    const r = await mustRun(["-nostats", "-loglevel", "info", ...openVideo(info), "-filter_complex", graph, "-map", "[a]", "-c:a", "aac", "-b:a", String(job.audioBitrate), "-ar", "48000", "-ac", "2", "-movflags", "+faststart+negative_cts_offsets", "-use_editlist", "0", "-t", end.toFixed(4), "-y", name], `Setting the sound of ${job.file}`, { cwd: work, wrote: path.join(work, name) });
+    const r = await mustRun(["-nostats", "-loglevel", "info", ...openSound(info), "-filter_complex", graph, "-map", "[a]", "-c:a", "aac", "-b:a", String(job.audioBitrate), "-ar", "48000", "-ac", "2", "-movflags", "+faststart+negative_cts_offsets", "-use_editlist", "0", "-t", end.toFixed(4), "-y", name], `Setting the sound of ${job.file}`, { cwd: work, wrote: path.join(work, name) });
     // loudnorm says how it went at the end of what it printed, in a pass
     // that has it: sound too quiet to set goes without it (audioGraph()).
     const m = loudnormInput(job.measured, ceiling, aim) && /"normalization_type"\s*:\s*"(\w+)"/.exec(saidBy("loudnorm", r.stderr));
@@ -689,7 +725,7 @@ async function encodeJob(job, ctx) {
     const first = pass === 1;
     const io = first ? ["-filter_complex", vg.graph, "-map", "[v]", "-an"] : ["-filter_complex", graph, ...maps];
     const after = first ? ["-t", end.toFixed(4), "-f", "null", "-"] : [...tail, "-y", file];
-    const inputs = [...openVideo(info), ...(heard && !first ? ["-f", "mov", "-i", heard.file] : [])];
+    const inputs = [...openPicture(info), ...(heard && !first ? ["-f", "mov", "-i", heard.file] : [])];
     // Its errors alone, without the tags of the video it reads.
     const args = ["-hide_banner", "-nostdin", "-nostats", "-loglevel", "error", "-progress", "pipe:1", ...inputs, ...io, ...videoArgs({ encoder, fps: job.fps, maxrate: job.maxrate, bitrate, floor, pass, passlog: `pass-${job.id}`, width: job.width, height: job.height }), ...after];
     const r = await run(args, { cwd: work, onStdout: progress(what) });

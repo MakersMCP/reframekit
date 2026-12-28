@@ -37,11 +37,12 @@ const MARGIN = 0.04;
 
 // ─── shots ─────────────────────────────────────────────────────────────────
 
-// The shots between the cuts, the first from 0. A shot shorter than 0.4 s
+// The shots between the cuts, the first from `from`, where the video or its
+// part begins, the last to `to`, where it ends. A shot shorter than 0.4 s
 // (a flash frame, two cuts found for one) joins the one before it.
-function shotsOf(duration, cuts) {
-  const sorted = [...cuts].filter((c) => c.at > 0.05 && c.at < duration - 0.05).sort((a, b) => a.at - b.at);
-  const starts = [{ at: 0, span: 0, from: "start" }];
+function shotsOf(to, cuts, from = 0) {
+  const sorted = [...cuts].filter((c) => c.at > from + 0.05 && c.at < to - 0.05).sort((a, b) => a.at - b.at);
+  const starts = [{ at: from, span: 0, from: "start" }];
   // Two cuts this close are one: a given one (or a kit's) wins over a hard
   // cut found in the picture, and that over a dissolve.
   const rank = (c) => ({ start: 4, picture: 2, dissolve: 1 })[c.from] || 3;
@@ -53,11 +54,11 @@ function shotsOf(duration, cuts) {
     }
     starts.push({ ...c });
   }
-  if (starts.length > 1 && duration - starts[starts.length - 1].at < 0.4) starts.pop();
+  if (starts.length > 1 && to - starts[starts.length - 1].at < 0.4) starts.pop();
   return starts.map((s, i) => ({
     n: i + 1,
     start: r3(s.at),
-    end: r3(i + 1 < starts.length ? starts[i + 1].at : duration),
+    end: r3(i + 1 < starts.length ? starts[i + 1].at : to),
     cut: s.from,
     fade: r3(s.span || 0),
   }));
@@ -531,24 +532,25 @@ function planWindows(data, shots, shapes, { mode = "follow", presses = [], box =
 // dark, moving or near a cut, early rather than late; when none is, the
 // middle one of the frames read, which a picture that ends before its
 // sound holds, where the middle of the video's length may be past it.
-function coverTime(data, shots, duration) {
+function coverTime(data, shots, to, from = 0) {
+  const duration = to - from;
   const cuts = shots.slice(1).map((s) => s.start);
   let best = null;
   let bestScore = -Infinity;
   const motion = data.frames.map((f) => f.energy || 0);
   const typical = motion.reduce((a, b) => a + b, 0) / Math.max(1, motion.length) || 1;
   for (const f of data.frames) {
-    if (f.t < Math.min(0.5, duration / 4) || f.t > duration - Math.min(0.5, duration / 4)) continue;
+    if (f.t < from + Math.min(0.5, duration / 4) || f.t > to - Math.min(0.5, duration / 4)) continue;
     if (cuts.some((c) => Math.abs(f.t - c) < 0.5)) continue;
     if (f.luma < 24) continue;
-    const score = f.detail * (1 - 0.5 * Math.min(1, (f.energy || 0) / (2 * typical))) * (1 - 0.3 * (f.t / duration));
+    const score = f.detail * (1 - 0.5 * Math.min(1, (f.energy || 0) / (2 * typical))) * (1 - 0.3 * ((f.t - from) / duration));
     if (score > bestScore) {
       bestScore = score;
       best = f.t;
     }
   }
-  if (best === null) best = data.frames.length ? data.frames[Math.floor(data.frames.length / 2)].t : duration / 2;
-  return r3(Number.isFinite(best) ? best : duration / 2);
+  if (best === null) best = data.frames.length ? data.frames[Math.floor(data.frames.length / 2)].t : from + duration / 2;
+  return r3(Number.isFinite(best) ? best : from + duration / 2);
 }
 
 // ─── crop.json ─────────────────────────────────────────────────────────────
@@ -561,6 +563,9 @@ function cropJson({ version, video, source = null, info, data, shots, shapes, co
     width: data.width,
     height: data.height,
     duration: r3(info.duration),
+    // The part of the video the plan is of, where it is not the whole. Every
+    // time here counts from the video's own beginning, not from the part's.
+    ...(info.part ? { from: r3(info.part.from), to: r3(info.part.to) } : {}),
     picture: [data.picture.x, data.picture.y, data.picture.w, data.picture.h],
     cover,
     // fit keeps the picture's shape and uses no window; every other mode
@@ -591,7 +596,10 @@ const POINTS_PER_SECOND = 30;
 // blur of a few pixels.
 const WIDTH_LEAST = 16;
 
-function readCrop(raw, { width, height, duration, shapes }) {
+function readCrop(raw, { width, height, duration, shapes, part = null }) {
+  // Where its shots begin and end: with the video, or the part it is of.
+  const { from, to } = part || { from: 0, to: duration };
+  const whole = part ? "part" : "video";
   const fail = (why) => {
     throw new Error(`crop.json: ${why}`);
   };
@@ -607,14 +615,16 @@ function readCrop(raw, { width, height, duration, shapes }) {
   if (!shots.length) fail("shots is empty");
   // Shots of at least 0.4 s, so their number has a ceiling: a video of
   // 4 s holds 10.
-  if (shots.length > Math.max(1, Math.floor(duration / MIN_SHOT) + 1)) fail(`it has ${shots.length} shots, and a ${r3(duration)} s video holds at most ${Math.max(1, Math.floor(duration / MIN_SHOT))} of at least ${MIN_SHOT} s`);
-  let at = 0;
+  // The first and the last shot of a part can be shorter, cut by its ends.
+  const most = Math.floor((to - from) / MIN_SHOT) + (part ? 1 : 0);
+  if (shots.length > Math.max(1, most + 1)) fail(`it has ${shots.length} shots, and a ${r3(to - from)} s ${whole} holds at most ${Math.max(1, most)} of at least ${MIN_SHOT} s`);
+  let at = from;
   const out = shots.map((s, i) => {
     const start = Number(s && s.start);
     const end = Number(s && s.end);
     if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) fail(`shot ${i + 1} needs a start before its end`);
     if (Math.abs(start - at) > 0.05) fail(`shot ${i + 1} starts at ${start}, where shot ${i} ${i ? "ends" : "should start"} (${r3(at)})`);
-    if (shots.length > 1 && end - start < MIN_SHOT - 0.002) fail(`shot ${i + 1} lasts ${r3(end - start)} s; a shot lasts at least ${MIN_SHOT} s, so join it to the one next to it`);
+    if (shots.length > 1 && end - start < MIN_SHOT - 0.002 && !(part && (i === 0 || i === shots.length - 1))) fail(`shot ${i + 1} lasts ${r3(end - start)} s; a shot lasts at least ${MIN_SHOT} s, so join it to the one next to it`);
     // The cross-fade from the shot before: the switch to a padded shot
     // falls halfway through it, so it lasts at most the shot itself.
     const fade = s && s.fade !== undefined && s.fade !== null ? Number(s.fade) : 0;
@@ -662,9 +672,9 @@ function readCrop(raw, { width, height, duration, shapes }) {
     }
     return { n: i + 1, start: r3(start), end: r3(end), cut: String((s && s.cut) || (i ? "given" : "start")), fade: r3(fade), windows };
   });
-  if (Math.abs(at - duration) > 0.25) fail(`the shots end at ${r3(at)} s, the video at ${r3(duration)} s`);
-  out[out.length - 1].end = r3(Math.max(out[out.length - 1].end, duration));
-  const cover = Number.isFinite(Number(raw.cover)) ? clamp(Number(raw.cover), 0, duration) : duration / 2;
+  if (Math.abs(at - to) > 0.25) fail(`the shots end at ${r3(at)} s, the ${whole} at ${r3(to)} s`);
+  out[out.length - 1].end = r3(part ? to : Math.max(out[out.length - 1].end, duration));
+  const cover = Number.isFinite(Number(raw.cover)) ? clamp(Number(raw.cover), from, to) : (from + to) / 2;
   return { picture, shots: out, cover: r3(cover), mode: top };
 }
 
