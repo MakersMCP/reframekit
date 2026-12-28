@@ -119,6 +119,25 @@ function otherPart(ran, part) {
   return { was: words(was, ran), now: words(now, part || {}) };
 }
 
+// A shot change this close inside an end of a part makes no shot of its own
+// (plan.js shotsOf()), so no page shows it, and the files open or close with a
+// few frames of another shot.
+const FLASH = 0.4;
+
+// What a note says of such an end, with the second that leaves those frames
+// out. `changes` are the seconds the picture changes at from one frame to the
+// next, rising; `whole` says whether a file goes on to the part's end.
+function flashNotes({ from, to }, changes, { fps, whole }) {
+  const slack = slackAt(fps);
+  const opens = from > 0 ? changes.filter((t) => t > from + slack && t < from + FLASH).pop() : undefined;
+  const closes = whole ? changes.find((t) => t > to - FLASH && t < to - slack) : undefined;
+  if ((closes ?? to) - (opens ?? from) < PART_LEAST) return [];
+  const notes = [];
+  if (opens !== undefined) notes.push(`The shot changes at ${timeWords(opens)}, ${(opens - from).toFixed(2)} s after the part begins, so the files open with a flash of the shot before: --from ${r3(opens)} leaves it out.`);
+  if (closes !== undefined) notes.push(`The shot changes at ${timeWords(closes)}, ${(to - closes).toFixed(2)} s before the part ends, so the files close with a flash of the next shot: --to ${r3(closes)} leaves it out.`);
+  return notes;
+}
+
 // ─── the video's clock ─────────────────────────────────────────────────────
 
 // What a run reads of the video, in seconds of it: the part (`info.part`), or
@@ -287,4 +306,4 @@ const r6 = (x) => Math.round(x * 1e6) / 1e6;
 // A second of the files' clock on the video's, from the info rendering had.
 const backAt = (info, t) => (info.cut ? r3(t + info.cut.zero) : t);
 
-module.exports = { askedPart, plannedPart, partWanted, partIn, otherPart, partName, partWords, timeWords, clockTime, spanOf, cropOfPart, windowWithin, partShown, onFilesClock, backAt };
+module.exports = { askedPart, plannedPart, partWanted, partIn, otherPart, partName, partWords, timeWords, clockTime, spanOf, cropOfPart, windowWithin, partShown, flashNotes, onFilesClock, backAt };

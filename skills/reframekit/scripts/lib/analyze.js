@@ -251,6 +251,14 @@ function detectCuts(list, frames = []) {
   return { cuts, flashes };
 }
 
+// The second a part's picture changes wholly at with its second frame, or null.
+// That frame's score says nothing (above); its difference from the first does,
+// beside those of the three after it.
+function changedAtOnce(list) {
+  const { t, mafd, length } = scoresOf(list);
+  return length > 4 && mafd[1] >= 10 && Math.max(mafd[2], mafd[3], mafd[4]) <= mafd[1] / 3 ? t[1] : null;
+}
+
 // Dissolves and fades, which scdet does not see as cuts: a moment where
 // the picture a third of a second before and the one a third of a second
 // after differ far more than the picture changes within either side.
@@ -740,6 +748,10 @@ async function analyze(file, info, { work, log = () => {}, name = path.basename(
     cuts: [...hard, ...seen].sort((a, b) => a.at - b.at),
     dissolves,
     flashes,
+    // The seconds the picture is sure to change at from one frame to the
+    // next, for a note on a part's ends: a small jump right before the end
+    // has no picture after it to tell a cut from a light by.
+    changes: [...hard.filter((c) => c.score >= 10 || sidesOf(frames, c.at)), ...seen].map((c) => c.at).concat(part ? (changedAtOnce(scd) ?? []) : []).sort((a, b) => a - b),
     scores: scd.length,
     picture,
     lastFrameTime: scd.length ? scd.t[scd.length - 1] : part ? part.to : info.duration,

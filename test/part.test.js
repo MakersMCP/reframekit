@@ -457,6 +457,29 @@ test("a window moved in the plan once more is in the clip rendered again, as oft
   assert.equal(windowIn(clip), 77);
 });
 
+// Met on a real film: a clip whose last five frames were the next scene's, which neither the sheet nor a note told.
+test("a part that begins or ends a few frames off a shot change gets a note with the second that leaves the other shot out, and that second does", () => {
+  const notes = (r) => [...said(r).matchAll(/Note: (The shot changes at .*)/g)].map((m) => m[1]);
+  const opens = (after, t = "6.00 s", at = 6) => `The shot changes at ${t}, ${after} s after the part begins, so the files open with a flash of the shot before: --from ${at} leaves it out.`;
+  const closes = (before) => `The shot changes at 12.00 s, ${before} s before the part ends, so the files close with a flash of the next shot: --to 12 leaves it out.`;
+  const plan = (name, ...args) => cli([talk(), ...args, "--plan", "--for", "square", "--out", outDir(name)]);
+  assert.deepEqual(notes(plan("flash", "--from", "5.8", "--to", "12.2")), [opens("0.20"), closes("0.20")]);
+  assert.match(fs.readFileSync(path.join(outDir("flash"), "FORMATS.md"), "utf8"), /- The shot changes at 6\.00 s, 0\.20 s after the part begins/);
+  // One frame of another shot at either end.
+  assert.deepEqual(notes(plan("flash-one", "--from", "5.97", "--to", "12.03")), [opens("0.03"), closes("0.03")]);
+  // The seconds the notes give, a shot long enough to be on the sheet, and the video's own two ends are nothing to say.
+  for (const [i, args] of [["--from", "6", "--to", "12"], ["--from", "5.5", "--to", "12.5"], ["--from", "18"], ["--to", "6"], []].entries()) assert.deepEqual(notes(plan(`flash-none-${i}`, ...args)), [], args.join(" "));
+  // A file that --seconds or its place ends before that has no such end.
+  assert.deepEqual(notes(plan("flash-cut", "--from", "5.8", "--to", "12.2", "--seconds", "3")), [opens("0.20")]);
+  // From a plan of the whole video too, whose shots are the changes.
+  said(plan("flash-whole"));
+  const crop = path.join(outDir("flash-whole"), "crop.json");
+  assert.deepEqual(notes(cli([talk(), "--crop", crop, "--from", "5.97", "--to", "12.2", "--for", "square", "--out", outDir("flash-clip")])), [opens("0.03"), closes("0.20")]);
+  assert.deepEqual(notes(cli([talk(), "--from", "6", "--to", "12", "--mode", "fit", "--for", "square", "--out", outDir("flash-clean")])), []);
+  const frames = framesOf(path.join(outDir("flash-clean"), "square.mp4")).map((f) => f.number);
+  assert.deepEqual([frames[0], frames.at(-1)], [180, 359], "the second shot and nothing else");
+});
+
 test("a part that begins in the fade into a shot goes on with the glide from the shot before", () => {
   const shots = [
     { n: 1, start: 0, end: 5, cut: "start", fade: 0, windows: { "9:16": { mode: "follow", w: 100, h: 180, path: [[0, 0, 0]] } } },

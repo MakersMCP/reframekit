@@ -14,7 +14,7 @@ const { checkTools, probe, measureLength, pickEncoder, stopAll, sameGiven, withG
 const { analyze } = require("./analyze");
 const { shotsOf, planWindows, coverTime, cropJson, readCrop, changes, shapesFor } = require("./plan");
 const { parseCuts, timelineFor, stepsFor, readSteps, brandColor, normHex } = require("./hints");
-const { outputRate, rateText, rateValue, jobsFor, encodeJob, measureLoudness, loudnessOf } = require("./render");
+const { outputRate, rateText, rateValue, trimFor, jobsFor, encodeJob, measureLoudness, loudnessOf } = require("./render");
 const { drawSheets, drawLooks, drawFollowed, sheetTitle, followedTitle } = require("./sheet");
 const { fitFocus, focusShots, pagesFor, lookAt, apartWords, pagesAsJson } = require("./focus");
 const { checkFile, layoutOf } = require("./check");
@@ -22,7 +22,7 @@ const { cutText } = require("./mp4");
 const { hold } = require("./media");
 const { formatsJson, formatsMarkdown, planMarkdown, nextParams, madeBefore, resizedText } = require("./report");
 const { parsePlaces, placeFor, sized, PLACES } = require("./places");
-const { askedPart, plannedPart, partWanted, partIn, partWords, timeWords, spanOf, cropOfPart, partShown, onFilesClock, backAt } = require("./part");
+const { askedPart, plannedPart, partWanted, partIn, partWords, timeWords, spanOf, cropOfPart, partShown, flashNotes, onFilesClock, backAt } = require("./part");
 const { slug, defaultOut, digestOf, handMade, planBehind, claim, wayTo, sweep, undoneNotes, openStage, wayIn, sure, NEW, finishStage, drop, turn, printOf, printOfBytes, readGiven, sizeOf, folded, pathFrom, fromStart, SHEET, LOOKS, WHY, LINK } = require("./folder");
 const version = require("./version");
 const { parsed, whereItBreaks, toJson } = require("./json");
@@ -754,6 +754,8 @@ async function reframed(video, options) {
     let picture;
     let shots;
     let cover;
+    // The seconds the picture changes at from one frame to the next.
+    let turns = [];
     // The reading of the picture, when this run reads it.
     let data = null;
     // What focus came to, what it saw, and when each frame is shown.
@@ -776,6 +778,7 @@ async function reframed(video, options) {
       ({ picture, shots, cover } = given);
       if (options.cover !== undefined) cover = r3(Math.max(span.from, Math.min(span.to, options.cover)));
       log(`Using ${path.basename(given.file)}: ${shots.length} ${shots.length === 1 ? "shot" : "shots"}`);
+      turns = shots.slice(1).filter((s) => !s.fade).map((s) => s.start);
       // The windows of a shape crop.json has none of, planned for its
       // shots as a plan plans them; the windows it has are kept.
       const lacking = Object.keys(given.lacking);
@@ -796,7 +799,10 @@ async function reframed(video, options) {
         settle(picture.w, picture.h);
       }
       data.picture = picture;
-      shots = shotsOf(span.to, cutsFrom({ given: cuts, timeline: timeline && !timeline.ignored ? timeline : null, steps: steps && !steps.ignored ? steps : null, found: data.cuts, dissolves: data.dissolves }), span.from);
+      const clips = timeline && !timeline.ignored ? timeline : null;
+      const starts = cutsFrom({ given: cuts, timeline: clips, steps: steps && !steps.ignored ? steps : null, found: data.cuts, dissolves: data.dissolves });
+      shots = shotsOf(span.to, starts, span.from);
+      turns = [...starts.filter((c) => !c.span && c.from !== "picture").map((c) => c.at), ...(cuts || clips ? [] : data.changes)].sort((a, b) => a - b);
       if (cuts) notes.push("The shots start where --cuts says, and only there: the cuts found in the picture were not used.");
       if (cutsNote) notes.push(cutsNote);
       if (timeline && !timeline.ignored) notes.push(`The shots start where launch-film's ${path.basename(timeline.file)} says its clips do, and only there: a change inside a clip, as a title that comes in, is no cut.`);
@@ -823,6 +829,10 @@ async function reframed(video, options) {
     // that get a wide one of every other (places.js sized()).
     const upright = places.filter((p) => p.upright && p.height >= p.width);
     if (upright.length) notes.push(`${upright.map((p) => `${p.name}.mp4`).join(" and ")} ${options.plan ? "will have" : upright.length > 1 ? "have" : "has"} the video's own shape, ${upright[0].width}x${upright[0].height}, as it is not wider than high. For a wide file give its size, 1920x1080, in --for.`);
+    if (part) {
+      const whole = part.to < info.duration - 0.001 && places.some((p) => !trimFor(p, { duration: part.to - part.from, shots: [], seconds: options.seconds, trim: options.trim !== false, fps: v.fps }));
+      notes.push(...flashNotes(part, turns, { fps: v.fps, whole }));
+    }
     if (mode !== "fit" && options.plan) notes.push(...jumpNote(shots));
     // A picture that ends before the sound does: a file that runs that far
     // holds its last frame from there to the end of the sound (render.js),
