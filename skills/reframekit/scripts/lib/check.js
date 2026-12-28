@@ -14,7 +14,7 @@ const { probe, measureLength, sameGiven, withGiven } = require("./ffmpeg");
 const { partWords } = require("./part");
 const { SOURCES, placeFor, parsePlaces, SOCIAL, PLACES, sized, shapeOf, safeAreaFor } = require("./places");
 const { readCaptions, boxesFor, SLIMMEST } = require("./captions");
-const { slug, readJson, readText, marked, pathFrom, real, apart, unwritable, wayTo, reportWritten, makeMissing, removeMade, hold: holdFolder, letGo, into, through, reach, halfChanged, turn, WHY, LINK, LINKED, isLink } = require("./folder");
+const { slug, readJson, readText, marked, pathFrom, fromHere, real, apart, unwritable, wayTo, reportWritten, makeMissing, removeMade, hold: holdFolder, letGo, into, through, reach, halfChanged, turn, WHY, LINK, LINKED, isLink } = require("./folder");
 const { layoutOf, cutText, strayText, MOST } = require("./mp4");
 const { hold } = require("./media");
 const { parsed, whereItBreaks, toJson } = require("./json");
@@ -235,7 +235,7 @@ function otherCheck(dir, target, out = null) {
   const shown = (file) => path.relative(process.cwd(), file) || file;
   const known = typeof earlier.checked === "string";
   const at = known ? path.resolve(real(dir), earlier.checked) : String((Array.isArray(earlier.results) && earlier.results[0] && earlier.results[0].file) || "another file");
-  const [was, now] = apart({ name: known ? shown(at) : at, at }, { name: shown(path.resolve(target)), at: real(target) });
+  const [was, now] = apart({ name: known ? fromHere(at) || at : at, at }, { name: shown(path.resolve(target)), at: real(target) });
   return `${out || shown(dir)} holds the check of ${was}, not of ${now}. Give --out another folder.`;
 }
 

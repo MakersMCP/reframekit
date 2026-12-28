@@ -745,7 +745,8 @@ test("the parameters a render gives to render again have the run's other options
   assert.equal(first.status, 0, first.stderr);
   const line = first.stdout.trim().split("\n").pop().trim();
   const next = JSON.parse(line);
-  assert.deepEqual(next, { video: "./film.mp4", crop: "./n1/crop.json", for: "180x180", out: "./n1", pad: "#0f172a", seconds: 3, "no-trim": true, lufs: -16, fps: "25" });
+  const at = (...parts) => [".", ...parts].join(path.sep);
+  assert.deepEqual(next, { video: at("film.mp4"), crop: at("n1", "crop.json"), for: "180x180", out: at("n1"), pad: "#0f172a", seconds: 3, "no-trim": true, lufs: -16, fps: "25" });
   assert.ok(fs.readFileSync(path.join(here, "n1", "FORMATS.md"), "utf8").includes(`\n\`\`\`json\n${line}\n\`\`\`\n`));
   const settings = () => {
     const f = JSON.parse(fs.readFileSync(path.join(here, "n1", "formats.json"), "utf8"));

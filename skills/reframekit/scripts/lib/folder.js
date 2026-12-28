@@ -1064,6 +1064,11 @@ const apart = (...videos) => {
   return new Set(names).size > 1 ? names : videos.map(({ at }) => cut(at, PATH_MOST));
 };
 
+// A real path as a refusal names it, from the start folder's own real path:
+// on Windows the start folder can go by a short name, C:\Users\RUNNER~1, or
+// through a link, and the way from there led up to the drive and down again.
+const fromHere = (at) => path.relative(realOf(process.cwd()), at);
+
 // When the run a folder holds is of another video than `video`: that
 // video and this one, as the refusal names them, else null. The run's
 // video by where it is, so a film.mp4 of another folder is another video;
@@ -1072,11 +1077,8 @@ function otherVideo(run, full, video) {
   const other = run.file ? run.file !== pathFrom(full, video) : Boolean(run.video) && run.video !== path.basename(video);
   if (!other) return null;
   const at = run.file ? path.resolve(real(full), run.file) : run.video;
-  // From the start folder's real path, as `at` is a real one: on Windows
-  // the start folder can go by a short name, C:\Users\RUNNER~1, or through a
-  // link, and the way from there led up to the drive and down again.
   const [was, now] = apart(
-    { name: run.file ? path.relative(realOf(process.cwd()), at) || run.file : at, at },
+    { name: run.file ? fromHere(at) || run.file : at, at },
     { name: run.file ? path.relative(process.cwd(), path.resolve(video)) || video : path.basename(video), at: real(video) },
   );
   return { was, now };
@@ -1952,4 +1954,4 @@ function finishStage(rec, remove = [], folder = null) {
   unguard();
 }
 
-module.exports = { slug, defaultOut, digestOf, handMade, planBehind, survey, claim, wouldClaim, checkWritable, unwritable, wayTo, WHY, CHECKS, SYSTEM, SIGNALS, guard, turn, openStage, wayIn, sure, NEW, finishStage, drop, sweep, halfChanged, placeOf, undoneNotes, withNotes, running, startOf, holds, going, readText, readGiven, readJson, readOwner, LINK, LINKED, isLink, marked, printOf, printOfBytes, sizeOf, folded, pathFrom, fromStart, real, apart, idOf, reportWritten, makeMissing, removeMade, hold, letGo, into, through, reach, SHEET, STAGE, LOOKS };
+module.exports = { slug, defaultOut, digestOf, handMade, planBehind, survey, claim, wouldClaim, checkWritable, unwritable, wayTo, WHY, CHECKS, SYSTEM, SIGNALS, guard, turn, openStage, wayIn, sure, NEW, finishStage, drop, sweep, halfChanged, placeOf, undoneNotes, withNotes, running, startOf, holds, going, readText, readGiven, readJson, readOwner, LINK, LINKED, isLink, marked, printOf, printOfBytes, sizeOf, folded, pathFrom, fromStart, fromHere, real, apart, idOf, reportWritten, makeMissing, removeMade, hold, letGo, into, through, reach, SHEET, STAGE, LOOKS };

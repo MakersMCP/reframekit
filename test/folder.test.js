@@ -331,9 +331,14 @@ test("a refusal names the other film from the start folder also where the system
   fs.symlinkSync(here, by);
   const preload = outDir("start-by-link.js");
   fs.writeFileSync(preload, `process.cwd = () => ${JSON.stringify(by)};\n`);
-  const r = spawnSync(process.execPath, ["--require", preload, CLI, "beta/film.mp4", "--for", "360x640", "--plan", "--out", "reframekit-film"], { cwd: here, encoding: "utf8" });
-  assert.equal(r.status, 1, r.stdout);
-  assert.match(r.stderr, /^reframekit: reframekit-film holds a run for acme\/film\.mp4, not for beta\/film\.mp4\. Pick another folder with --out\.$/m);
+  const byLink = (...args) => spawnSync(process.execPath, ["--require", preload, CLI, ...args], { cwd: here, encoding: "utf8" });
+  const run = byLink("beta/film.mp4", "--for", "360x640", "--plan", "--out", "reframekit-film");
+  assert.equal(run.status, 1, run.stdout);
+  assert.match(run.stderr, /^reframekit: reframekit-film holds a run for acme\/film\.mp4, not for beta\/film\.mp4\. Pick another folder with --out\.$/m);
+  assert.equal(cli(["check", "acme/film.mp4", "--for", "youtube", "--out", "checks"], { cwd: here }).status, 0);
+  const check = byLink("check", "beta/film.mp4", "--for", "youtube", "--out", "checks");
+  assert.equal(check.status, 1, check.stdout);
+  assert.match(check.stderr, /^reframekit: checks holds the check of acme\/film\.mp4, not of beta\/film\.mp4\. Give --out another folder\.$/m);
 });
 
 test("the earlier run or check a folder holds is named in a refusal cut as a value of the parameters is cut, so a crop.json or a check.json written by hand that names a file of 100 KB gives a refusal of a few hundred bytes, on stderr and as JSON, where it gave one of 100 KB", () => {

@@ -1458,7 +1458,9 @@ test("a check makes the folder above its reports anew where that went while it m
   }
   assert.deepEqual([...said], [`Cannot write the check to ${out}: something else took the place of ${out}`]);
   // One the check made itself, moved away as it writes there: the way to it
-  // is as it was, and the reports go nowhere.
+  // is as it was, and the reports go nowhere. Windows moves no folder while a
+  // file in it is open.
+  if (process.platform === "win32") return;
   const own = path.join(top, "own");
   const { openSync } = fs;
   fs.openSync = (at, flags, ...rest) => {
