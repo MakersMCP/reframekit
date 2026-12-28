@@ -1037,17 +1037,49 @@ test("in a recording that holds a picture only where something changed the windo
 });
 
 test("a file cut off at a shot change ends on the last frame of the shot before it, at every frame rate", async () => {
-  for (const [name, rate] of [["24", "24"], ["25", "25"], ["29.97", "30000/1001"], ["30", "30"], ["60", "60"], ["20 to 30", "20"]]) {
+  // The picture some milliseconds after the sound, less or more than half a frame.
+  const late = (ms) => ({ input: ["-f", "lavfi", "-i", "sine=f=330:r=48000:d=4", "-itsoffset", `0.0${ms}`], output: ["-map", "1:v", "-map", "0:a", "-c:a", "aac", ...PASS()] });
+  for (const [name, rate, extra] of [["24", "24"], ["25", "25"], ["29.97", "30000/1001"], ["30", "30"], ["60", "60"], ["20 to 30", "20"], ["24, 21 ms late", "24", late(21)], ["24, 20.7 ms late", "24", late(207)], ["30, 10 ms late", "30", late(10)], ["60, 21 ms late", "60", late(21)]]) {
     const fps = rate.split("/").reduce((a, b) => a / b);
     const cuts = [];
     for (let i = 1; i <= 5; i++) cuts.push(Math.ceil(i * 0.55 * fps) + (i % 3));
-    const file = ramps(`cut-off-${name.replace(/ /g, "-")}`, { rate, n: Math.round(3.4 * fps), cuts });
+    const file = ramps(`cut-off-${name.replace(/[ ,.]+/g, "-")}`, { rate, n: Math.round(3.4 * fps), cuts, ...extra });
     const shots = await shotsAt(file, cuts, (s) => ({ mode: "follow", w: 102, h: 180, path: [[s.start, 0, 0]] }));
     for (let c = 2; c < cuts.length; c++) {
       const seen = await windowFrames(file, { shots, seconds: shots[c + 1].start + 0.2 });
       assert.deepEqual([seen.job.trim.atCut, seen.job.trim.end], [true, shots[c + 1].start]);
       assert.equal(RAMP.shot(seen.at(seen.count - 1, 90, 160)[1]), c, `${name} fps, cut off at ${shots[c + 1].start} s: the last of ${seen.count} frames`);
     }
+  }
+});
+
+test("every frame of a video is in the file once where its picture starts half a frame after its sound, however the file rounds its times", async () => {
+  // A frame's number as sixteen bars, light or dark.
+  const paint = (i, y) => {
+    for (let r = 0; r < 180; r++) for (let b = 0; b < 16; b++) y.fill((i >> b) & 1 ? 200 : 40, r * 320 + b * 20, r * 320 + b * 20 + 20);
+  };
+  const tone = ["-f", "lavfi", "-i", "sine=f=330:r=48000:d=6"];
+  const both = ["-map", "1:v", "-map", "0:a", "-c:a", "aac"];
+  // On a clock of a millisecond, `late` of them after the sound and each off by up to `off` more.
+  const rounded = (fps, late, off) => [...both, "-vf", `settb=1/1000,setpts='N*1000/${fps}+${late}+${off}*sin(1.7*N)'`, "-enc_time_base", "1:1000", ...PASS()];
+  for (const [name, rate, per, input, output] of [
+    // Matroska puts AAC's lead in, 21 ms, before the picture.
+    ["24", "24", 1, tone, [...both, ...PASS()]],
+    ["23.976", "24000/1001", 1, tone, [...both, ...PASS()]],
+    ["60, off by 2 ms", "60", 1, tone, rounded(60, 7, 1.9)],
+    ["30, off by 2 ms", "30", 1, tone, rounded(30, 17, 1.9)],
+    // Two frames of the video for each of the file.
+    ["120", "120", 2, tone, rounded(120, 0, 0.4)],
+  ]) {
+    const n = 5 * Math.round(rate.split("/").reduce((a, b) => a / b));
+    const file = paintedVideo(path.join(dir, `numbers-${name.replace(/[^0-9]+/g, "-")}.mkv`), { rate, n, paint, input, output });
+    const shots = [{ n: 1, start: 0, end: 6, cut: "start", fade: 0, windows: { "16:9": { mode: "full" } } }];
+    const seen = await windowFrames(file, { shots, key: "16:9", place: "320x180" });
+    const numbers = Array.from({ length: seen.count }, (_, k) => Array.from({ length: 16 }, (_, b) => (seen.at(k, b * 20 + 10, 90)[0] > 120 ? 2 ** b : 0)).reduce((a, b) => a + b));
+    const shown = numbers.slice(numbers.lastIndexOf(numbers[0]), numbers.indexOf(numbers[numbers.length - 1]) + 1);
+    const steps = shown.slice(1).map((v, i) => v - shown[i]);
+    assert.ok(numbers[0] < per && shown[shown.length - 1] >= n - per, `${name}: from frame ${numbers[0]} to ${shown[shown.length - 1]} of ${n}`);
+    assert.deepEqual(steps.filter((v) => v !== per), [], `${name} fps: frames left out or shown again among ${numbers.length}`);
   }
 });
 

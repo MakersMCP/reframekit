@@ -763,17 +763,19 @@ async function reframed(video, options) {
     let seen = [];
     // The list of the picture's packets, made once, where something first asks
     // for it. The key frames in it spare a long shot readings (things.js
-    // sampled()), and a list that fails leaves only them unknown.
+    // sampled()). Where the run can do without, a list that fails leaves only
+    // what it was asked for unknown.
     let listed = null;
     const packets = () => (listed = listed || packetTimes(info, video));
-    const keyTimes = async () => {
+    const ifListed = async (what) => {
       try {
-        return (await packets()).keys;
+        return (await packets())[what];
       } catch (err) {
         if (!err.unlisted) throw err;
         return null;
       }
     };
+    const keyTimes = () => ifListed("keys");
     if (given) {
       ({ picture, shots, cover } = given);
       if (options.cover !== undefined) cover = r3(Math.max(span.from, Math.min(span.to, options.cover)));
@@ -848,13 +850,7 @@ async function reframed(video, options) {
     // When each frame is shown, where some may stand for longer than others:
     // the pages show the one on show at their second, not the next (ffmpeg.js
     // onShow()). A list that fails leaves them the next.
-    if (!times && (v.variable || v.fps < 1 / STANDS)) {
-      try {
-        ({ times } = await packets());
-      } catch (err) {
-        if (!err.unlisted) throw err;
-      }
-    }
+    if (!times && (v.variable || v.fps < 1 / STANDS)) times = await ifListed("times");
     log("Drawing sheet.png");
     const title = (room) => sheetTitle(path.basename(video), v, span.to - span.from, shots.length, room);
     const sheets = await drawSheets({ info, picture, shots, shapes, work, title, held: held ? held.from : null, times });
@@ -957,8 +953,11 @@ async function reframed(video, options) {
 
     const fps = outputRate(v, options.fps);
     const lufs = options.lufs === undefined ? -14 : options.lufs;
-    // When each frame of the video is shown, where a window has to know.
+    // When each frame of the video is shown, for the files' places and for a
+    // window that moves, which has to know it also where only reading the
+    // frames themselves tells (ffmpeg.js frameTimes()).
     if (!times && mode !== "fit" && Object.keys(shapes).some((key) => changes(shots, key))) times = await frameTimes(info, video, await packets());
+    if (!times) times = await ifListed("times");
     // From here to the files' entries the times are those of the files, which
     // begin at 0 where a part begins (part.js): onVideo() gives the video's again.
     const limits = [options.seconds, ...(options.trim !== false ? places.map((p) => p.limits && p.limits.seconds && p.limits.seconds.max) : [])].filter((s) => s > 0);

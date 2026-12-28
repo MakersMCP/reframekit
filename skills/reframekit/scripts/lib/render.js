@@ -128,12 +128,40 @@ function fitSize(picture, place) {
   return { width: Math.max(2, even(picture.w * s)), height: Math.max(2, even(picture.h * s)) };
 }
 
+// The seconds the picture is moved by so that each of its frames, at `times`,
+// comes clearly nearest to one place of the file: a quarter of a place at most,
+// and 0 where they do already. A video whose picture starts about half a place
+// after its sound has every frame on the border between two of them, as one at
+// 24 frames in Matroska has, where the sound begins 21 ms before the picture.
+// Its times are whole milliseconds, so one frame went to the place before it
+// and the next one to the place after, and a third of the film was left out for
+// frames shown twice. `per` is how many of the video's frames a place has, or
+// how often its frames stand alike to the places. Uneven times stand to them
+// in no way, and stay.
+function nudgeOf(times, fps) {
+  if (!times || !times.length) return 0;
+  for (let per = 1; per <= 8; per++) {
+    let [x, y] = [0, 0];
+    // The angle is 0 on a border.
+    for (const t of times) {
+      const angle = 2 * Math.PI * per * (t * fps - 0.5);
+      x += Math.cos(angle);
+      y += Math.sin(angle);
+    }
+    if (Math.hypot(x, y) < 0.5 * times.length) continue;
+    const off = Math.atan2(y, x) / (2 * Math.PI);
+    // On the border itself a frame goes to the place after it, as fps has it.
+    return Math.abs(off) < 0.25 ? ((off > -1e-4 ? 0.25 : -0.25) - off) / (per * fps) : 0;
+  }
+  return 0;
+}
+
 // The moment of the video that frame k of a file shows, asked for one k after
 // another. ffmpeg's fps filter puts each frame of the video at the nearest
-// place in the file, round(t * fps), and the last one put at a place or
-// before it is shown there; before the first, the first is. `times` are the
-// frames' own (ffmpeg.js frameTimes()). Without them, as for a video that
-// states none, a frame of the file shows its own moment.
+// place in the file, round(t * fps) after nudgeOf() has moved them, and the last
+// one put at a place or before it is shown there; before the first, the first
+// is. `times` are the frames' own (ffmpeg.js frameTimes()). Without them, as for
+// a video that states none, a frame of the file shows its own moment.
 //
 // Each comes back as { shown, at }: which shot a frame is of goes by the
 // frame of the video it shows, `shown`, and where the window is by `at`. The
@@ -141,12 +169,13 @@ function fitSize(picture, place) {
 // window goes on with what it is on and does not tremble round it. Where a
 // frame stands (ffmpeg.js STANDS), as in a recording of a screen, the window
 // goes by the file's own time, to its `end`.
-function shownTimes(times, fps, end) {
+function shownTimes(times, fps, end, nudge = 0) {
   if (!times || !times.length) return (k) => ({ shown: k / fps, at: k / fps });
+  const place = (t) => Math.round((t + nudge) * fps + 1e-6);
   let i = 0;
   return (k) => {
-    if (Math.round(times[i] * fps + 1e-6) > k) i = 0;
-    while (i + 1 < times.length && Math.round(times[i + 1] * fps + 1e-6) <= k) i++;
+    if (place(times[i]) > k) i = 0;
+    while (i + 1 < times.length && place(times[i + 1]) <= k) i++;
     const shown = times[i];
     // The first frame is on show before its own time as well.
     const lead = !i && k / fps < shown;
@@ -201,10 +230,10 @@ function commandFile(name, fps) {
 // of the file at most from where the path has it. It is drawn with a color
 // for every pixel (yuv444p) for that, as only there a crop can start on an
 // odd one: on even ones a slow move still went in steps of two pixels.
-function cropCommands(shots, key, { fps, end, times = null, picture, width, height, file = "window.cmd", second = "window-b.cmd" }) {
+function cropCommands(shots, key, { fps, end, times = null, nudge = 0, picture, width, height, file = "window.cmd", second = "window-b.cmd" }) {
   const where = windowPath(shots, key, { fps, picture });
   const slack = slackAt(fps);
-  const moment = shownTimes(times, fps, end);
+  const moment = shownTimes(times, fps, end, nudge);
   const frames = Math.ceil(end * fps - 1e-6);
   const wins = [];
   const moves = [false, false, false];
@@ -295,9 +324,9 @@ const sumOf = (terms) => (terms.length < 3 ? terms.join("+") : `(${sumOf(terms.s
 // padded, from half a frame before the first frame that shows one so to half
 // a frame before the first that does not. A switch inside a cut's fade
 // happens halfway through it.
-function padExpression(shots, key, { fps, end, times = null }) {
+function padExpression(shots, key, { fps, end, times = null, nudge = 0 }) {
   const slack = slackAt(fps);
-  const moment = shownTimes(times, fps, end);
+  const moment = shownTimes(times, fps, end, nudge);
   const frames = Math.ceil(end * fps - 1e-6);
   const spans = [];
   let open = false;
@@ -347,7 +376,9 @@ function videoGraph(job, ctx) {
   // first's (ffmpeg.js); an interlaced picture field by field, before it
   // is deinterlaced.
   const interlaced = /^(tt|bb|tb|bt)$/.test(v.fieldOrder);
-  const prep = info.cut ? partFrames(info) : [`setpts=PTS-${fromOrigin(info)}/TB`];
+  // The frames of a part come to their places as they are (part.js zeroOf()).
+  const nudge = info.cut ? 0 : nudgeOf(ctx.times, rateValue(fps));
+  const prep = info.cut ? partFrames(info) : [`setpts=PTS-${(Number(fromOrigin(info)) - nudge).toFixed(6)}/TB`];
   prep.push(shownPicture(info, `:flags=lanczos${interlaced ? ":interl=-1" : ""}`));
   if (interlaced) prep.push("bwdif=mode=send_frame:parity=auto:deint=interlaced");
   // A picture that starts after the sound starts on its first frame,
@@ -357,7 +388,9 @@ function videoGraph(job, ctx) {
   // So does the last frame of a part, where it stands to the part's end.
   const hold = info.cut ? info.duration : job.hold;
   if (hold > 0) prep.push(`tpad=stop_mode=clone:stop_duration=${hold.toFixed(4)}`);
-  if (trim || info.cut) prep.push(`trim=end=${(trim ? trim.end : info.duration).toFixed(4)}`);
+  // An end on a shot change goes to its place with that shot's first frame.
+  const end = trim ? trim.end + (trim.atCut && trim.before === undefined ? nudge : 0) : info.duration;
+  if (trim || info.cut) prep.push(`trim=end=${end.toFixed(4)}`);
   // The last scale also turns the colors into BT.709 in TV range, which
   // every output is tagged with, when the source stores them another way
   // (ffmpeg.js colorOf()). One that does so and does not say it is said to:
@@ -424,7 +457,7 @@ function videoGraph(job, ctx) {
     return { graph: parts.join(";"), commands: null };
   }
   const padded = modes.has("pad");
-  const when = { fps: rateValue(fps), end: trim ? trim.end : info.duration, times: ctx.times || null };
+  const when = { fps: rateValue(fps), end: trim ? trim.end : info.duration, times: ctx.times || null, nudge };
   const crops = following ? cropCommands(shots, key, { ...when, picture, width: OW, height: OH, file: job.cmdFile, second: job.cmdFile.replace(/\.cmd$/, "-b.cmd") }) : null;
   // The window, which a smaller one in crop.json zooms into. When a
   // command gives it another size, ffmpeg 4.4's crop sets the size of the
@@ -885,4 +918,4 @@ function jobsFor(places, ctx) {
   return jobs;
 }
 
-module.exports = { outputRate, rateText, rateValue, trimFor, fitSize, shownTimes, cropCommands, fineCrops, padExpression, videoGraph, audioGraph, loudnormInput, dynamicWhy, measureLoudness, loudnessOf, encodeSound, sizeLimit, encodeJob, jobsFor, windowOf, bytesText };
+module.exports = { outputRate, rateText, rateValue, trimFor, fitSize, nudgeOf, shownTimes, cropCommands, fineCrops, padExpression, videoGraph, audioGraph, loudnormInput, dynamicWhy, measureLoudness, loudnessOf, encodeSound, sizeLimit, encodeJob, jobsFor, windowOf, bytesText };
