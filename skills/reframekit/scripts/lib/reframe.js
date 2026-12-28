@@ -22,7 +22,7 @@ const { cutText } = require("./mp4");
 const { hold } = require("./media");
 const { formatsJson, formatsMarkdown, planMarkdown, nextParams, madeBefore, resizedText } = require("./report");
 const { parsePlaces, placeFor, sized, PLACES } = require("./places");
-const { askedPart, plannedPart, partWanted, partIn, partWords, spanOf, cropOfPart, partShown, onFilesClock, backAt } = require("./part");
+const { askedPart, plannedPart, partWanted, partIn, partWords, timeWords, spanOf, cropOfPart, partShown, onFilesClock, backAt } = require("./part");
 const { slug, defaultOut, digestOf, handMade, planBehind, claim, wayTo, sweep, undoneNotes, openStage, wayIn, sure, NEW, finishStage, drop, turn, printOf, printOfBytes, readGiven, sizeOf, folded, pathFrom, fromStart, SHEET, LOOKS, WHY, LINK } = require("./folder");
 const version = require("./version");
 const { parsed, whereItBreaks, toJson } = require("./json");
@@ -714,6 +714,10 @@ async function reframed(video, options) {
       info = { ...info, part };
       times = await frameTimes(info, video);
       info.part = partShown(part, times, info.video.fps);
+      // The sound can begin before the picture, and a part that ends by then
+      // has nothing to show.
+      const begins = times ? times[0] : info.startsGiven ? info.video.startTime - info.origin : 0;
+      if (info.part.last === undefined && begins > part.to - 0.1) throw new Error(`${partWords(part)} has no picture: the video's begins at ${timeWords(begins)}, with sound alone before it. Give a part that reaches past that`);
       // The index can state more than the picture and the sound have. A part
       // that begins past both, or right before their end, is refused as one at
       // the video's end is, and the files of any other end where the media does.

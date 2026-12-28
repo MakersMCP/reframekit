@@ -57,11 +57,13 @@ function framesOf(file) {
     return { number, flash: at(300, 32) > 180, light: at(10, 170) };
   });
 }
-// When each frame of a video is shown, from its beginning.
+// When each frame of a video is shown, from its beginning. Asked for as JSON:
+// ffprobe 4.4's plain lines have an empty one after a frame that carries the
+// encoder's note.
 function shownAt(file) {
-  const said = (what) => spawnSync("ffprobe", ["-v", "error", "-select_streams", "v:0", "-show_entries", what, "-of", "csv=p=0", file], { encoding: "utf8" }).stdout.trim().split("\n").map((line) => Number(line.split(",")[0]));
-  const [start] = said("format=start_time");
-  return said("frame=best_effort_timestamp_time").map((t) => t - start);
+  const said = (what) => JSON.parse(spawnSync("ffprobe", ["-v", "error", "-select_streams", "v:0", "-show_entries", what, "-of", "json", file], { encoding: "utf8", maxBuffer: 1 << 28 }).stdout);
+  const start = Number(said("format=start_time").format.start_time);
+  return said("frame=best_effort_timestamp_time").frames.map((f) => Number(f.best_effort_timestamp_time) - start);
 }
 const samplesOf = (file) => {
   const { stdout } = spawnSync("ffmpeg", ["-v", "error", "-i", file, "-map", "0:a:0", "-ac", "1", "-ar", "48000", "-f", "f32le", "-"], { maxBuffer: 1 << 28 });
@@ -166,6 +168,26 @@ test("where the sound begins later than the picture a part has it where the vide
   said(cli([file, "--from", "8", "--to", "13", "--mode", "fit", "--for", "square", "--out", out]));
   const [tone] = tonesIn(path.join(out, "square.mp4"));
   assert.ok(Math.abs(tone - 3.3) < 0.03, `the tone of 10 s, 1.3 s late, is at ${tone}`);
+});
+
+// Such a part ended with "has no frame ffmpeg could decode", as a broken file does.
+test("a part that ends before the picture begins, in a video whose sound comes first, is refused with the second the picture begins at", () => {
+  for (const ext of ["mp4", "mkv"]) {
+    const file = other("late-picture", ext, (source) => ["-itsoffset", "3", "-i", source, "-i", source, "-map", "0:v", "-map", "1:a", "-t", "12", "-c", "copy"]);
+    for (const [part, words] of [[["--to", "2"], "0.00 s to 2.00 s"], [["--from", "1", "--to", "2.9"], "1.00 s to 2.90 s"]]) {
+      const out = outDir(`late-picture-${ext}`);
+      const r = cli([file, ...part, "--plan", "--for", "square", "--out", out]);
+      assert.equal(r.status, 1, r.stdout);
+      assert.match(r.stderr, new RegExp(`the part from ${words} has no picture: the video's begins at 3\\.0\\d s, with sound alone before it\\. Give a part that reaches past that\n`), r.stderr);
+      assert.ok(!fs.existsSync(out));
+    }
+    // One that reaches past it begins with the frame the picture begins with.
+    const out = outDir(`late-reached-${ext}`);
+    said(cli([file, "--from", "2", "--to", "4", "--mode", "fit", "--for", "square", "--out", out]));
+    const frames = framesOf(path.join(out, "square.mp4"));
+    assert.equal(frames[0].number, 0);
+    assert.equal(frames.at(-1).number, 29);
+  }
 });
 
 test("a part has its sound in a Matroska file that holds the sound seconds ahead of its picture", () => {
