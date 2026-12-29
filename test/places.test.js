@@ -30,7 +30,7 @@ test("all stands for the eight places it stood for before the shops came in, sho
   assert.deepEqual(names("all"), ["tiktok", "reels", "shorts", "youtube", "x", "linkedin", "feed", "square"]);
   assert.deepEqual(names("shops"), ["etsy", "shopify", "ebay", "google-shopping", "amazon", "trendyol", "tiktok-shop"]);
   assert.deepEqual(names("etsy,shops"), ["etsy", "shopify", "ebay", "google-shopping", "amazon", "trendyol", "tiktok-shop"]);
-  assert.deepEqual([...SOCIAL, "pinterest", ...SHOPS, ...PREVIEWS], NAMES);
+  assert.deepEqual([...SOCIAL, "pinterest", ...SHOPS, "readme", ...PREVIEWS], NAMES);
   for (const name of NAMES) assert.equal(names(name)[0], name);
   assert.throws(() => parsePlaces("etzy"), /It takes tiktok, .*etsy, .*tiktok-shop, .*appstore-mac, all, shops, or a size/);
   assert.throws(() => parsePlaces("all,shops"), /at most 12 places in one run, not 15/);

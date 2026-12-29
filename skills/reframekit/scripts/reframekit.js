@@ -10,7 +10,7 @@ const { askedPart, partWords, timeWords } = require("./lib/part");
 
 const USAGE = `Usage: reframekit <video> [options]
        reframekit <video> --plan [options]
-       reframekit check <folder|formats.json|file.mp4> [options]
+       reframekit check <folder|formats.json|file.mp4|file.gif> [options]
        reframekit --params - | --params-once <file> | --params <file>
 
 Turns one finished video into the version each place takes: 9:16 for
@@ -24,6 +24,9 @@ sheet.png (every window on its frames), formats.json and FORMATS.md. With
 focus the windows follow the thing pointed at instead: a ball, a person, a
 product, a corner.
 
+With --for readme it makes a GIF instead, for the README of a repository: as
+wide and as smooth as the megabytes asked for allow, letters kept sharp.
+
 Options:
   --for <places>     any of tiktok, reels, shorts, youtube, x, linkedin,
                      feed, square, or all of these (the default); the shops
@@ -34,7 +37,8 @@ Options:
                      1080x1350, comma separated, 12 at most. etsy, shopify,
                      ebay and amazon keep the video's shape, and so do x and
                      linkedin where it is not wider than high: give
-                     1920x1080 for a wide file of such a video
+                     1920x1080 for a wide file of such a video. readme,
+                     alone, makes a GIF
   --mode <mode>      follow (default), center, pad (the whole picture on a
                      blurred copy or a color) or fit (keep the picture's
                      shape, only fit each place's limits)
@@ -65,21 +69,34 @@ Options:
                      video's own beginning too
   --seconds <time>   keep at most this long in every file, cut at a shot
                      change, e.g. 30 or 1:30
-  --no-trim          never cut a file to a place's length; say it is over
+  --no-trim          never cut a file to a place's length; say it is over.
+                     A GIF is cut to a minute without it, and may have 3
   --lufs <n>         loudness target, -40 to -5 (default: -14)
   --fps <n>          frame rate of the files, 10 to 60 (default: the
                      video's, kept between 23 and 60); an app preview's is
-                     30 at most
+                     30 at most. Of a GIF: the most frames a second it has,
+                     5 to 50 (default: 25), as its size allows
   --cover <time>     the moment the covers show (default: picked, and
                      5 seconds into an app preview)
-  --out <dir>        where to save (default: ./reframekit-<video name>,
-                     with the part's times, as -12m30s-13m15s). A
-                     folder of an earlier run of the same video is used
-                     again: the files this run makes are replaced, the
-                     other places' files kept, and a crop.json edited by
-                     hand is only rendered with --crop, never planned over
+  --mb <n>           of a GIF: the most megabytes it may weigh, 0.5 to 10
+                     (default: 5)
+  --area <place>     of a GIF: the part of the picture it shows, in the
+                     video's pixels, its left and top edge and then its
+                     size, such as '700,60 2080x1580' (default: all of it)
+  --waits <time>     of a GIF: the most seconds a wait in the recording
+                     stays, where nothing or next to nothing changes, 0.3
+                     to 30 (default: all of them)
+  --out <dir>        where to save (default: ./reframekit-<video name>, or
+                     ./reframekit-gif-<video name> for a GIF, with the
+                     part's times, as -12m30s-13m15s). A folder of an
+                     earlier run of the same video is used again: the files
+                     this run makes are replaced, the other places' files
+                     kept, and a crop.json edited by hand is only rendered
+                     with --crop, never planned over
   --plan             only plan: crop.json, sheet.png, look.png and
-                     FORMATS.md, no MP4
+                     FORMATS.md, no MP4. Of a GIF: sheet.png with moments
+                     of the video, to choose --from and --to by, and
+                     look.png with a ruler, to choose --area by
   --json             print formats.json (or crop.json, or check.json)
   --dry-run          check the arguments and the folder, and say what would
                      be made or why the run would stop, without reading
@@ -89,7 +106,8 @@ Options:
 
 Check options:
   --for <places>     the places to check a lone MP4 against (default: the
-                     places of its shape); with a folder, only these
+                     places of its shape; a GIF's is readme); with a folder,
+                     only these
   --captions <file>  an ASS, SRT or WebVTT file burned into the video: its
                      timing is checked, and an ASS file's text against
                      each 9:16 place's safe area
@@ -109,10 +127,10 @@ Its members are command (reframe, the default, or check), video, target
 (what check measures), plan (true or false) and each option by its
 flag's name without the two dashes, as {"video": "film.mp4", "for":
 "tiktok,square", "lufs": -16}: for takes a text or a list of places,
-from, to, seconds, cover, lufs, fps, close and steady a text or a number,
-look those or a list, and a switch true or false. On the command line -- ends
-the options: the word after it is the video, or what check measures, also
-one whose name starts with a dash.
+from, to, seconds, cover, lufs, fps, close, steady, mb and waits a text or a
+number, look those or a list, and a switch true or false. On the command line
+-- ends the options: the word after it is the video, or what check measures,
+also one whose name starts with a dash.
 
 focus is a member of the parameters only: a point, or a list of up to 40,
 each {"at": 2, "x": 1400, "y": 620}, a second of the video and a place in
@@ -130,14 +148,14 @@ Needs Node 22 or newer and ffmpeg 4.4 or newer in a build made with
 
 // Each option by its flag's name without the two dashes, as the parameters
 // of --params name it too (see lib/params.js).
-const VALUED_NAMES = ["for", "mode", "pad", "brand", "crop", "cuts", "steps", "close", "steady", "look", "from", "to", "seconds", "lufs", "fps", "cover", "out", "captions"];
+const VALUED_NAMES = ["for", "mode", "pad", "brand", "crop", "cuts", "steps", "close", "steady", "look", "from", "to", "seconds", "lufs", "fps", "cover", "mb", "area", "waits", "out", "captions"];
 const SWITCH_NAMES = ["plan", "json", "dry-run", "no-trim"];
 const VALUED = new Set(VALUED_NAMES.map((n) => `--${n}`));
 const SWITCHES = new Set(SWITCH_NAMES.map((n) => `--${n}`));
 // The options whose value the parameters may give as a JSON number too: a
-// time as seconds, the loudness, the frame rate and the window's lines as
-// that number.
-const NUMBERS = new Set(["from", "to", "seconds", "cover", "lufs", "fps", "close", "steady"]);
+// time as seconds, the loudness, the frame rate, the window's lines and a
+// GIF's megabytes as that number.
+const NUMBERS = new Set(["from", "to", "seconds", "cover", "lufs", "fps", "close", "steady", "mb", "waits"]);
 const MODES = ["follow", "center", "pad", "fit"];
 const COMMANDS = ["reframe", "check"];
 // The longest path a value may give: no file's path is longer, as Linux's
@@ -178,6 +196,7 @@ function parseTime(name, value) {
 const { UNPRINTABLE, escaped, terminal } = require("./lib/text");
 const { toJson } = require("./lib/json");
 const { readFocus, readClose, readSteady, readLook, asGiven, focusWords, pageWords, howWords, names } = require("./lib/focus");
+const { gifOptions } = require("./lib/readme");
 
 // What a character of UNPRINTABLE is, in the words makersmcp says it in.
 const kindOf = (c) => (/[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/.test(c) ? "a bidi control" : /[\u{e0000}-\u{e007f}]/u.test(c) ? "a tag character" : /\p{Cs}/u.test(c) ? "a lone half of a surrogate pair" : "a line break or a control character");
@@ -333,7 +352,7 @@ function takeChecks(options) {
     // reframekit-<name> in the folder it runs in, or reframekit-<name>-2
     // to -50 where that holds another video's run (lib/reframe.js
     // pickFolder()).
-    const name = require("./lib/folder").defaultOut(options.video, askedPart(options));
+    const name = require("./lib/folder").defaultOut(options.video, askedPart(options), options.places.some((p) => p.gif));
     const size = pathSize(path.resolve(name)) + "-50".length;
     if (size > OUT_MOST) throw new Error(`The folder by default, ${cut(name)}, would be up to ${size} bytes as a whole path in the folder reframekit runs in, past the ${OUT_MOST} bytes reframekit takes for the folder it writes in, so that what it makes in it, up to ${OUT_ROOM} bytes more, stays within the ${PATH_MOST} bytes a path may have. Give a folder with --out.`);
   }
@@ -541,12 +560,13 @@ function build(r) {
   if (raw.fps !== undefined) {
     const m = typeof raw.fps === "number" ? null : /^(\d+(?:\.\d+)?)(?:\/(\d+(?:\.\d+)?))?$/.exec(raw.fps.trim());
     options.fps = typeof raw.fps === "number" ? raw.fps : m ? Number(m[1]) / (m[2] ? Number(m[2]) : 1) : NaN;
-    if (!(options.fps >= 10 && options.fps <= 60)) throw new Error("--fps takes 10 to 60, such as 30, 29.97 or 30000/1001");
+    if (!options.places.some((p) => p.gif) && !(options.fps >= 10 && options.fps <= 60)) throw new Error("--fps takes 10 to 60, such as 30, 29.97 or 30000/1001");
   }
   if (raw.cover !== undefined) {
     options.cover = parseTime("--cover", raw.cover);
     if (options.cover > 43200) throw new Error("--cover takes a moment of the video, in seconds");
   }
+  gifOptions(options, raw, parseTime);
   printable(options);
   fitsAsGiven(options);
   return options;
@@ -625,6 +645,29 @@ function dryRunPlan(options) {
     refused = refused || err.message;
   }
   if (refused && from !== options) refused = refused.split(crop).join(options.crop);
+  const gif = options.places.some((p) => p.gif);
+  const range = args && args.part ? { from: args.part.from, to: args.part.to } : {};
+  if (gif) {
+    return {
+      ok: !refused,
+      dryRun: true,
+      command: options.plan ? "plan" : "reframe",
+      video: options.video,
+      exists: fs.existsSync(options.video),
+      out,
+      refused: refused && escaped(refused),
+      notes: notes.map(escaped),
+      places: [{ name: "readme", gif: true, bytes: options.mb * 1e6 }],
+      mb: options.mb,
+      area: options.area ? [options.area.x, options.area.y, options.area.w, options.area.h] : null,
+      waits: options.waits ?? null,
+      ...range,
+      seconds: options.seconds ?? null,
+      trim: options.trim,
+      fps: options.fps ?? null,
+      ...(options.look ? { look: options.look } : {}),
+    };
+  }
   return {
     ok: !refused,
     dryRun: true,
@@ -638,7 +681,7 @@ function dryRunPlan(options) {
     pad: options.pad || (options.brand ? "brand" : "blur"),
     places: options.places.map((p) => ({ name: p.name, width: p.width, height: p.height, ...(p.width ? {} : { shape: shapeWords(p) }), ...(p.upright ? { upright: "the video's shape" } : {}), ...lengthOf(p), bytes: p.limits && p.limits.bytes ? p.limits.bytes.max || null : null })),
     // The part of the video, null for the end that is the video's own.
-    ...(args && args.part ? { from: args.part.from, to: args.part.to } : {}),
+    ...range,
     seconds: options.seconds ?? null,
     trim: options.trim,
     lufs: options.lufs ?? -14,
@@ -665,6 +708,11 @@ function dryRunText(d) {
   const lines = [];
   if (d.command === "check") {
     lines.push(`reframekit would check ${d.target}${d.places ? ` against ${d.places.join(", ")}` : ""}${d.captions ? `, with ${d.captions}` : ""}, and write CHECK.md to ${d.out}.`);
+  } else if (d.mb) {
+    const { areaText } = require("./lib/gifreport");
+    lines.push(`reframekit would ${d.command === "plan" ? "plan a GIF" : "make a GIF"} of ${d.video} in ${d.out} (${d.command === "plan" ? "" : "readme.gif, "}sheet.png, look.png, formats.json and FORMATS.md):`);
+    lines.push(`  ${d.area ? `${areaText(d.area)} of its picture` : "its whole picture"}, at most ${d.mb} MB${d.fps ? ` and ${d.fps} frames a second` : ""}, ${d.seconds ? `at most ${d.seconds} s` : d.trim ? "cut to a minute" : "up to 3 minutes"}${d.waits ? `, waits longer than ${d.waits} s cut to that` : ""}`);
+    if (d.from !== undefined) lines.push(`  ${d.to === null ? `the part from ${timeWords(d.from)} on` : partWords(d)}`);
   } else {
     const looks = d.look || (d.mode === "follow" && !d.crop) ? ", look.png" : "";
     lines.push(`reframekit would ${d.command === "plan" ? "plan" : "reframe"} ${d.video} in ${d.out}${d.command === "plan" ? ` (crop.json, sheet.png${looks}${d.focus ? ", followed.png" : ""} and FORMATS.md)` : ""}:`);
@@ -711,6 +759,7 @@ function shotRuns(shots, key) {
 }
 
 function summary(result) {
+  if (result.gif) return terminal(require("./lib/gifreport").summaryLines(result, (name) => readable(path.join(result.dir, name))));
   const lines = [];
   if (result.plan) {
     const c = result.crop;
@@ -938,7 +987,7 @@ async function main() {
     };
     const result = await reframe(options.video, { ...options, log, putBack: told, program: program(), mode: options.crop && options.mode !== "fit" ? undefined : options.mode });
     done = true;
-    process.stdout.write(options.json ? toJson(result.plan ? result.crop : result.formats, 2) + "\n" : summary(result) + "\n");
+    process.stdout.write(options.json ? toJson(result.plan && !result.gif ? result.crop : result.formats, 2) + "\n" : summary(result) + "\n");
   } catch (err) {
     // A signal that came while ffmpeg or ffprobe ran, a run spawnSync
     // made too, is heard first (turn()), and one that may have stopped

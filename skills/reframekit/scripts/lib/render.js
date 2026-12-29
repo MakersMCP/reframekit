@@ -432,12 +432,12 @@ function putTable(work, kind) {
   if (!fs.existsSync(file)) fs.writeFileSync(file, tableOf(kind), NEW);
 }
 
-// The picture part of a run's filter graph, ending in [v].
-function videoGraph(job, ctx) {
-  const { info, picture, shots, pad, work } = ctx;
+// The first filters of a run's graph: the frames of the video at the places a
+// file has for them, from its beginning to its end.
+function placedFrames(job, ctx) {
+  const { info } = ctx;
   const v = info.video;
-  const { key, width: OW, height: OH, mode, trim, fps } = job;
-  const parts = [];
+  const { trim, fps } = job;
   // Its times from the video's origin, as every run that reads it counts,
   // and every frame at the size it is shown, square pixels made of ones
   // that are not, and a frame of another size or format scaled to the
@@ -462,6 +462,28 @@ function videoGraph(job, ctx) {
   // An end on a shot change goes to its place with that shot's first frame.
   const end = trim ? trim.end + (trim.atCut && trim.before === undefined ? nudge : 0) : info.duration;
   if (trim || info.cut) prep.push(`trim=end=${end.toFixed(4)}`);
+  return prep;
+}
+
+// The black bars round a picture, or what lies round a part of it, cut away.
+const cutTo = (picture, v) => (picture.x || picture.y || picture.w !== v.displayWidth || picture.h !== v.displayHeight ? `crop=${picture.w}:${picture.h}:${picture.x}:${picture.y},` : "");
+
+// The graph of a GIF's frames, ending in [v]: red, green and blue, a byte each,
+// `width` by `height`, with the colors as the files have them (hdr.js for HDR).
+function frameGraph({ width, height, ...job }, ctx) {
+  const { info, picture, work } = ctx;
+  const stored = colorOf(info.video);
+  if (stored.hdr) putTable(work, stored.hdr);
+  return `[0:${info.video.index}]${placedFrames(job, ctx).join(",")},${cutTo(picture, info.video)}scale=${width}:${height}:flags=lanczos+accurate_rnd+full_chroma_int${colorIn(stored)}${stored.hdr ? `,${toPlain(stored.hdr)}` : ""},format=rgb24[v]`;
+}
+
+// The picture part of a run's filter graph, ending in [v].
+function videoGraph(job, ctx) {
+  const { info, picture, shots, pad, work } = ctx;
+  const v = info.video;
+  const { key, width: OW, height: OH, mode, trim, fps } = job;
+  const parts = [];
+  const prep = placedFrames(job, ctx);
   // The last scale also turns the colors into BT.709 in TV range, which
   // every output is tagged with, when the source stores them another way
   // (ffmpeg.js colorOf()). One that does so and does not say it is said to:
@@ -476,7 +498,7 @@ function videoGraph(job, ctx) {
   const color = asIs ? "" : `${colorIn(stored)}${plain}:out_color_matrix=bt709:out_range=tv`;
   if (asIs && !stored.named) prep.push("setparams=colorspace=bt709:range=tv");
   const scaleTo = (w, h, how = "") => `scale=${w}:${h}${how}:flags=lanczos${color && `+accurate_rnd${color}`}`;
-  const bars = picture.x || picture.y || picture.w !== v.displayWidth || picture.h !== v.displayHeight ? `crop=${picture.w}:${picture.h}:${picture.x}:${picture.y},` : "";
+  const bars = cutTo(picture, v);
   // Every file is tagged BT.709 in the graph itself: ffmpeg 8 takes a
   // frame's own tags over -color_primaries and -color_trc, and writes
   // them as unknown when the graph leaves them so.
@@ -529,7 +551,7 @@ function videoGraph(job, ctx) {
     return { graph: parts.join(";"), commands: null };
   }
   const padded = modes.has("pad");
-  const when = { fps: rateValue(fps), end: trim ? trim.end : info.duration, times: ctx.times || null, nudge };
+  const when = { fps: rateValue(fps), end: trim ? trim.end : info.duration, times: ctx.times || null, nudge: nudgeIn(ctx) };
   const crops = following ? cropCommands(shots, key, { ...when, picture, width: OW, height: OH, file: job.cmdFile, second: job.cmdFile.replace(/\.cmd$/, "-b.cmd") }) : null;
   // The window, which a smaller one in crop.json zooms into. When a
   // command gives it another size, ffmpeg 4.4's crop sets the size of the
@@ -1025,4 +1047,4 @@ function jobsFor(places, ctx, before = 0) {
   return jobs;
 }
 
-module.exports = { outputRate, rateText, rateValue, rateFor, byRate, trimFor, fitSize, nudgeOf, roomForLast, shownTimes, cropCommands, fineCrops, padExpression, videoGraph, audioGraph, loudnormInput, measureLoudness, loudnessOf, encodeSound, sizeLimit, encodeJob, jobsFor, windowOf, bytesText };
+module.exports = { outputRate, rateText, rateValue, rateFor, byRate, trimFor, fitSize, nudgeOf, roomForLast, shownTimes, cropCommands, fineCrops, padExpression, frameGraph, videoGraph, audioGraph, loudnormInput, measureLoudness, loudnessOf, encodeSound, sizeLimit, encodeJob, jobsFor, windowOf, bytesText };

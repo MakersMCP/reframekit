@@ -10,7 +10,9 @@
 //
 // look.png is for pointing: one frame of a shot, large, with a ruler in the
 // video's pixels and a number on each thing that moves, and followed.png
-// shows what focus followed, square by square (focus.js).
+// shows what focus followed, square by square (focus.js). For a GIF (readme.js)
+// the sheet is a page of moments, of the video for its plan and of the finished
+// file for a render.
 
 const { mustRun, openVideo, fromOrigin, seekTo, shownPicture, colorOf, colorIn, onShow } = require("./ffmpeg");
 const { canvas, png, bare, drawnName } = require("./draw");
@@ -142,10 +144,11 @@ function windowLabel(win) {
 // can draw it (draw.js drawnName()). A sheet of a video whose name they
 // cannot draw at all goes without it, and followed.png has the kit's there.
 // Where a sheet's title is longer than `room` pixels, its name loses its end,
-// "SPRING COLL...", and the size, the length and the shots stay.
+// "SPRING COLL...", and the size, the length and the shots stay, or what a sheet
+// has in their place.
 function sheetTitle(name, video, duration, shots, room = Infinity) {
   const size = `${video.displayWidth}X${video.displayHeight}`;
-  const titled = (called) => ["REFRAMEKIT", called, size, `${duration.toFixed(2)} S`, `${shots} SHOT${shots === 1 ? "" : "S"}`].filter(Boolean).join("  ");
+  const titled = (called) => ["REFRAMEKIT", called, size, `${duration.toFixed(2)} S`, typeof shots === "string" ? shots : `${shots} SHOT${shots === 1 ? "" : "S"}`].filter(Boolean).join("  ");
   const whole = drawnName(name);
   const over = titled(whole).length - lettersIn(room);
   if (over <= 0) return titled(whole);
@@ -312,6 +315,52 @@ async function drawSheets({ info, picture, shots: all, shapes, work, title, held
   return { pages, drawn: shots.length, note, many };
 }
 
+// ─── the sheet of a GIF ────────────────────────────────────────────────────
+
+// A page of moments, as large as fits a page that nothing has to shrink:
+// momentsLayout() says how large each picture of `n` is drawn, where a picture is
+// W by H, and drawMoments() draws them, `moments` being [{ label, pixels }] in
+// that size.
+const PAGE_LONG = 1540;
+const PAGE_HEAD = 84;
+const PAGE_EDGE = 20;
+const MOMENT_GAP = 12;
+const MOMENT_LABEL = 24;
+function momentsLayout(n, W, H) {
+  let best = null;
+  for (let across = 1; across <= n; across++) {
+    const down = Math.ceil(n / across);
+    const room = [(PAGE_LONG - 2 * PAGE_EDGE - (across - 1) * MOMENT_GAP) / across, (PAGE_LONG - PAGE_HEAD - PAGE_EDGE) / down - MOMENT_GAP - MOMENT_LABEL];
+    const k = Math.min(1, room[0] / W, room[1] / H);
+    if (k > 0 && (!best || k > best.k + 1e-9)) best = { across, down, k, w: Math.max(2, 2 * Math.floor((W * k) / 2)), h: Math.max(2, 2 * Math.floor((H * k) / 2)) };
+  }
+  return best;
+}
+
+function drawMoments({ file, title, words, moments, layout }) {
+  const { across, down, w, h } = layout;
+  // A cell is as wide as its label, where the picture is narrower.
+  const cell = Math.max(w, 12 * Math.max(...moments.map((m) => m.label.length)));
+  const width = Math.max(2 * PAGE_EDGE + across * cell + (across - 1) * MOMENT_GAP, 12 * words.length + 2 * PAGE_EDGE, 640);
+  const c = canvas(width, PAGE_HEAD + down * (h + MOMENT_LABEL + MOMENT_GAP) + PAGE_EDGE - MOMENT_GAP, INK.ground);
+  c.text(PAGE_EDGE, 16, cutTitle(title(width - 2 * PAGE_EDGE), width - 2 * PAGE_EDGE), INK.text, TITLE_SCALE);
+  c.text(PAGE_EDGE, 52, words, INK.dim, 2);
+  for (const [i, { label, pixels }] of moments.entries()) {
+    const x = PAGE_EDGE + (i % across) * (cell + MOMENT_GAP);
+    const y = PAGE_HEAD + Math.floor(i / across) * (h + MOMENT_LABEL + MOMENT_GAP);
+    if (pixels) c.blit(pixels, w, h, x, y);
+    else c.rect(x, y, w, h, INK.panel);
+    c.text(x, y + h + 5, pixels ? label : `${label} NO PICTURE`, INK.text, 2);
+  }
+  return { file, png: png(c, { Software: "reframekit" }) };
+}
+
+// The frames of a video at `times` for such a page, `part` the part of the
+// picture they show.
+async function framesAt({ info, times, shown = null, w, h, work, page, part }) {
+  return grabAll(times, (t) => frameAt(info, onShow(shown, t), w, h, work, page, part), grabsAtOnce(info.video));
+}
+
 // ─── look.png ──────────────────────────────────────────────────────────────
 
 // A look page's picture is at most this long, as a page that is longer is
@@ -332,8 +381,10 @@ function rulerStep(k) {
 // with `from` the second its picture is read from where that is not `at`,
 // things { n, x, y, w, h } in the video's pixels, x and y the middle, and how
 // many smaller ones have no number. Each
-// comes back with its PNG. `held` as for the sheets.
-async function drawLooks({ info, pages, work, held = null }) {
+// comes back with its PNG. `held` as for the sheets. `parts` are parts of the
+// picture to draw a frame round, { x, y, w, h, dash }, and `words` what the page
+// says of them in place of the numbers.
+async function drawLooks({ info, pages, work, held = null, parts = [], words = null }) {
   const video = info.video;
   const W = video.displayWidth;
   const H = video.displayHeight;
@@ -350,9 +401,10 @@ async function drawLooks({ info, pages, work, held = null }) {
   const band = 28;
   return pages.map((page, i) => {
     const numbered = page.more ? `NUMBERED: THE ${page.things.length} LARGEST THAT MOVE. ${page.more} SMALLER ${page.more > 1 ? "ONES HAVE" : "ONE HAS"} NONE.` : "A NUMBER IS ON EACH THING THAT MOVES.";
-    const c = canvas(Math.max(left + w + 12, 640, page.more ? 12 * numbered.length + 24 : 0), top + band + h + 12, INK.ground);
+    const says = words || (page.things.length ? "THE RULER COUNTS THE VIDEO'S PIXELS." : "THE RULER COUNTS THE VIDEO'S PIXELS. NOTHING IS NUMBERED HERE.");
+    const c = canvas(Math.max(left + w + 12, 640, page.more ? 12 * numbered.length + 24 : 0, words ? 12 * words.length + 24 : 0), top + band + h + 12, INK.ground);
     c.text(12, 14, `SHOT ${page.shot.n} AT ${page.at.toFixed(2)} S (${page.shot.start.toFixed(2)} TO ${page.shot.end.toFixed(2)} S)`, INK.text, 3);
-    c.text(12, 48, page.things.length ? "THE RULER COUNTS THE VIDEO'S PIXELS." : "THE RULER COUNTS THE VIDEO'S PIXELS. NOTHING IS NUMBERED HERE.", INK.dim, 2);
+    c.text(12, 48, says, INK.dim, 2);
     if (page.things.length) c.text(12, 66, numbered, INK.dim, 2);
     const [px, py] = [left, top + band];
     if (got[i]) c.blit(got[i], w, h, px, py);
@@ -380,6 +432,7 @@ async function drawLooks({ info, pages, work, held = null }) {
       c.text(px - 12 - c.textWidth(label, 2), Math.min(y - 7, py + h - 15), label, INK.text, 2);
       if (at > 0 && at < H) for (const [dy, ink] of [[0, "#000000"], [1, "#ffffff"]]) c.rect(px, y + dy, w, 1, ink, 0.25);
     }
+    for (const [j, part] of parts.entries()) c.frame(px + part.x * k, py + part.y * k, part.w * k, part.h * k, COLORS[j % COLORS.length], { thick: 3, dash: part.dash ? 14 : 0 });
     // The things: a frame round each, and its number on a patch of the
     // frame's color beside it, where it covers the least of the other numbers
     // and of the things.
@@ -494,4 +547,4 @@ async function drawFollowed({ info, picture, seen, work, title }) {
   return { file, png: png(c, { Software: "reframekit" }) };
 }
 
-module.exports = { drawSheets, drawLooks, drawFollowed, sheetTitle, followedTitle, cutTitle, legendLines, momentsOf, rulerStep, windowLabel, COLORS };
+module.exports = { drawSheets, drawLooks, drawFollowed, momentsLayout, drawMoments, framesAt, sheetTitle, followedTitle, cutTitle, legendLines, momentsOf, rulerStep, windowLabel, COLORS };

@@ -17,6 +17,7 @@ const { SOURCES, placeFor, parsePlaces, SOCIAL, PLACES, sized, sizeWords, shapeO
 const { readCaptions, boxesFor, SLIMMEST } = require("./captions");
 const { slug, readJson, readText, marked, pathFrom, fromHere, real, apart, unwritable, wayTo, reportWritten, makeMissing, removeMade, hold: holdFolder, letGo, into, through, reach, halfChanged, turn, WHY, LINK, LINKED, isLink } = require("./folder");
 const { layoutOf, cutText, strayText, MOST } = require("./mp4");
+const { gifInfo } = require("./gifsize");
 const { hold } = require("./media");
 const { parsed, whereItBreaks, toJson } = require("./json");
 const { md } = require("./text");
@@ -46,10 +47,35 @@ function fastestSecond(times) {
 // formats.json written by hand can give one of a megabyte.
 const NAME_MOST = 255;
 
+// A GIF for a README. What its place takes is its size in bytes; that it goes
+// round without end, lasts a minute at most and has no picture a browser slows
+// down is what a demo there needs. `gif` is what gifInfo() says of it.
+const GIF_SECONDS = 61;
+function gifRows(place, gif, info) {
+  const rows = [];
+  const add = (name, status, expected, found, source = null) => rows.push({ name, status, expected, found, source });
+  if (!gif) {
+    const name = (info && info.formatName) || "unknown";
+    add("container", "fail", "GIF", /mp4|mov/.test(name) ? "MP4" : name);
+    return rows;
+  }
+  add("container", "pass", "GIF", "GIF");
+  if (!gif.whole) add("file", "fail", "the whole file", `ends inside of a picture, after ${gif.images} whole ${gif.images === 1 ? "one" : "ones"}`);
+  add("size", "info", "", `${gif.width}x${gif.height}`);
+  add("length", gif.seconds > GIF_SECONDS ? "warn" : "pass", "about a minute at most", secs(gif.seconds));
+  add("repeats", gif.loops ? "warn" : "pass", "without end", gif.loops ? `it plays ${gif.loops === 1 ? "once" : `${gif.loops} times`} and stops` : "without end");
+  if (gif.quick) add("pictures", "warn", "each on show for 0.02 s or longer", `${gif.quick} of ${gif.images} are shorter, and browsers show such a one for 0.1 s`);
+  const { bytes } = place.limits;
+  const own = info ? info.bytes : 0;
+  add("file size", own <= bytes.max ? "pass" : "fail", `${bytes.max / 1e6} MB at most`, size(own), bytes.source);
+  return rows;
+}
+
 // One file against one place. Returns [{ name, status, expected, found,
 // source }], status being pass, fail, warn or info.
-function checkFile(file, place, { info = null, layout = null } = {}) {
+function checkFile(file, place, { info = null, layout = null, gif } = {}) {
   const i = info || probe(file);
+  if (place.gif) return gifRows(place, gif === undefined ? gifInfo(file) : gif, i);
   const lay = layout || layoutOf(file);
   const L = place.limits || {};
   const rows = [];
@@ -577,7 +603,7 @@ async function checked(target, { places = null, captions = null, out = null, ver
     // An absolute path, so ffprobe never reads take:2.mp4 as a protocol.
     const info = await measureLength(probe(path.resolve(target), target, null, true), target);
     if (!info.video) throw new Error(`${target} has no video stream`);
-    const list = places || placesForShape(info.video.displayWidth, info.video.displayHeight);
+    const list = places || (info.formatName === "gif" ? [placeFor("readme")] : placesForShape(info.video.displayWidth, info.video.displayHeight));
     if (!list.length) files.push({ file: target, place: { name: "general", label: "General", width: info.video.displayWidth, height: info.video.displayHeight, limits: {}, custom: true } });
     for (const place of list) files.push({ file: target, place });
   }
@@ -600,7 +626,9 @@ async function checked(target, { places = null, captions = null, out = null, ver
       let held = null;
       try {
         held = formats ? hold(file) : null;
-        infos.set(file, { info: await read(probe(path.resolve(file), file, held, !formats), file, files.filter((f) => f.file === file).map((f) => f.place)), layout: layoutOf(held ? held.fd : file) });
+        const of = files.filter((f) => f.file === file).map((f) => f.place);
+        const at = held ? held.fd : file;
+        infos.set(file, { info: await read(probe(path.resolve(file), file, held, !formats), file, of), layout: layoutOf(at), gif: of.some((place) => place.gif) ? gifInfo(at) : undefined });
       } catch (err) {
         if (!err.why) throw err;
         infos.set(file, { why: err.why });
@@ -608,14 +636,15 @@ async function checked(target, { places = null, captions = null, out = null, ver
         if (held) held.close();
       }
     }
-    const { info, layout, why } = infos.get(file);
+    const { info, layout, gif, why } = infos.get(file);
     if (why) {
       const size = pathSize(path.resolve(file));
       unread(file, place, size > PATH_MOST ? `not to be read, as its whole path is ${size} bytes, longer than the ${PATH_MOST} a path may have` : why === "no such file" ? "missing" : `cannot be read: ${why}`);
       continue;
     }
-    const checks = checkFile(file, place, { info, layout });
-    if (part && info.video) checks.push(partRow(part, info));
+    const checks = checkFile(file, place, { info, layout, gif });
+    // A GIF's last picture stands on, and its still stretches can be shorter.
+    if (part && info.video && !place.gif) checks.push(partRow(part, info));
     let outside = [];
     if (cap) {
       const c = checkCaptions(cap, place, info.duration, info.video ? { width: info.video.displayWidth, height: info.video.displayHeight } : null);
@@ -653,7 +682,8 @@ function checkMarkdown(r) {
   // The captions file as it was given, which can hold Markdown, on one
   // line (kit lessons 3.18).
   const captions = !r.captions ? "" : placed ? `, and ${md(r.captions)} for its timing and, for each 9:16 place, against its safe area` : `, and the timing of ${md(r.captions)}`;
-  lines.push(`Each file was measured against its place's limits, as the pages named here state them${captions}. Loudness, black, still and silent stretches are not checked here: launch-film's check measures them.`, "");
+  const silent = r.results.length > 0 && r.results.every((x) => x.place === "readme");
+  lines.push(`Each file was measured against its place's limits, as the pages named here state them${captions}.${silent ? "" : " Loudness, black, still and silent stretches are not checked here: launch-film's check measures them."}`, "");
   for (const x of r.results) {
     const warned = x.checks.filter((c) => c.status === "warn").length;
     lines.push(`## ${md(x.file)} for ${md(x.label)}: ${x.pass ? `pass${warned ? ` with ${warned} warning${warned > 1 ? "s" : ""}` : ""}` : "fail"}`, "");

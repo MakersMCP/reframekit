@@ -13,7 +13,7 @@ const { spawnSync } = require("node:child_process");
 const { probe: kitProbe } = require("../skills/reframekit/scripts/lib/ffmpeg");
 const { toPlain, tableOf, tableName } = require("../skills/reframekit/scripts/lib/hdr");
 const { drawLooks } = require("../skills/reframekit/scripts/lib/sheet");
-const { dir, frameAt, paintedVideo, windowFrames, cli, outDir } = require("./helpers");
+const { dir, frameAt, paintedVideo, windowFrames, cli, runParams, outDir } = require("./helpers");
 
 const PATCHES = [[238, 238, 233], [255, 255, 255], [128, 128, 128], [0, 0, 0], [26, 107, 69], [200, 30, 30], [30, 60, 200], [240, 200, 20], [246, 245, 241], [255, 0, 255], [90, 140, 200], [60, 60, 70]];
 // What a Mac shows of an HDR video on an ordinary screen, measured with macOS
@@ -189,6 +189,23 @@ test("the pages of a plan show a video's colors as its files have them, HDR too"
     const { rgb, got, off } = farthest((x, y) => drawn.at(Math.round(left + (x - 0.03) * w), Math.round(top + (y - 0.04) * h)), how.wanted);
     // A page reads the picture in 8 bits, whose steps are wide ones in HDR.
     assert.ok(off <= (how.hdr ? 9 : 6), `${name}: ${rgb} is drawn as ${got}`);
+  }
+});
+
+test("a GIF for a README has the video's own colors, HDR ones as a Mac shows them on an ordinary screen", () => {
+  for (const [name, how] of [...VIDEOS, ...HDR]) {
+    const out = outDir(`gif-of-${name}`.toLowerCase().replace(/[^a-z0-9]+/g, "-"));
+    const run = runParams({ video: fileOf(name, how), for: "readme", json: true, out });
+    assert.equal(run.status, 0, run.stderr);
+    const { files: [gif], notes } = JSON.parse(run.stdout);
+    assert.deepEqual([gif.width, gif.height], [how.width, how.height]);
+    const drawn = frameAt(path.join(out, "readme.gif"), 0);
+    // Of blue the eye sees a third of what it sees of the others.
+    const thirds = ([r, g, b]) => [r, g, b / 3];
+    const at = (x, y) => drawn.at(Math.round(x * how.width), Math.round(y * how.height));
+    const { rgb, got, off } = farthest((x, y) => thirds(at(x, y)), (how.wanted || PATCHES).map(thirds));
+    assert.ok(off <= 5, `${name}: ${rgb} came out as ${got}, blue as a third of it`);
+    assert.equal(notes.some((note) => /HDR/.test(note)), Boolean(how.hdr), `${name}: ${notes.join(" ")}`);
   }
 });
 

@@ -30,6 +30,8 @@ const { escaped } = require("./text");
 
 const r3 = (x) => Math.round(x * 1000) / 1000;
 const MEDIA = /\.mp4$|-cover\.jpg$/;
+// Whether a run makes a GIF, which it does alone (readme.js).
+const isGif = (places) => Boolean(places) && places.length === 1 && places[0].gif;
 
 // The windows of focus for a run (focus.js focusShots()), and the frames'
 // times they went by. For a part of the video its first shot is read from the
@@ -600,10 +602,12 @@ function sealed(crop, { written, hashes }) {
 // and followed.png with focus only.
 function folderRules(video, options, places, args = null) {
   const inputs = [video, options.crop, options.steps, options.brand, options.cuts && fs.existsSync(options.cuts) ? options.cuts : null].filter(Boolean);
-  const runNames = new Map(["crop.json", "FORMATS.md", ...(options.plan ? [] : ["formats.json", ...places.flatMap((p) => [`${p.name}.mp4`, `${p.name}-cover.jpg`])])].map((n) => [folded(n), n]));
+  const gif = isGif(places);
+  const ran = gif ? ["formats.json", ...(options.plan ? [] : ["readme.gif"])] : ["crop.json", ...(options.plan ? [] : ["formats.json", ...places.flatMap((p) => [`${p.name}.mp4`, `${p.name}-cover.jpg`])])];
+  const runNames = new Map([...ran, "FORMATS.md"].map((n) => [folded(n), n]));
   const looks = Boolean(options.look) || (!options.crop && (options.mode || "follow") === "follow");
   const writes = (name) => runNames.get(folded(name)) || (SHEET.test(folded(name)) || (looks && LOOKS.test(folded(name)) && (options.focus || folded(name) !== "followed.png")) ? folded(name) : null);
-  return { video, writes, crop: options.crop || null, cropPrint: (args && args.cropPrint) || null, inputs, part: (args && args.part) || null };
+  return { video, writes, crop: options.crop || null, cropPrint: (args && args.cropPrint) || null, inputs, part: (args && args.part) || null, gif };
 }
 
 // A write the disk refused in the run's folder, named with the folder as
@@ -633,7 +637,7 @@ const refusedWrite = (err, dir, told = null) => {
 // What `take` throws is thrown with the folder (`dir`).
 function pickFolder(video, options, places, take, args = null, undid = () => {}) {
   const rules = folderRules(video, options, places, args);
-  const own = defaultOut(video, rules.part);
+  const own = defaultOut(video, rules.part, rules.gif);
   let dir = options.out || own;
   for (let n = 2; ; n++) {
     try {
@@ -646,8 +650,31 @@ function pickFolder(video, options, places, take, args = null, undid = () => {})
   }
 }
 
+// What a run does with the files an earlier one left in its folder: the names
+// it has put together so far (staged()), those it takes away, given the names it
+// makes (removeFor()), and those that stay (keptFor()). `stalePage` says which
+// look pages this run leaves nothing of.
+function leftBehind({ folder, stage, plan, stalePage }) {
+  const own = folder.own;
+  const staged = () => fs.readdirSync(sure(stage)).filter((n) => n !== ".work" && n !== ".owner");
+  const outdated = (n, made) => n === "CHECK.md" || n === "check.json" || (Object.hasOwn(folder.checks, n) && (folder.checks[n] === "formats.json" || made.includes(folder.checks[n])));
+  const removeFor = (made) => [...own].filter((n) => !made.includes(n) && fs.existsSync(path.join(folder.dir, n)) && (SHEET.test(n) || stalePage(n) || (!plan && outdated(n, made))));
+  const keptFor = (made, removed) => [...own].filter((n) => !made.includes(n) && !removed.includes(n) && fs.existsSync(path.join(folder.dir, n))).sort();
+  // The folder's files after the run, with their sizes and hashes: this
+  // run's, and those kept as claim() found them, so that one changed
+  // meanwhile is someone's to every later run; crop.json and
+  // formats.json left out (they speak for themselves).
+  const writtenOf = (kept) => {
+    const all = [...kept.map((n) => [n, folder.prints[n]]), ...staged().map((n) => [n, printOf(path.join(stage.stage, n))])].filter(([n, p]) => n !== "crop.json" && n !== "formats.json" && p && typeof p.bytes === "number");
+    all.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+    return { written: Object.fromEntries(all.map(([n, p]) => [n, p.bytes])), hashes: Object.fromEntries(all.map(([n, p]) => [n, p.hash])) };
+  };
+  return { staged, removeFor, keptFor, writtenOf };
+}
+
 // options: { places, mode, pad, brand, crop, cuts, steps, focus, close,
 // steady, look, from, to (the part of the video, in seconds), seconds, trim,
+// mb, area and waits (of a GIF, readme.js),
 // lufs, fps, cover, out, plan, log, eyes (what follows and finds things in a
 // test, focus.js), program (the command it was started with, which FORMATS.md
 // says to give the parameters that render again),
@@ -657,7 +684,8 @@ const reframe = (video, options = {}) => withGiven(() => reframed(video, options
 async function reframed(video, options) {
   const log = options.log || (() => {});
   const tools = checkTools();
-  if (!options.plan) pickEncoder();
+  const gif = isGif(options.places);
+  if (!options.plan && !gif) pickEncoder();
   const notes = [];
   // What was undone of a killed run in a folder, `where` its name, said at
   // once, as a run that fails or is stopped after it writes no report, and
@@ -739,7 +767,7 @@ async function reframed(video, options) {
   let shapes;
   const settle = (width, height) => {
     places = asked.map((p) => sized(p, { width, height }));
-    shapes = shapesFor(places);
+    shapes = gif ? {} : shapesFor(places);
   };
   const [, , wide, high] = args.crop && Array.isArray(args.crop.picture) ? args.crop.picture.map(Number) : [];
   if (wide > 0 && high > 0) settle(wide, high);
@@ -752,6 +780,8 @@ async function reframed(video, options) {
   const copied = unindexed(found);
   const open = found.unstated || found.video.rateUnsaid;
   let fitted = copied || open ? null : fitArguments(args, found, shapes, options);
+
+  if (gif) require("./readme").areaIn(options.area, found.video);
 
   const pad = args.pad;
   if (pad.from) notes.push(`Padded pictures sit on ${pad.hex}, from ${pad.from}.`);
@@ -800,8 +830,10 @@ async function reframed(video, options) {
       if (!found.unstated && found.duration - info.duration > 1) notes.push(`${path.basename(video)} gives its length as ${found.duration.toFixed(2)} s, but its picture${info.audio ? " and its first sound end" : " ends"} after ${info.duration.toFixed(2)} s, so the files end there too.`);
     }
     const { given, cuts, cutsNote, part } = fitted;
+    // A GIF has none, and ends where the picture does.
+    if (gif) info = { ...info, audio: null, audioTracks: 0 };
     // A sound track with nothing in it is no sound. The copy has none of such a one.
-    if (info.audio ? !(await soundThere(info, video)) : copied && found.audio) {
+    if (info.audio ? !(await soundThere(info, video)) : copied && found.audio && !gif) {
       if (info.audioTracks > 1) notes.push(`The first of the video's ${info.audioTracks} sound tracks, the one the files would have, holds no sound, ${silentWords(places)}. To keep the sound of another, mix the tracks into one first.`);
       info = { ...info, audio: null, audioTracks: 0, firstSoundEmpty: info.audioTracks > 1 };
     }
@@ -827,6 +859,56 @@ async function reframed(video, options) {
     }
     const v = info.video;
     const span = spanOf(info);
+    // The list of the picture's packets, made once, where something first asks
+    // for it. The key frames in it spare a long shot readings (things.js
+    // sampled()). Where the run can do without, a list that fails leaves only
+    // what it was asked for unknown.
+    let listed = null;
+    const packets = () => (listed = listed || packetTimes(info, video));
+    const ifListed = async (what) => {
+      try {
+        return (await packets())[what];
+      } catch (err) {
+        if (!err.unlisted) throw err;
+        return null;
+      }
+    };
+    const keyTimes = () => ifListed("keys");
+    // The last frame of a video that leaves open how long it is shown
+    // (packetTimes() in ffmpeg.js): the readings, the pages and the files have it
+    // stand to the end. A part knows its last frame by itself (part.js).
+    const last = v.rateUnsaid && !part ? await ifListed("last") : null;
+    if (last !== null) info.last = last;
+    const hdr = (files) => `The video is in HDR. ${files} in ordinary color (SDR), about as a Mac shows it on an ordinary screen. For another look, turn it into SDR yourself first.`;
+    const isHdr = /smpte2084|arib-std-b67/.test(v.colorTransfer);
+    // One that turned out right is no matter to anybody.
+    const measuredNote = info.measured && !(Math.abs(info.statedAs - info.duration) < 0.1) ? `The video ${UNSTATED(info)}, so it was measured: ${info.duration.toFixed(2)} s${info.statedAs ? `, not ${info.statedAs.toFixed(2)} s` : ""}.` : null;
+    if (gif) {
+      if (measuredNote) notes.push(measuredNote);
+      if (isHdr) notes.push(hdr("The GIF is"));
+      const { makeGif } = require("./readme");
+      return await makeGif({
+        video,
+        options,
+        info,
+        stage,
+        folder,
+        dir,
+        source: { file: sourceFile, bytes: sourceBytes, same: () => sameGiven(video) },
+        notes,
+        look: fitted.look,
+        tools,
+        log,
+        read,
+        shotsIn: (data) => shotsOf(span.to, cutsFrom({ given: null, timeline: null, steps: null, found: data.cuts, dissolves: data.dissolves }), span.from),
+        times,
+        ifListed,
+        kept: leftBehind({ folder, stage, plan: options.plan, stalePage: (n) => LOOKS.test(n) }),
+        program: options.program || "reframekit",
+        from: { video: fromStart(video), out: options.out ? fromStart(dir) : null },
+        version,
+      });
+    }
     // A plan made with --mode fit is rendered in fit mode with --crop too.
     const mode = options.mode === "fit" || (given && given.mode === "fit") ? "fit" : given ? "follow" : options.mode || "follow";
     // The places by the rate their files run at, most often one for all.
@@ -837,10 +919,9 @@ async function reframed(video, options) {
     notes.push(...slowerNotes(rates()));
     if (v.rotation) notes.push(`The video is stored turned by ${v.rotation} degrees and shown upright; the files are stored upright.`);
     if (v.sar !== "1:1") notes.push(`The video's pixels are not square (${v.sar}); the files have square ones.`);
-    // One that turned out right is no matter to anybody.
-    if (info.measured && !(Math.abs(info.statedAs - info.duration) < 0.1)) notes.push(`The video ${UNSTATED(info)}, so it was measured: ${info.duration.toFixed(2)} s${info.statedAs ? `, not ${info.statedAs.toFixed(2)} s` : ""}.`);
+    if (measuredNote) notes.push(measuredNote);
     if (info.audioTracks > 1) notes.push(`The video has ${info.audioTracks} sound tracks; only the first is in the files. To keep a voice recorded on another track, mix the tracks into one first.`);
-    if (/smpte2084|arib-std-b67/.test(v.colorTransfer)) notes.push("The video is in HDR. The files and the pictures of the plan have it in ordinary color (SDR), about as a Mac shows it on an ordinary screen. For another look, turn it into SDR yourself first.");
+    if (isHdr) notes.push(hdr("The files and the pictures of the plan have it"));
     const timeline = given ? null : timelineFor(source, info.duration);
     if (timeline && timeline.ignored) notes.push(`${path.basename(timeline.file)} was left out: ${timeline.ignored}.`);
     const steps = given ? null : stepsFor(source, { given: options.steps || "", read: args.steps, duration: info.duration, width: v.displayWidth, height: v.displayHeight });
@@ -863,26 +944,6 @@ async function reframed(video, options) {
     // What focus came to, what it saw, and when each frame is shown.
     let focus = null;
     let seen = [];
-    // The list of the picture's packets, made once, where something first asks
-    // for it. The key frames in it spare a long shot readings (things.js
-    // sampled()). Where the run can do without, a list that fails leaves only
-    // what it was asked for unknown.
-    let listed = null;
-    const packets = () => (listed = listed || packetTimes(info, video));
-    const ifListed = async (what) => {
-      try {
-        return (await packets())[what];
-      } catch (err) {
-        if (!err.unlisted) throw err;
-        return null;
-      }
-    };
-    const keyTimes = () => ifListed("keys");
-    // The last frame of a video that leaves open how long it is shown
-    // (packetTimes() in ffmpeg.js): the readings, the pages and the files have it
-    // stand to the end. A part knows its last frame by itself (part.js).
-    const last = v.rateUnsaid && !part ? await ifListed("last") : null;
-    if (last !== null) info.last = last;
     if (given) {
       ({ picture, shots, cover } = given);
       if (options.cover !== undefined) cover = r3(Math.max(span.from, Math.min(span.to, options.cover)));
@@ -1030,25 +1091,11 @@ async function reframed(video, options) {
     // (a plan leaves the rendered files where they are, a render the files
     // of places it was not asked for).
     const own = folder.own;
-    const staged = () => fs.readdirSync(sure(stage)).filter((n) => n !== ".work" && n !== ".owner");
-    const outdated = (n, made) => n === "CHECK.md" || n === "check.json" || (Object.hasOwn(folder.checks, n) && (folder.checks[n] === "formats.json" || made.includes(folder.checks[n])));
-    const stalePage = (n) => LOOKS.test(n) && (!given || (looks.length > 0 && n !== "followed.png"));
-    const removeFor = (made) => [...own].filter((n) => !made.includes(n) && fs.existsSync(path.join(folder.dir, n)) && (SHEET.test(n) || stalePage(n) || (!options.plan && outdated(n, made))));
-    const keptFor = (made, removed) => [...own].filter((n) => !made.includes(n) && !removed.includes(n) && fs.existsSync(path.join(folder.dir, n))).sort();
+    const { staged, removeFor, keptFor, writtenOf } = leftBehind({ folder, stage, plan: options.plan, stalePage: (n) => LOOKS.test(n) && (!given || (looks.length > 0 && n !== "followed.png")) });
 
     // Whether followed.png is of the windows this run has: it drew it, or
     // the plan whose crop.json it renders did.
     const followed = Boolean(focus) || (Boolean(given) && folder.ownCrop && [...own].includes("followed.png"));
-
-    // The folder's files after the run, with their sizes and hashes: this
-    // run's, and those kept as claim() found them, so that one changed
-    // meanwhile is someone's to every later run; crop.json and
-    // formats.json left out (they speak for themselves).
-    const writtenOf = (kept) => {
-      const all = [...kept.map((n) => [n, folder.prints[n]]), ...staged().map((n) => [n, printOf(path.join(stage.stage, n))])].filter(([n, p]) => n !== "crop.json" && n !== "formats.json" && p && typeof p.bytes === "number");
-      all.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
-      return { written: Object.fromEntries(all.map(([n, p]) => [n, p.bytes])), hashes: Object.fromEntries(all.map(([n, p]) => [n, p.hash])) };
-    };
 
     // The files of the earlier run as formats.json lists them, each with
     // the size of the video it was made from.

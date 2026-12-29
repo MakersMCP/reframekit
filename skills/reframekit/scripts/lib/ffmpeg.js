@@ -373,7 +373,9 @@ const START_MOST = 258;
 // Runs ffmpeg to its end and resolves { code, stdout, stderr }: stdout as
 // one Buffer (only when `collect`), stderr's last `keep` characters as
 // text. `onLine` gets every stderr line; `onStdout` gets stdout as it
-// comes, for a stream of raw frames. `held` is a file held open that it
+// comes, for a stream of raw frames, and answers false once it needs no more,
+// which ends the run at once and well (`enough`): nobody reads that pipe any
+// longer, and ffmpeg would wait on it. `held` is a file held open that it
 // reads (media.js hold()). A run that is not done after `timeout`
 // milliseconds is killed. In a run's hidden folder ffmpeg starts in the very
 // folder the run made, or not at all (folder.js wayIn()), as it writes over
@@ -416,8 +418,13 @@ function run(args, { cwd, timeout = 0, onLine, onStdout, collect = false, keep =
     const out = [];
     let stderr = "";
     let partial = "";
+    let enough = false;
     child.stdout.on("data", (chunk) => {
-      if (onStdout) onStdout(chunk);
+      if (enough) return;
+      if (onStdout && onStdout(chunk) === false) {
+        enough = true;
+        kill(child);
+      }
       if (collect) out.push(chunk);
     });
     child.stderr.on("data", (chunk) => {
@@ -437,6 +444,7 @@ function run(args, { cwd, timeout = 0, onLine, onStdout, collect = false, keep =
       running.delete(child);
       if (timer) clearTimeout(timer);
       if (onLine && partial) onLine(partial);
+      if (enough) return resolve({ code: 0, signal: null, enough, stdout: collect ? Buffer.concat(out) : null, stderr });
       if (signal ? stops(signal) : code !== 0) signaled = Date.now();
       resolve({ code: signal ? -1 : code, signal, stdout: collect ? Buffer.concat(out) : null, stderr });
     });

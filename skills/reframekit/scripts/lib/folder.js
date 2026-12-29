@@ -84,10 +84,11 @@ const LOOKS = /^(?:look(-[2-8])?|followed)\.png$/;
 // run says of its folder holds none of them.
 const CHECKS = /^reframekit-check-[\p{L}\p{N}\p{M}-]{1,90}$/u;
 // The names of the files a run writes, a video's and a cover's by its place
-// or its size (places.js), and of the others it sets aside: a check's reports
+// or its size (places.js), a GIF's by its own, and of the others it sets aside:
+// a check's reports
 // and its folder. A record of moves that someone else laid out can name any
 // file of the folder, and has a run move and remove none but these.
-const OURS = new RegExp(`^(?:crop\\.json|formats\\.json|FORMATS\\.md|(?:sheet|look)(?:-\\d{1,9})?\\.png|followed\\.png|(?:${NAMES.join("|")}|\\d{2,5}x\\d{2,5})(?:\\.mp4|-cover\\.jpg))$`);
+const OURS = new RegExp(`^(?:crop\\.json|formats\\.json|FORMATS\\.md|(?:sheet|look)(?:-\\d{1,9})?\\.png|followed\\.png|(?:${NAMES.join("|")}|\\d{2,5}x\\d{2,5})(?:\\.mp4|-cover\\.jpg)|readme\\.gif)$`);
 const isSetAside = (name) => OURS.test(name) || name === "CHECK.md" || name === "check.json" || CHECKS.test(name);
 // The files a folder's own system leaves in it, which a run passes over:
 // Finder's .DS_Store and the ._ files macOS writes on a disk of another
@@ -135,8 +136,10 @@ function slug(file) {
 }
 
 // The folder a run writes in by default, named for the video, and for the part
-// of it the run is of (part.js), as reframekit-talk-12m30s-13m15s.
-const defaultOut = (video, part = null) => `reframekit-${slug(video)}${part ? `-${partName(part)}` : ""}`;
+// of it the run is of (part.js), as reframekit-talk-12m30s-13m15s. A GIF for a
+// README has one of its own, as it has no windows and its sheet and its report
+// would take the places of those the video's other files have.
+const defaultOut = (video, part = null, gif = false) => `reframekit-${gif ? "gif-" : ""}${slug(video)}${part ? `-${partName(part)}` : ""}`;
 
 // A file a run opens under a name it picks itself: one of its own in a
 // folder (a formats.json, a crop.json, a check.json, a hidden folder's
@@ -487,6 +490,9 @@ function survey(full, shown = full, { ownCrop = false, places = new Map(), aside
       file: source ? source.file : null,
       bytes: source && typeof source.bytes === "number" ? source.bytes : null,
       formats: listed(formats) && Array.isArray(formats.files) ? formats : null,
+      // Whether it was of a GIF for a README (readme.js), which writes no
+      // crop.json.
+      gif: !listed(crop) && Boolean(formats && formats.gif),
       // The part of the video it was of, and how long that was.
       part: listed(crop) ? partRan(crop, crop.duration) : partRan(formats, formats && formats.source && formats.source.seconds),
       // crop.json as reframekit wrote it, or edited since.
@@ -1145,7 +1151,7 @@ function judged(dir, full, list, places, rules) {
 }
 
 // What claim() decides from the folder's survey `s`.
-function judge(dir, full, s, { video, writes, crop = null, ownCrop = false, cropPrint = null, inputs = [], part = null }) {
+function judge(dir, full, s, { video, writes, crop = null, ownCrop = false, cropPrint = null, inputs = [], part = null, gif = false }) {
   if (!s.exists) return { dir: full, exists: false, ownCrop: false, run: null, own: s.own, checks: s.checks, prints: s.prints, unread: false };
   const givenCrop = crop ? idOf(crop) : null;
   const given = new Set(inputs.map(idOf).filter(Boolean));
@@ -1175,9 +1181,14 @@ function judge(dir, full, s, { video, writes, crop = null, ownCrop = false, crop
   if (s.run) {
     const other = ownCrop ? null : otherVideo(s.run, full, video);
     if (other) throw Object.assign(new Error(`${dir} holds a run for ${other.was}, not for ${other.now}. Pick another folder with --out.`), { code: "OTHER_VIDEO" });
+    // Nor a GIF's files among a video's, or the other way round.
+    if (s.run.gif !== gif) throw Object.assign(new Error(`${dir} holds ${gif ? "the video files of an earlier run, and a GIF for a README has" : "the GIF for a README of an earlier run, and video files have"} a folder of ${gif ? "its" : "their"} own. Pick another folder with --out, or leave it out for one named so.`), { code: "OTHER_VIDEO" });
     // Nor over a run of another part, also where its own crop.json is given: a
     // plan of a whole talk gives several clips, each in a folder of its own.
-    const stretch = otherPart(s.run.part, part);
+    // Where the folder holds no more than the plan of a GIF, which is there to
+    // choose the part by, one of any part takes its place.
+    const onlyPlanned = gif && !s.own.has("readme.gif");
+    const stretch = onlyPlanned ? null : otherPart(s.run.part, part);
     if (stretch) throw Object.assign(new Error(`${dir} holds a run for ${stretch.was}, not for ${stretch.now}. Pick another folder with --out, or leave it out for one named for the part.`), { code: "OTHER_VIDEO" });
     const samePlan = Boolean(crop) && s.run.plan !== null && s.run.plan === pathFrom(full, crop);
     if (s.run.cropEdited && !ownCrop && !samePlan) {

@@ -157,7 +157,7 @@ test("a job of test.yml or publish.yml that hangs ends after a time of its own, 
 test("the help keeps to 80 columns, and a color for --pad needs no quotes without its #", () => {
   const help = cli(["--help"]).stdout;
   for (const line of help.split("\n")) assert.ok(line.length <= 80, `${line.length}: ${line}`);
-  assert.match(help, /reframekit check <folder\|formats\.json\|file\.mp4>/);
+  assert.match(help, /reframekit check <folder\|formats\.json\|file\.mp4\|file\.gif>/);
   assert.equal(parse(["a.mp4", "--pad", "0F172A"]).pad, "#0f172a");
   assert.equal(parse(["a.mp4", "--crop", "c.json", "--mode", "fit"]).mode, "fit");
 });

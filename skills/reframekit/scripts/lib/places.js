@@ -15,7 +15,9 @@
 // A place that takes more than one shape has no size of its own: its file
 // keeps the video's shape as far as the place takes it (`own`), or gets
 // the nearest of the shapes it takes (`shapes`) or of the sizes it takes and
-// no other (the limit `exact`), once the video is read (sized()).
+// no other (the limit `exact`), once the video is read (sized()). One with
+// `gif` gets a GIF in the video's shape, as large as its size in bytes lets it
+// be, in a run of its own (readme.js).
 
 const { cut } = require("./params");
 
@@ -26,6 +28,12 @@ const EDGES_READ = "2026-12-28";
 const PREVIEWS_READ = "2026-12-29";
 
 const SOURCES = {
+  github: {
+    name: "GitHub Docs on attaching files",
+    title: "GitHub Docs, attaching files",
+    url: "https://docs.github.com/en/get-started/writing-on-github/working-with-advanced-formatting/attaching-files",
+    read: PREVIEWS_READ,
+  },
   tiktok: {
     name: "TikTok's media requirements",
     title: "TikTok for Developers, Content Posting API, media requirements",
@@ -181,6 +189,7 @@ const SOURCES = {
 // Whose limit each page gives, as the notes name it: "the 300 MB
 // Instagram takes".
 const OWNERS = {
+  github: "GitHub",
   tiktok: "TikTok",
   instagram: "Instagram",
   metaReels: "Instagram",
@@ -447,6 +456,12 @@ const PLACES = {
     },
     shop: true,
   },
+  // The GIF at the top of a repository's README.
+  readme: {
+    label: "GitHub README (GIF)",
+    gif: true,
+    limits: { bytes: { max: 10 * MB, hard: true, source: "github" } },
+  },
   // Every iPhone with Face ID or a Dynamic Island, and the iPhone Duo; every iPad
   // but the oldest; a Mac, whose 1920x1080 an Apple TV takes too.
   "appstore-iphone": preview("iPhone", [[886, 1920], [1920, 886]], { sizes: [[1080, 1920], [1920, 1080], [750, 1334], [1334, 750]], of: "iPhones with a Home button" }),
@@ -565,6 +580,7 @@ function parsePlaces(text) {
   };
   for (const item of items) {
     let place;
+    if (item === "gif" || item === "github") throw new Error(`--for does not know ${item}: readme makes a GIF for a README on GitHub`);
     if (item === "all" || item === "shops") {
       for (const name of item === "all" ? SOCIAL : SHOPS) add(placeFor(name));
       continue;
@@ -601,6 +617,7 @@ function placeFor(name) {
     shop: Boolean(p.shop),
     preview: p.preview || null,
     poster: p.poster || null,
+    gif: Boolean(p.gif),
     note: p.note || null,
     custom: false,
   };
