@@ -14,8 +14,8 @@
 //
 // A place that takes more than one shape has no size of its own: its file
 // keeps the video's shape as far as the place takes it (`own`), or gets
-// the nearest of the shapes it takes (`shapes`), once the video is read
-// (sized()).
+// the nearest of the shapes it takes (`shapes`) or of the sizes it takes and
+// no other (the limit `exact`), once the video is read (sized()).
 
 const { cut } = require("./params");
 
@@ -23,6 +23,7 @@ const READ = "2026-11-07";
 const AGAIN = "2026-12-23";
 const SHOPS_READ = "2026-12-27";
 const EDGES_READ = "2026-12-28";
+const PREVIEWS_READ = "2026-12-29";
 
 const SOURCES = {
   tiktok: {
@@ -157,6 +158,18 @@ const SOURCES = {
     url: "https://help.pinterest.com/en/article/review-pin-specs",
     read: SHOPS_READ,
   },
+  appStore: {
+    name: "Apple's app preview specifications",
+    title: "App Store Connect Help, app preview specifications",
+    url: "https://developer.apple.com/help/app-store-connect/reference/app-information/app-preview-specifications/",
+    read: PREVIEWS_READ,
+  },
+  appStoreSound: {
+    name: "App Store Connect's error on the sound, as sarunw.com explains it",
+    title: "sarunw.com, how to fix \"Your app preview contains unsupported or corrupted audio\" (Apple's page does not say that a sound track has to be there)",
+    url: "https://sarunw.com/posts/how-to-fix-app-preview-contains-unsupported-or-corrupted-audio/",
+    read: PREVIEWS_READ,
+  },
 };
 
 // Whose limit each page gives, as the notes name it: "the 300 MB
@@ -184,6 +197,8 @@ const OWNERS = {
   tiktokShop: "TikTok Shop",
   tiktokShopApi: "TikTok Shop",
   pinterest: "Pinterest",
+  appStore: "the App Store",
+  appStoreSound: "the App Store",
 };
 
 // A place's "300 MB" or "4 GB" is read as millions and billions of bytes,
@@ -221,6 +236,32 @@ const YOUTUBE = {
   editList: { source: "youtube" },
   bytes: { max: 256 * GB, hard: true, source: "youtubeLength" },
 };
+
+// What App Store Connect takes for an app preview of `device`, whose sizes are
+// `sizes` and no other. It refuses a file for its size, its length, its rate or a
+// missing sound as it is uploaded, or leaves it processing without a word; how
+// the picture is encoded is what Apple asks for. A file is made at `aim` bits a
+// second, as Apple encodes it again for each device.
+const preview = (device, sizes) => ({
+  label: `App Store (${device})`,
+  preview: device,
+  ...(sizes.length === 1 ? { width: sizes[0][0], height: sizes[0][1] } : {}),
+  limits: {
+    exact: { sizes, hard: true, source: "appStore" },
+    seconds: { min: 15, max: 30, hard: true, source: "appStore" },
+    bytes: { max: 500 * MB, hard: true, source: "appStore" },
+    fps: { max: 30, hard: true, source: "appStore" },
+    videoCodec: { allowed: ["h264", "prores"], hard: true, source: "appStore" },
+    level: { max: 40, source: "appStore" },
+    videoBitrate: { max: 12_000_000, aim: 11_000_000, source: "appStore" },
+    progressive: { hard: true, source: "appStore" },
+    sound: { hard: true, source: "appStoreSound" },
+    audioCodec: { allowed: ["aac"], hard: true, source: "appStore" },
+    sampleRate: { allowed: [44100, 48000], hard: true, source: "appStore" },
+    channels: { equals: 2, hard: true, source: "appStore" },
+    about: { source: "appStore", note: "No cover file is taken there: App Store Connect shows the frame at 5 seconds until you choose another. A preview shows the app itself and nothing else, plays without its sound at first, and takes up to 24 hours to process." },
+  },
+});
 
 const PLACES = {
   tiktok: {
@@ -393,12 +434,18 @@ const PLACES = {
     },
     shop: true,
   },
+  // Every iPhone with Face ID or a Dynamic Island, and the iPhone Duo; every iPad
+  // but the oldest; a Mac, whose 1920x1080 an Apple TV takes too.
+  "appstore-iphone": preview("iPhone", [[886, 1920], [1920, 886]]),
+  "appstore-ipad": preview("iPad", [[1200, 1600], [1600, 1200]]),
+  "appstore-mac": preview("Mac", [[1920, 1080]]),
 };
 
 const NAMES = Object.keys(PLACES);
 // What `shops` asks for, and `all`, which is what a run makes that names no
 // place: the places a person posts to, as it was before the shops came in.
 const SHOPS = NAMES.filter((name) => PLACES[name].shop);
+const PREVIEWS = NAMES.filter((name) => PLACES[name].preview);
 const SOCIAL = NAMES.slice(0, NAMES.indexOf("square") + 1);
 
 // Shapes near one of these are named as it.
@@ -418,20 +465,31 @@ function shapeOf(width, height) {
   return w <= 64 && h <= 64 ? `${w}:${h}` : `${(width / height).toFixed(3)}:1`;
 }
 
+// How far a picture is from a shape or a size: 0 for the same one, and as far
+// from one twice as wide as from one half as wide.
+const farFrom = ({ width, height }, ratio) => Math.abs(Math.log((ratio * height) / width));
+// The nearest of a preview's sizes to a picture.
+const nearestSize = (sizes, picture) => sizes.reduce((best, one) => (farFrom(picture, one[0] / one[1]) < farFrom(picture, best[0] / best[1]) - 1e-9 ? one : best));
+
 // The size of a file for a place that has none of its own, or that shows a video
 // that is not wider than high in the video's own shape too (`upright`, with the
-// narrowest one it takes), from the size the video is shown at: 1080 px on its
+// narrowest one it takes), from the size the video is shown at: the nearest of
+// the sizes the place takes, where it takes those alone; else 1080 px on its
 // short side and at most 1920 on its long one, in the video's shape held to what
-// the place takes, or in the nearest of the place's shapes, a shape twice as wide
-// being as far as one half as wide. A video near a shape that has a name gets
-// that shape, as two files of one shape are one encode.
+// the place takes, or in the nearest of the place's shapes. A video near a shape
+// that has a name gets that shape, as two files of one shape are one encode.
 const SHORT = 1080;
 const LONG = 1920;
 function sized(place, { width, height }) {
+  const { exact } = place.limits;
+  if (exact) {
+    const [w, h] = nearestSize(exact.sizes, { width, height });
+    return { ...place, width: w, height: h };
+  }
   const own = place.upright && height >= width ? { ...place.upright, max: 1 } : place.own;
   if (!own && (place.width || !place.shapes)) return place;
   const is = width / height;
-  const far = (ratio) => Math.abs(Math.log(ratio / is));
+  const far = (ratio) => farFrom({ width, height }, ratio);
   let ratio;
   if (!own) ratio = SHAPES.filter(([name]) => place.shapes.includes(name)).map(([, r]) => r).reduce((best, r) => (far(r) < far(best) - 1e-9 ? r : best));
   else {
@@ -443,8 +501,22 @@ function sized(place, { width, height }) {
   return { ...place, width: even(ratio > 1 ? short * ratio : short), height: even(ratio > 1 ? short : short / ratio) };
 }
 
+// The previews of `places`, once they have their sizes, that a picture is far
+// from the shape of though it has nearly that of another device's, as a phone's
+// recording has that is asked for as an iPad's: [{ place, near, size }].
+const OFF_SHAPE = 0.17;
+const NEAR_SHAPE = 0.12;
+function othersPreview(places, picture) {
+  return places.filter((place) => place.preview && farFrom(picture, place.width / place.height) > OFF_SHAPE).flatMap((place) => {
+    const near = PREVIEWS.filter((name) => name !== place.name).map((name) => ({ near: PLACES[name].preview, size: nearestSize(PLACES[name].limits.exact.sizes, picture) }));
+    const best = near.reduce((a, b) => (farFrom(picture, b.size[0] / b.size[1]) < farFrom(picture, a.size[0] / a.size[1]) ? b : a));
+    return farFrom(picture, best.size[0] / best.size[1]) < NEAR_SHAPE ? [{ place, ...best }] : [];
+  });
+}
+
+const sizeWords = (sizes) => sizes.map(([w, h]) => `${w}x${h}`).join(" or ");
 // What a place without a size of its own says of it before the video is read.
-const shapeWords = (place) => (place.width ? `${place.width}x${place.height}` : place.shapes ? `the nearest of ${place.shapes.join(", ")}` : "the video's shape");
+const shapeWords = (place) => (place.width ? `${place.width}x${place.height}` : place.limits.exact ? sizeWords(place.limits.exact.sizes) : place.shapes ? `the nearest of ${place.shapes.join(", ")}` : "the video's shape");
 
 // At most this many places in one run: each is an encode of its own.
 const MAX_PLACES = 12;
@@ -502,6 +574,7 @@ function placeFor(name) {
     limits: p.limits,
     safe: p.safe || null,
     shop: Boolean(p.shop),
+    preview: p.preview || null,
     note: p.note || null,
     custom: false,
   };
@@ -523,8 +596,8 @@ const SAFE = {
 
 function safeAreaFor(place) {
   if (place.safe && Object.hasOwn(SAFE, place.safe)) return { ...SAFE[place.safe], standIn: false };
-  if (!place.custom && !place.shop && place.width && place.width * 16 === place.height * 9) return { ...SAFE.metaReels, standIn: true };
+  if (!place.custom && !place.shop && !place.preview && place.width && place.width * 16 === place.height * 9) return { ...SAFE.metaReels, standIn: true };
   return null;
 }
 
-module.exports = { PLACES, NAMES, SOCIAL, SHOPS, SOURCES, OWNERS, SAFE, READ, MAX_PLACES, parsePlaces, placeFor, sized, shapeWords, shapeOf, safeAreaFor };
+module.exports = { PLACES, NAMES, SOCIAL, SHOPS, PREVIEWS, SOURCES, OWNERS, SAFE, READ, MAX_PLACES, parsePlaces, placeFor, sized, othersPreview, sizeWords, shapeWords, shapeOf, safeAreaFor };

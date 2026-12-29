@@ -12,7 +12,7 @@ const path = require("node:path");
 const crypto = require("node:crypto");
 const { probe, measureLength, sameGiven, withGiven } = require("./ffmpeg");
 const { partWords } = require("./part");
-const { SOURCES, placeFor, parsePlaces, SOCIAL, PLACES, sized, shapeOf, safeAreaFor } = require("./places");
+const { SOURCES, placeFor, parsePlaces, SOCIAL, PLACES, sized, sizeWords, shapeOf, safeAreaFor } = require("./places");
 const { readCaptions, boxesFor, SLIMMEST } = require("./captions");
 const { slug, readJson, readText, marked, pathFrom, fromHere, real, apart, unwritable, wayTo, reportWritten, makeMissing, removeMade, hold: holdFolder, letGo, into, through, reach, halfChanged, turn, WHY, LINK, LINKED, isLink } = require("./folder");
 const { layoutOf, cutText, strayText, MOST } = require("./mp4");
@@ -28,6 +28,10 @@ const { PATH_MOST, REPORT_ROOM, pathSize } = require("./paths");
 const size = (bytes) => (bytes >= 1e9 ? `${(bytes / 1e9).toFixed(2)} GB` : bytes >= 1e6 ? `${(bytes / 1e6).toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1e3))} KB`);
 const secs = (t) => `${Number(t).toFixed(2)} s`;
 const ratio = (w, h) => shapeOf(w, h);
+// A codec as a place's page writes it, and a level as H.264 names it: ffprobe
+// gives 4.0 as 40.
+const CODECS = { h264: "H.264", hevc: "HEVC", prores: "ProRes 422 HQ" };
+const levelText = (level) => (level / 10).toFixed(1);
 // A name in a report: as long as any disk takes one, no longer, as a
 // formats.json written by hand can give one of a megabyte.
 const NAME_MOST = 255;
@@ -62,15 +66,16 @@ function checkFile(file, place, { info = null, layout = null } = {}) {
   const h = v.displayHeight;
   const aspect = w / h;
   // One of a place that takes a video that is not wider than high in its own
-  // shape is held to that shape, not to the wide one's.
-  if (place.upright) place = sized(place, { width: w, height: h });
+  // shape is held to that shape, not to the wide one's, and of one that takes a
+  // few sizes and no other to the nearest of them.
+  if (place.upright || L.exact) place = sized(place, { width: w, height: h });
 
   // Shape and size.
   if (L.shape) {
     const ok = L.shape.shapes ? L.shape.shapes.includes(ratio(w, h)) : (L.shape.minAspect === undefined || aspect >= L.shape.minAspect - 0.005) && (L.shape.maxAspect === undefined || aspect <= L.shape.maxAspect + 0.005);
     add("shape", ok ? "pass" : level(L.shape), L.shape.what, ratio(w, h), L.shape);
   } else if (!place.custom && !place.width) add("shape", "info", "", ratio(w, h), null);
-  else if (!place.custom) {
+  else if (!place.custom && !L.exact) {
     const want = place.width / place.height;
     const ok = Math.abs(aspect - want) / want < 0.01;
     add("shape", ok ? "pass" : "warn", ratio(place.width, place.height), ratio(w, h), null);
@@ -88,16 +93,20 @@ function checkFile(file, place, { info = null, layout = null } = {}) {
     const ok = short >= (L.pixels.shortMin || 0) && short <= (L.pixels.shortMax || Infinity) && long <= (L.pixels.longMax || Infinity);
     add("size", ok ? "pass" : level(L.pixels), L.pixels.what, `${w}x${h}`, L.pixels);
   }
+  if (L.exact) add("size", w === place.width && h === place.height ? "pass" : level(L.exact), sizeWords(L.exact.sizes), `${w}x${h}`, L.exact);
   if (L.width) add("width", w <= L.width.max ? "pass" : level(L.width), `${L.width.max} px at most`, `${w} px`, L.width);
   if (place.custom) {
     if (place.width) add("size", w === place.width && h === place.height ? "pass" : "warn", `${place.width}x${place.height}`, `${w}x${h}`, null);
-  } else if (!L.side && !L.size && !L.width && !L.pixels) add("size", w >= place.width * 0.66 || h >= place.height * 0.66 ? "pass" : "warn", `about ${place.width}x${place.height}`, `${w}x${h}`, null);
+  } else if (!L.side && !L.size && !L.width && !L.pixels && !L.exact) add("size", w >= place.width * 0.66 || h >= place.height * 0.66 ? "pass" : "warn", `about ${place.width}x${place.height}`, `${w}x${h}`, null);
   if (v.sar !== "1:1") add("square pixels", "warn", "1:1", v.sar, null);
   if (v.rotation) add("rotation", "warn", "none: the picture stored upright", `${v.rotation} degrees in the metadata`, null);
 
   // Frame rate.
   const fps = Math.round(v.fps * 1000) / 1000;
-  if (L.fps) add("frame rate", fps >= L.fps.min - 0.01 && fps <= L.fps.max + 0.01 ? "pass" : level(L.fps), `${L.fps.min} to ${L.fps.max} fps`, `${fps} fps`, L.fps);
+  if (L.fps) {
+    const { min = 0, max } = L.fps;
+    add("frame rate", fps >= min - 0.01 && fps <= max + 0.01 ? "pass" : level(L.fps), min ? `${min} to ${max} fps` : `${max} fps at most`, `${fps} fps`, L.fps);
+  }
   else add("frame rate", fps <= 60.01 ? "pass" : "warn", "60 fps at most", `${fps} fps`, null);
   if (v.variable) add("steady frame rate", "warn", "one frame rate throughout", `${Math.round(v.baseFps * 100) / 100} at most, ${fps} on average`, null);
 
@@ -116,28 +125,41 @@ function checkFile(file, place, { info = null, layout = null } = {}) {
   } else add("file size", "info", "", size(i.bytes), null);
 
   // Codecs and layout.
+  // Of ProRes a place that takes it takes 422 HQ alone, which has colors, a bit
+  // rate and a sound (PCM) of its own.
   const vc = L.videoCodec || { allowed: ["h264"] };
-  add("video codec", vc.allowed.includes(v.codec) ? "pass" : L.videoCodec ? level(vc) : "warn", vc.allowed.map((c) => (c === "h264" ? "H.264" : c === "hevc" ? "HEVC" : c.toUpperCase())).join(" or "), v.codec || "unknown", L.videoCodec);
+  const master = v.codec === "prores" && vc.allowed.includes("prores");
+  add("video codec", vc.allowed.includes(v.codec) && (!master || v.profile === "HQ") ? "pass" : L.videoCodec ? level(vc) : "warn", vc.allowed.map((c) => CODECS[c] || c.toUpperCase()).join(" or "), `${v.codec || "unknown"}${master && v.profile !== "HQ" ? ` ${v.profile || "of another kind"}` : ""}`, L.videoCodec);
+  // High is the most a place that names one takes: High 10 and High 4:2:2 are
+  // over it. A level ffprobe cannot tell is under 0.
+  if (L.level && v.codec === "h264") add("profile and level", v.level <= L.level.max && !/^High ./.test(v.profile) ? "pass" : level(L.level), `High ${levelText(L.level.max)} at most`, [v.profile || "unknown", v.level > 0 ? levelText(v.level) : ""].filter(Boolean).join(" "), L.level);
   const pf = L.pixFmt || { allowed: ["yuv420p", "yuvj420p"] };
-  add("chroma", pf.allowed.includes(v.pixFmt) ? "pass" : L.pixFmt ? level(pf) : "warn", "4:2:0 (yuv420p)", v.pixFmt || "unknown", L.pixFmt);
+  if (!master) add("chroma", pf.allowed.includes(v.pixFmt) ? "pass" : L.pixFmt ? level(pf) : "warn", "4:2:0 (yuv420p)", v.pixFmt || "unknown", L.pixFmt);
   if (v.fieldOrder && !/^(progressive|unknown)$/.test(v.fieldOrder)) add("progressive", L.progressive ? level(L.progressive) : "warn", "progressive", v.fieldOrder, L.progressive);
-  if (L.videoBitrate) {
+  if (L.videoBitrate && !master) {
     const bits = v.bitRate || Math.max(0, i.bitRate - (i.audio ? i.audio.bitRate : 0));
     add("video bit rate", bits <= L.videoBitrate.max ? "pass" : level(L.videoBitrate), `${L.videoBitrate.max / 1e6} Mb/s at most`, `${(bits / 1e6).toFixed(1)} Mb/s`, L.videoBitrate);
   }
+  // An app store opens the file itself and shows a version of its own, so its page
+  // asks for no order of the boxes and nothing of edit lists, which a file out of
+  // an editor of Apple's has.
+  const asIs = Boolean(place.preview);
   if (!lay) add("MP4 layout", "warn", "boxes that can be read", "could not be read, so the index and edit lists were not checked", null);
-  if (lay && lay.faststart !== null) add("index first", lay.faststart ? "pass" : L.faststart ? level(L.faststart) : "warn", "moov before mdat (fast start)", lay.faststart ? "moov first" : "mdat first", L.faststart);
-  if (lay) add("edit lists", lay.shiftingEdits ? (L.editList ? level(L.editList) : "warn") : "pass", "none that skip or delay", lay.shiftingEdits ? `${lay.shiftingEdits} track${lay.shiftingEdits > 1 ? "s" : ""} with one` : lay.editLists ? "only ones that play the whole track" : "none", L.editList);
+  if (lay && lay.faststart !== null && !asIs) add("index first", lay.faststart ? "pass" : L.faststart ? level(L.faststart) : "warn", "moov before mdat (fast start)", lay.faststart ? "moov first" : "mdat first", L.faststart);
+  if (lay && !asIs) add("edit lists", lay.shiftingEdits ? (L.editList ? level(L.editList) : "warn") : "pass", "none that skip or delay", lay.shiftingEdits ? `${lay.shiftingEdits} track${lay.shiftingEdits > 1 ? "s" : ""} with one` : lay.editLists ? "only ones that play the whole track" : "none", L.editList);
 
   // Sound.
   const a = i.audio;
-  if (!a) add("sound", "info", "", "no sound track", null);
+  if (!a) add("sound", L.sound ? level(L.sound) : "info", L.sound ? "a sound track, which may be silent" : "", "no sound track", L.sound);
   else {
     const ac = L.audioCodec || { allowed: ["aac"] };
-    add("audio codec", ac.allowed.includes(a.codec) ? "pass" : L.audioCodec ? level(ac) : "warn", ac.allowed.map((c) => c.toUpperCase()).join(" or "), a.codec || "unknown", L.audioCodec);
-    if (L.sampleRate && L.sampleRate.max) add("sample rate", a.sampleRate <= L.sampleRate.max ? "pass" : level(L.sampleRate), `${L.sampleRate.max / 1000} kHz at most`, `${a.sampleRate / 1000} kHz`, L.sampleRate);
+    add("audio codec", ac.allowed.includes(a.codec) || (master && /^pcm_/.test(a.codec)) ? "pass" : L.audioCodec ? level(ac) : "warn", [...ac.allowed.map((c) => c.toUpperCase()), ...(master ? ["PCM"] : [])].join(" or "), a.codec || "unknown", L.audioCodec);
+    if (L.sampleRate && L.sampleRate.allowed) add("sample rate", L.sampleRate.allowed.includes(a.sampleRate) ? "pass" : level(L.sampleRate), `${L.sampleRate.allowed.map((n) => n / 1000).join(" or ")} kHz`, `${a.sampleRate / 1000} kHz`, L.sampleRate);
+    else if (L.sampleRate && L.sampleRate.max) add("sample rate", a.sampleRate <= L.sampleRate.max ? "pass" : level(L.sampleRate), `${L.sampleRate.max / 1000} kHz at most`, `${a.sampleRate / 1000} kHz`, L.sampleRate);
     else add("sample rate", a.sampleRate === 48000 ? "pass" : "warn", "48 kHz", `${a.sampleRate / 1000} kHz`, L.sampleRate || null);
-    if (L.channels) add("channels", a.channels <= L.channels.max ? "pass" : level(L.channels), `${L.channels.max} at most`, `${a.channels}`, L.channels);
+    // Stereo is one track of two channels, or two of one each.
+    if (L.channels && L.channels.equals) add("channels", a.channels === 2 || (a.channels === 1 && i.audioTracks === 2) ? "pass" : level(L.channels), "stereo", `${a.channels}`, L.channels);
+    else if (L.channels) add("channels", a.channels <= L.channels.max ? "pass" : level(L.channels), `${L.channels.max} at most`, `${a.channels}`, L.channels);
   }
   return rows;
 }

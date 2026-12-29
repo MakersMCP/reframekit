@@ -75,6 +75,30 @@ function outputRate(video, given) {
 const rateText = (r) => (r.den === 1 ? `${r.num}` : `${r.num}/${r.den}`);
 const rateValue = (r) => r.num / r.den;
 
+// The rate of a place's own file: the run's, or for a place that takes no more
+// than a lower one half of it, so that a file at 30 frames a second has every
+// second frame of a video at 60 and shows none twice. A rate whose half is under
+// 23 is held to the most the place takes.
+function rateFor(place, rate) {
+  const { max = Infinity } = (place.limits && place.limits.fps) || {};
+  if (rateValue(rate) <= max + 0.01) return rate;
+  const half = rate.num % 2 ? { num: rate.num, den: rate.den * 2 } : { num: rate.num / 2, den: rate.den };
+  return rateValue(half) >= 23 && rateValue(half) <= max + 0.01 ? half : { num: max, den: 1 };
+}
+
+// The places by the rate of their files, [{ rate, places }], those at the run's
+// own first. Which frame of the video a file shows, and where a part of it
+// begins, goes by that rate.
+function byRate(places, rate) {
+  const groups = new Map([[rateText(rate), { rate, places: [] }]]);
+  for (const place of places) {
+    const own = rateFor(place, rate);
+    if (!groups.has(rateText(own))) groups.set(rateText(own), { rate: own, places: [] });
+    groups.get(rateText(own)).places.push(place);
+  }
+  return [...groups.values()].filter((group) => group.places.length);
+}
+
 // Where a place's file ends when the video is longer than the place takes
 // or than --seconds: at the last shot change that keeps at least 70% of
 // the time allowed, else at the limit itself with a short fade. A file
@@ -89,7 +113,9 @@ const rateValue = (r) => r.num / r.den;
 // millisecond, so that frame is one less than a frame past the limit, or
 // the frame of the rate's grid after it; the frame after that, as 140.04
 // s at 25 fps, is past the limit. `fps` is the files' rate, which the end
-// is on a frame of.
+// is on a frame of. A change that would leave the file shorter than its place
+// takes, where there is room for one that long, is passed over, and the end
+// then says so (`least`).
 function trimFor(place, { duration, shots, seconds, trim, fps, videoFps = fps }) {
   const lim = place.limits && place.limits.seconds;
   let max = Infinity;
@@ -111,20 +137,21 @@ function trimFor(place, { duration, shots, seconds, trim, fps, videoFps = fps })
   const frame = 1 / (videoFps > 0 ? videoFps : fps);
   const first = Math.ceil(max / frame - 1e-6) * frame;
   const onLimit = (t) => t <= max + 1e-6 || t < max + frame - 0.0005 || t <= first + 0.0005;
-  const cut = shots
-    .slice(1)
-    .map((s) => s.start)
-    .filter((t) => onLimit(t) && t >= 0.7 * room)
-    .pop();
+  const least = lim && lim.min <= room ? lim.min : 0;
+  const late = shots.slice(1).map((s) => s.start).filter((t) => onLimit(t) && t >= 0.7 * room);
+  const cut = late.filter((t) => t >= least).pop();
   if (cut !== undefined && cut <= room + 1e-6) return { end: r3(cut), atCut: true, why, limit: max };
   if (cut !== undefined) return { end: last, atCut: true, before: r3(cut), why, limit: max };
-  return { end: last, atCut: false, why, limit: max };
+  return { end: last, atCut: false, why, limit: max, ...(late.length ? { least } : {}) };
 }
 
 // The size of a place's file in fit mode: the picture's own shape, as
-// large as fits the place's frame.
+// large as fits the place's frame, or that frame itself where the place takes
+// no other size and the picture has its shape but for a few rows, as a phone's
+// recording of 1170x2532 has that of 886x1920.
 function fitSize(picture, place) {
   const s = Math.min(place.width / picture.w, place.height / picture.h);
+  if (place.limits && place.limits.exact && Math.abs((picture.w * place.height) / (picture.h * place.width) - 1) < 0.005) return { width: place.width, height: place.height };
   return { width: Math.max(2, even(picture.w * s)), height: Math.max(2, even(picture.h * s)) };
 }
 
@@ -605,6 +632,7 @@ function dynamicWhy(measured, ceiling, aim) {
 // The sound's filter graph, ending in [a], or null. `ceiling` is the true
 // peak loudnorm holds the sound under, in dBTP, and `aim` the loudness it
 // is asked for, the target unless an earlier try missed it.
+const soundEnd = (end) => Math.max(1, Math.floor(end * 48000) - PRIMING);
 function audioGraph(job, ctx, measured, ceiling = -2, aim = ctx.lufs) {
   const { info } = ctx;
   if (!info.audio) return null;
@@ -627,7 +655,7 @@ function audioGraph(job, ctx, measured, ceiling = -2, aim = ctx.lufs) {
   const end = job.trim ? job.trim.end : info.duration;
   // Timestamps are counted again from the samples, since loudnorm's
   // frames can leave gaps that would lengthen the track.
-  chain.push("aresample=48000", `atrim=start_sample=${PRIMING}`, "asetpts=N/SR/TB", `atrim=end_sample=${Math.max(1, Math.floor(end * 48000) - PRIMING)}`);
+  chain.push("aresample=48000", `atrim=start_sample=${PRIMING}`, "asetpts=N/SR/TB", `atrim=end_sample=${soundEnd(end)}`);
   if (job.trim) {
     const d = job.trim.atCut ? 0.15 : 0.5;
     chain.push(`afade=t=out:st=${Math.max(0, job.trim.end - d - PRIMING / 48000).toFixed(4)}:d=${d}`);
@@ -640,14 +668,19 @@ function audioGraph(job, ctx, measured, ceiling = -2, aim = ctx.lufs) {
   return `[0:${info.audio.index}]${chain.join(",")}[a]`;
 }
 
+// A track of silence as long as a file, for a place that refuses a video without
+// a sound track. No input is read for it.
+const silentGraph = (end) => `anullsrc=channel_layout=stereo:sample_rate=48000,atrim=end_sample=${soundEnd(end)}[a]`;
+
 // The encoder's settings: x264 by quality with a ceiling on the bit rate,
 // two B-frames and a closed GOP of two seconds, as YouTube recommends; the
-// others by bit rate. -use_editlist 0 with negative composition offsets
+// others by bit rate, and x264 too where the place asks for one (`aim`), at no
+// higher `level` than it takes. -use_editlist 0 with negative composition offsets
 // keeps the file free of edit lists (Instagram refuses them, YouTube asks
 // for none) without moving the first frame.
 // `floor` asks for a steady bit rate, padded where the picture needs
 // less, for a file that has to reach a least size.
-function videoArgs({ encoder, fps, maxrate, bitrate, floor = false, pass, passlog, height, width }) {
+function videoArgs({ encoder, fps, maxrate, aim = 0, level = null, bitrate, floor = false, pass, passlog, height, width }) {
   const gop = String(Math.max(1, Math.round(rateValue(fps) * 2)));
   const pixels = width * height;
   const typical = pixels > 2_200_000 ? 16_000_000 : pixels > 1_000_000 ? 8_000_000 : 5_000_000;
@@ -655,11 +688,12 @@ function videoArgs({ encoder, fps, maxrate, bitrate, floor = false, pass, passlo
     const args = ["-c:v", "libx264", "-preset", "medium", "-profile:v", "high", "-bf", "2", "-g", gop, "-keyint_min", String(Math.max(1, Math.round(rateValue(fps) / 2)))];
     if (floor) args.push("-b:v", String(bitrate), "-minrate", String(bitrate), "-maxrate", String(bitrate), "-bufsize", String(bitrate), "-x264-params", "nal-hrd=cbr");
     else if (bitrate) args.push("-b:v", String(bitrate), "-maxrate", String(Math.round(bitrate * 1.5)), "-bufsize", String(Math.round(bitrate * 2)));
-    else args.push("-crf", "20", "-maxrate", String(maxrate), "-bufsize", String(maxrate * 2));
+    else args.push(...(aim ? ["-b:v", String(aim)] : ["-crf", "20"]), "-maxrate", String(maxrate), "-bufsize", String(maxrate * 2));
+    if (level) args.push("-level", level);
     if (pass) args.push("-pass", String(pass), "-passlogfile", passlog);
     return args;
   }
-  const rate = String(bitrate || Math.min(maxrate, typical * (rateValue(fps) > 40 ? 1.5 : 1)));
+  const rate = String(bitrate || aim || Math.min(maxrate, typical * (rateValue(fps) > 40 ? 1.5 : 1)));
   return ["-c:v", encoder.name, "-b:v", rate, "-maxrate", rate, ...(floor ? ["-minrate", rate] : []), "-bf", encoder.name === "h264_videotoolbox" ? "2" : "0", "-g", gop];
 }
 
@@ -681,11 +715,19 @@ const COMMON = ["-color_range", "tv", "-colorspace", "bt709", "-color_primaries"
 // keeps its peaks under -1 dBTP and comes nearest the target is kept, and
 // with it what the first try at the target measured, and whether a try
 // nearer the target was set aside for its peaks.
+//
+// A video without sound has none in its files, but for a place that refuses
+// such a video (`needsSound`), whose file gets a silent track.
 async function encodeSound(job, ctx) {
   const { info, work, log, lufs } = ctx;
-  if (!info.audio) return null;
   const file = `sound-${job.id}.m4a`;
   const end = job.trim ? job.trim.end : info.duration;
+  const encoded = ["-map", "[a]", "-c:a", "aac", "-b:a", String(job.audioBitrate), "-ar", "48000", "-ac", "2", "-movflags", "+faststart+negative_cts_offsets", "-use_editlist", "0", "-t", end.toFixed(4), "-y"];
+  if (!info.audio) {
+    if (!job.needsSound) return null;
+    await mustRun(["-nostats", "-loglevel", "error", "-filter_complex", silentGraph(end), ...encoded, file], `Making the silent track of ${job.file}`, { cwd: work, wrote: path.join(work, file) });
+    return { file, silentTrack: true };
+  }
   const loud = job.measured && Number.isFinite(job.measured.i) && job.measured.i > -70;
   let ceiling = -2;
   let aim = lufs;
@@ -696,7 +738,7 @@ async function encodeSound(job, ctx) {
   for (let attempt = 1; attempt <= 5; attempt++) {
     const name = `sound-${job.id}-${attempt}.m4a`;
     const graph = audioGraph(job, ctx, job.measured, ceiling, aim);
-    const r = await mustRun(["-nostats", "-loglevel", "info", ...openSound(info), "-filter_complex", graph, "-map", "[a]", "-c:a", "aac", "-b:a", String(job.audioBitrate), "-ar", "48000", "-ac", "2", "-movflags", "+faststart+negative_cts_offsets", "-use_editlist", "0", "-t", end.toFixed(4), "-y", name], `Setting the sound of ${job.file}`, { cwd: work, wrote: path.join(work, name) });
+    const r = await mustRun(["-nostats", "-loglevel", "info", ...openSound(info), "-filter_complex", graph, ...encoded, name], `Setting the sound of ${job.file}`, { cwd: work, wrote: path.join(work, name) });
     // loudnorm says how it went at the end of what it printed, in a pass
     // that has it: sound too quiet to set goes without it (audioGraph()).
     const m = loudnormInput(job.measured, ceiling, aim) && /"normalization_type"\s*:\s*"(\w+)"/.exec(saidBy("loudnorm", r.stderr));
@@ -785,7 +827,7 @@ async function encodeJob(job, ctx) {
     const after = first ? ["-t", end.toFixed(4), "-f", "null", "-"] : [...tail, "-y", file];
     const inputs = [...openPicture(info), ...(heard && !first ? ["-f", "mov", "-i", heard.file] : [])];
     // Its errors alone, without the tags of the video it reads.
-    const args = ["-hide_banner", "-nostdin", "-nostats", "-loglevel", "error", "-progress", "pipe:1", ...inputs, ...io, ...videoArgs({ encoder, fps: job.fps, maxrate: job.maxrate, bitrate, floor, pass, passlog: `pass-${job.id}`, width: job.width, height: job.height }), ...after];
+    const args = ["-hide_banner", "-nostdin", "-nostats", "-loglevel", "error", "-progress", "pipe:1", ...inputs, ...io, ...videoArgs({ encoder, fps: job.fps, maxrate: job.maxrate, aim: job.aim, level: job.level, bitrate, floor, pass, passlog: `pass-${job.id}`, width: job.width, height: job.height }), ...after];
     const r = await run(args, { cwd: work, onStdout: progress(what) });
     // ffmpeg 4.4 ends well when the disk fills up as it writes the file's
     // index (unfinished()).
@@ -861,8 +903,8 @@ async function encodeJob(job, ctx) {
   if (sound) fs.rmSync(path.join(wayIn(work), sound.file), { force: true });
   const all = [];
   for (const { places, file, cover, size, twoPass, raised, heard = sound } of files) {
-    const { loudness = null, normalization = null, why: dynamicWhy = null, ceiling = null, aim = null, firstTry = null, held = false, tries: soundTries = 0 } = heard || {};
-    all.push({ places, file, cover, size, twoPass, raised, loudness, normalization, dynamicWhy, ceiling, aim, firstTry, held, soundTries, ...(await finishFile({ file, cover, end, job, ctx })) });
+    const { loudness = null, normalization = null, why: dynamicWhy = null, ceiling = null, aim = null, firstTry = null, held = false, tries: soundTries = 0, silentTrack = false } = heard || {};
+    all.push({ places, file, cover, size, twoPass, raised, silentTrack, loudness, normalization, dynamicWhy, ceiling, aim, firstTry, held, soundTries, ...(await finishFile({ file, cover, end, job, ctx })) });
   }
   return all;
 }
@@ -899,8 +941,10 @@ async function finishFile({ file, cover, end, job, ctx }) {
   return { made, coverAt: r3(coverAt) };
 }
 
-// The jobs: one per picture and length, with the places it serves.
-function jobsFor(places, ctx) {
+// The jobs: one per picture and length, with the places it serves. `before` is
+// how many jobs the run has already, for places whose files run at another rate:
+// a job's number names the files it works with.
+function jobsFor(places, ctx, before = 0) {
   const { info, picture, shots, mode, seconds, trim, lufs } = ctx;
   const fps = ctx.fps;
   const jobs = [];
@@ -916,19 +960,23 @@ function jobsFor(places, ctx) {
     const limits = place.limits || {};
     const { by } = sizeLimit(place);
     const minBytes = limits.bytes && limits.bytes.min ? limits.bytes.min : 0;
-    const placeRate = limits.videoBitrate && limits.videoBitrate.max ? limits.videoBitrate.max : Infinity;
+    const { max: placeRate = Infinity, aim = 0 } = limits.videoBitrate || {};
     const pixels = size.width * size.height;
-    const maxrate = Math.round(Math.min(placeRate * 0.9, pixels > 2_200_000 ? 40_000_000 : pixels > 1_000_000 ? 20_000_000 : 12_000_000));
-    // Instagram's API asks for 128 kb/s; the rest get 192.
-    const audioBitrate = limits.audioCodec && limits.audioCodec.source === "instagram" ? 128_000 : 192_000;
+    const maxrate = aim ? placeRate : Math.round(Math.min(placeRate * 0.9, pixels > 2_200_000 ? 40_000_000 : pixels > 1_000_000 ? 20_000_000 : 12_000_000));
+    const level = limits.level ? (limits.level.max / 10).toFixed(1) : null;
+    // Instagram's API asks for 128 kb/s and the App Store for 256; the rest get
+    // 192.
+    const audioBitrate = limits.audioCodec && limits.audioCodec.source === "instagram" ? 128_000 : place.preview ? 256_000 : 192_000;
+    const needsSound = Boolean(limits.sound);
     // Places that need the same picture share one encode, made to the
     // strictest of their bit rates: the same window's shape, size and
     // length, or in fit mode, which uses no window, the same size and
     // length whatever the place's shape. Their file size limits are held to
     // once it is made (encodeJob()). Why each of them is cut is kept by its
     // name in `cuts`: one place may take no more than 15 s, where --seconds
-    // asked for 20 of another, and both end at one shot change.
-    const same = jobs.find((j) => (mode === "fit" || j.key === key) && j.width === size.width && j.height === size.height && (j.trim ? j.trim.end : null) === (cut ? cut.end : null));
+    // asked for 20 of another, and both end at one shot change. A place that asks
+    // for a bit rate or a sound track of its own shares with none that does not.
+    const same = jobs.find((j) => (mode === "fit" || j.key === key) && j.width === size.width && j.height === size.height && j.aim === aim && j.needsSound === needsSound && (j.trim ? j.trim.end : null) === (cut ? cut.end : null));
     if (same) {
       same.places.push(place);
       same.cuts[place.name] = cut;
@@ -937,10 +985,10 @@ function jobsFor(places, ctx) {
       same.audioBitrate = Math.min(same.audioBitrate, audioBitrate);
       continue;
     }
-    const id = jobs.length + 1;
-    jobs.push({ id, key, width: size.width, height: size.height, mode, trim: cut, cuts: { [place.name]: cut }, hold, fps, maxrate, audioBitrate, minBytes, minFor: minBytes ? place.label : null, minBy: minBytes ? by : null, places: [place], file: `${place.name}.mp4`, cover: `${place.name}-cover.jpg`, cmdFile: `window-${id}.cmd`, lufs });
+    const id = before + jobs.length + 1;
+    jobs.push({ id, key, width: size.width, height: size.height, mode, trim: cut, cuts: { [place.name]: cut }, hold, fps, maxrate, aim, level, audioBitrate, needsSound, minBytes, minFor: minBytes ? place.label : null, minBy: minBytes ? by : null, places: [place], file: `${place.name}.mp4`, cover: `${place.name}-cover.jpg`, cmdFile: `window-${id}.cmd`, lufs });
   }
   return jobs;
 }
 
-module.exports = { outputRate, rateText, rateValue, trimFor, fitSize, nudgeOf, roomForLast, shownTimes, cropCommands, fineCrops, padExpression, videoGraph, audioGraph, loudnormInput, dynamicWhy, measureLoudness, loudnessOf, encodeSound, sizeLimit, encodeJob, jobsFor, windowOf, bytesText };
+module.exports = { outputRate, rateText, rateValue, rateFor, byRate, trimFor, fitSize, nudgeOf, roomForLast, shownTimes, cropCommands, fineCrops, padExpression, videoGraph, audioGraph, loudnormInput, dynamicWhy, measureLoudness, loudnessOf, encodeSound, sizeLimit, encodeJob, jobsFor, windowOf, bytesText };

@@ -6,7 +6,7 @@
 // they were read, the parameters that render again, and last the shots and
 // what each window does.
 
-const { SOURCES } = require("./places");
+const { SOURCES, sizeWords } = require("./places");
 const { windowLabel } = require("./sheet");
 const { moves } = require("./plan");
 const { partWords } = require("./part");
@@ -259,7 +259,7 @@ function resizedText(f) {
 // are of a part, whose times are the video's and not the file's.
 function trimText(f, { seconds = {}, bytes = {} } = {}, part = false) {
   const t = f.trimmed;
-  const where = t.atCut ? (typeof t.before === "number" ? `at ${secs(t.end)}, just before the shot change at ${secs(t.before)}` : `at the shot change at ${secs(t.end)}`) : `at ${secs(t.end)}, with a half second fade, since no shot change fell in the last 30% of the time allowed`;
+  const where = t.atCut ? (typeof t.before === "number" ? `at ${secs(t.end)}, just before the shot change at ${secs(t.before)}` : `at the shot change at ${secs(t.end)}`) : `at ${secs(t.end)}, with a half second fade, since ${typeof t.least === "number" ? `a shot change before ${t.least} s would leave it shorter than ${f.label} takes` : "no shot change fell in the last 30% of the time allowed"}`;
   const why = t.why === "asked" ? `--seconds asked for ${t.limit} s at most` : seconds.cut ? `${f.label} recommends ${t.limit} s at most, and a longer video would look poor in the ${limitSize(bytes.max)} it takes` : `${f.label} takes ${t.limit} s at most`;
   return `${f.file} ends ${where}${part ? ", in the video's own time" : ""}: ${why}.`;
 }
@@ -334,9 +334,11 @@ function formatsMarkdown(r, { modeNotes = [], next = null, program = "reframekit
   const s = r.source;
   const part = typeof r.from === "number" && typeof r.to === "number";
   lines.push(`From ${md(r.video)}: ${s.width}x${s.height} at ${s.fps} fps, ${lengthText(r, s.seconds)}, ${r.shots.length} ${r.shots.length === 1 ? "shot" : "shots"}${s.sound ? "" : ", no sound"}. ${r.mode === "fit" ? "Each file keeps the picture's own shape (--mode fit), as large as the place's frame allows." : `${goBy(r.focus, r.shots.length, given, Object.keys(r.shots[0].windows).length)}, so look at ${names([...sheets, ...(followed ? ["followed.png"] : [])])} before the files go out.`}`, "");
+  // A file without a sound track, as one of a part of the video that has no sound.
+  const mute = (f) => f.checks.some((c) => c.name === "sound" && /^no sound/.test(c.found));
   lines.push("| File | For | Size | Length | File size | Loudness | Limits |", "| --- | --- | --- | --- | --- | --- | --- |");
   for (const f of r.files) {
-    const loud = f.lufs === null || f.lufs === undefined ? (s.sound ? "silent" : "no sound") : `${f.lufs.toFixed(1)} LUFS, ${f.truePeak.toFixed(1)} dBTP`;
+    const loud = f.lufs === null || f.lufs === undefined ? (f.silentTrack ? "silent track" : s.sound && !mute(f) ? "silent" : "no sound") : `${f.lufs.toFixed(1)} LUFS, ${f.truePeak.toFixed(1)} dBTP`;
     const fits = f.pass ? (f.checks.some((c) => c.status === "warn") ? "pass, with warnings" : "pass") : `fail: ${f.checks.filter((c) => c.status === "fail").map((c) => c.name).join(", ")}`;
     const also = [f.sameAs ? `a copy of ${md(f.sameAs)}` : "", f.earlier ? "from an earlier run" : ""].filter(Boolean).join(", ");
     // A kept file that could not be measured has what formats.json gave of
@@ -382,7 +384,10 @@ function formatsMarkdown(r, { modeNotes = [], next = null, program = "reframekit
   lines.push("");
 
   lines.push("## Sound", "");
-  if (!s.sound) lines.push("The video has no sound, so neither have the files.");
+  // Files for a place that refuses a video without a sound track (render.js).
+  const silent = made.filter((f) => f.silentTrack);
+  const theirs = silent.length ? `${names(silent.map((f) => f.file))}: App Store Connect refuses a preview without a sound track, so ${silent.length > 1 ? "each has a silent one" : "it has a silent one"}` : "";
+  if (!s.sound || (made.length && made.every((f) => f.silentTrack || mute(f)))) lines.push(`The video has no sound${s.sound ? " in this part" : ""}, so neither have the files${theirs ? `, but for ${theirs}` : ""}.`);
   else {
     const own = made.filter((f) => !f.sameAs && f.lufs !== null);
     if (!own.length) lines.push("The sound is silent, so its level was left as it is. The files carry it as AAC at 48 kHz.");
@@ -438,8 +443,8 @@ function formatsMarkdown(r, { modeNotes = [], next = null, program = "reframekit
     const L = r.limits[f.place] || {};
     const len = L.seconds ? [L.seconds.min !== undefined ? `${L.seconds.min} s` : "", L.seconds.max !== undefined ? `${L.seconds.max} s` : ""].filter(Boolean).join(" to ") : "";
     const bytes = L.bytes ? `${L.bytes.min ? `${limitSize(L.bytes.min)} to ` : ""}${limitSize(L.bytes.max)}` : "";
-    const fps = L.fps ? `${L.fps.min} to ${L.fps.max}` : "";
-    const other = [L.shape ? L.shape.what : "", L.videoBitrate ? `${L.videoBitrate.max / 1e6} Mb/s` : "", L.width ? `${L.width.max} px wide` : "", L.side ? `sides ${L.side.min} to ${L.side.max} px` : "", L.pixels ? L.pixels.what : ""].filter(Boolean).join(", ");
+    const fps = L.fps ? (L.fps.min === undefined ? `${L.fps.max} at most` : `${L.fps.min} to ${L.fps.max}`) : "";
+    const other = [L.exact ? sizeWords(L.exact.sizes) : "", L.sound ? "a sound track" : "", L.shape ? L.shape.what : "", L.videoBitrate ? `${L.videoBitrate.max / 1e6} Mb/s` : "", L.width ? `${L.width.max} px wide` : "", L.side ? `sides ${L.side.min} to ${L.side.max} px` : "", L.pixels ? L.pixels.what : ""].filter(Boolean).join(", ");
     const sources = [...new Set(Object.values(L).map((x) => x && x.source).filter((k) => typeof k === "string" && Object.hasOwn(SOURCES, k)))];
     lines.push(`| ${f.label} | ${len || "none given"} | ${bytes || "none given"} | ${fps || "none given"} | ${other} | ${sources.map((k) => `[${SOURCES[k].name}](${SOURCES[k].url})`).join(", ") || "general checks only"} |`);
   }

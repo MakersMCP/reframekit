@@ -661,6 +661,8 @@ function probe(file, name = file, held = null, given = false) {
       index: v.index,
       codec: v.codec_name || "",
       profile: v.profile || "",
+      // As ffprobe gives it, 40 for H.264's 4.0, and under 0 where it cannot tell.
+      level: Number.isFinite(v.level) ? v.level : -99,
       width,
       height,
       displayWidth: w,
