@@ -12,7 +12,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const test = require("node:test");
 const { spawnSync } = require("node:child_process");
-const { fixture, ffmpeg, probe, loudness, frameAt, cli, outDir, dir, CLI, TWO_SHOTS, paintedVideo, recording, numbered, numbersOf, fieldByField, windowFrames, knows } = require("./helpers");
+const { fixture, ffmpeg, probe, loudness, frameAt, cli, outDir, dir, CLI, ENCODE, SOUND, TWO_SHOTS, paintedVideo, recording, numbered, numbersOf, fieldByField, windowFrames, knows } = require("./helpers");
 const { layoutOf } = require("../skills/reframekit/scripts/lib/check");
 const { encodeJob, jobsFor, outputRate, sizeLimit } = require("../skills/reframekit/scripts/lib/render");
 const { probe: kitProbe } = require("../skills/reframekit/scripts/lib/ffmpeg");
@@ -529,18 +529,23 @@ test("quiet sound with sharp clicks still reaches -14 LUFS, its peaks under -1 d
   assert.match(fs.readFileSync(path.join(outDir("quiet-clicks"), "FORMATS.md"), "utf8"), /For 180x320\.mp4 one gain change would have pushed the peaks over the ceiling, so loudnorm worked dynamically there/);
 });
 
-test("FORMATS.md gives why loudnorm worked dynamically from what the run measured: a steady tone's range of 0 LU, not peaks far under the ceiling", () => {
-  // The test video's sound is a steady 440 Hz tone at -36 LUFS, whose
-  // true peak, raised to -14 LUFS, stays near -12 dBTP.
-  const out = outDir("steady-tone");
-  const run = cli([fixture("twoShots"), "--for", "180x320", "--out", out, "--json"]);
-  assert.equal(run.status, 0, run.stderr);
-  const f = JSON.parse(run.stdout).files[0];
-  assert.equal(f.normalization, "dynamic");
-  assert.ok(f.truePeak < -5, `true peak ${f.truePeak}`);
-  const md = fs.readFileSync(path.join(out, "FORMATS.md"), "utf8");
-  assert.match(md, /For 180x320\.mp4 loudnorm worked dynamically, as it does on a sound whose loudness range measures 0 LU, as a steady tone's or a hum's does\./);
-  assert.doesNotMatch(md, /peaks over the ceiling/);
+// loudnorm takes a loudness range of 0 LU, as a tone's, a hum's or one short
+// sound's is, for one nobody measured, and then set such a sound dynamically: a
+// tone in the last third of a recording came out at -22 LUFS.
+test("a sound whose loudness range measures 0 LU is set by one gain change like any other: a steady tone, and one that begins 4 seconds into a recording and is all its sound", () => {
+  const late = path.join(dir, "late-tone.mkv");
+  const film = ["-f", "lavfi", "-i", "testsrc2=s=320x180:r=25:d=6", "-itsoffset", "4", "-f", "lavfi", "-i", "sine=f=440:r=48000:d=2"];
+  ffmpeg([...film, "-map", "0:v", "-map", "1:a", ...ENCODE, ...SOUND, late]);
+  for (const [name, video] of [["steady-tone", fixture("twoShots")], ["late-tone", late]]) {
+    const out = outDir(name);
+    const run = cli([video, "--for", "180x320", "--out", out, "--json"]);
+    assert.equal(run.status, 0, run.stderr);
+    const f = JSON.parse(run.stdout).files[0];
+    assert.equal(f.normalization, "linear", name);
+    assert.ok(Math.abs(f.lufs + 14) <= 0.5, `${name}: ${f.lufs} LUFS`);
+    assert.ok(f.truePeak < -5, `${name}: true peak ${f.truePeak}`);
+    assert.match(fs.readFileSync(path.join(out, "FORMATS.md"), "utf8"), /One gain change did it, so the mix is unchanged\./);
+  }
 });
 
 test("sound that measures louder than 0 LUFS, as a square wave at full scale does, is set to -14 LUFS like any other", () => {
@@ -598,11 +603,10 @@ test("FORMATS.md says which way a file's sound was set again, and names sharp pe
       file("quiet", { lufs: -15.3, heldByPeak: true }),
       file("stubborn", { lufs: -12.9 }),
       file("film", { lufs: -14.1, normalization: "dynamic", aimed: -12.3, firstTry: { lufs: -15.4, normalization: "dynamic" } }),
-      file("hum", { normalization: "dynamic" }),
       file("odd", { normalization: "dynamic" }),
     ],
     // Why loudnorm worked dynamically, as the run found it.
-    loudnorm: { "clicks.mp4": { why: "peaks", first: "peaks" }, "film.mp4": { why: "wide", first: "wide", lra: 23.4 }, "hum.mp4": { why: "steady", lra: 0 }, "odd.mp4": { why: null } },
+    loudnorm: { "clicks.mp4": { why: "peaks", first: "peaks" }, "film.mp4": { why: "wide", first: "wide", lra: 23.4 }, "odd.mp4": { why: null } },
   };
   const md = formatsMarkdown(r);
   assert.match(md, /square\.mp4 came out at -13\.1 LUFS, louder than -14 LUFS, so its sound was set again asking for -14\.9 LUFS\./);
@@ -613,11 +617,11 @@ test("FORMATS.md says which way a file's sound was set again, and names sharp pe
   // Each file loudnorm set dynamically is said to be with its own reason,
   // or with none where the run found none.
   assert.match(md, /film\.mp4 came out at -15\.4 LUFS, short of -14 LUFS: loudnorm worked dynamically on it, as it does on a sound whose loudness range measures more than 20 LU\. So its sound was set again asking for -12\.3 LUFS\./);
-  assert.match(md, /For clicks\.mp4 one gain change would have pushed the peaks over the ceiling, so loudnorm worked dynamically there, which narrows the range between quiet and loud a little\. For hum\.mp4 loudnorm worked dynamically, as it does on a sound whose loudness range measures 0 LU, as a steady tone's or a hum's does\. For film\.mp4 the sound's loudness range measured 23\.4 LU, more than the 20 LU reframekit lets loudnorm keep, so loudnorm worked dynamically there, which narrows the range between quiet and loud\. For odd\.mp4 loudnorm worked dynamically, which narrows the range between quiet and loud a little\./);
+  assert.match(md, /For clicks\.mp4 one gain change would have pushed the peaks over the ceiling, so loudnorm worked dynamically there, which narrows the range between quiet and loud a little\. For film\.mp4 the sound's loudness range measured 23\.4 LU, more than the 20 LU reframekit lets loudnorm keep, so loudnorm worked dynamically there, which narrows the range between quiet and loud\. For odd\.mp4 loudnorm worked dynamically, which narrows the range between quiet and loud a little\./);
   // Without what the run found, no reason is given.
   const bare = formatsMarkdown({ ...r, loudnorm: undefined });
   assert.match(bare, /clicks\.mp4 came out at -16\.5 LUFS, short of -14 LUFS: loudnorm worked dynamically on it\. So its sound/);
-  assert.match(bare, /For clicks\.mp4, film\.mp4, hum\.mp4 and odd\.mp4 loudnorm worked dynamically, which narrows the range between quiet and loud a little\./);
+  assert.match(bare, /For clicks\.mp4, film\.mp4 and odd\.mp4 loudnorm worked dynamically, which narrows the range between quiet and loud a little\./);
 });
 
 test("the table of shots names each window in words its legend explains, in a plan and in a render, and the sheet has the same words", () => {

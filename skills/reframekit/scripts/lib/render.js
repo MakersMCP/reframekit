@@ -617,8 +617,11 @@ async function loudnessOf(file, work, what = path.basename(file), info = { file,
 // measurement, `i`, `tp`, `thresh`, after the sound is turned down by
 // `down` dB. loudnorm takes a measured loudness and gate of 0 at most, so
 // sound measured louder, as a square wave at full scale is, is turned
-// down first to -1 LUFS, and its measurement with it. null for sound too
-// quiet to set, under -70 LUFS.
+// down first to -1 LUFS, and its measurement with it. It takes a loudness range
+// of 0 LU, as a hum's, a tone's or one short sound's is, for one nobody
+// measured, and then sets the sound dynamically, which left a tone late in a
+// recording 8 LU too quiet: `range` is 0.1 LU at least. null for sound too quiet
+// to set, under -70 LUFS.
 function loudnormInput(measured, ceiling, aim) {
   if (!measured || !Number.isFinite(measured.i) || !(measured.i > -70)) return null;
   const down = Math.max(0, measured.i > 0 ? measured.i + 1 : 0, measured.thresh > 0 ? measured.thresh + 1 : 0);
@@ -630,21 +633,20 @@ function loudnormInput(measured, ceiling, aim) {
     i: Math.round((measured.i - down) * 100) / 100,
     tp: Number.isFinite(measured.tp) ? Math.round((measured.tp - down) * 100) / 100 : -99,
     thresh: Math.round((measured.thresh - down) * 100) / 100,
+    range: Math.max(0.1, measured.lra),
   };
 }
 
 // Why loudnorm sets a sound dynamically rather than with one gain, from
 // what it is given (loudnormInput()), as ffmpeg's loudnorm decides, 4.4
 // and 8 alike: "peaks" when one gain would put the true peak over the
-// ceiling, "steady" when the loudness range measured 0 LU, as a steady
-// tone's or a hum's does, "wide" when the range is wider than the most it
-// keeps, which is 20 LU here; null for another reason, as a loudness
-// measured at 0 LUFS exactly, or none.
+// ceiling, "wide" when the range is wider than the most it keeps, which is
+// 20 LU here; null for another reason, as a loudness measured at 0 LUFS
+// exactly, or none.
 function dynamicWhy(measured, ceiling, aim) {
   const n = loudnormInput(measured, ceiling, aim);
   if (!n) return null;
   if (n.tp + (n.target - n.i) > n.ceiling) return "peaks";
-  if (measured.lra === 0) return "steady";
   if (measured.lra > n.lra) return "wide";
   return null;
 }
@@ -665,7 +667,7 @@ function audioGraph(job, ctx, measured, ceiling = -2, aim = ctx.lufs) {
   const n = loudnormInput(measured, ceiling, aim);
   if (n) {
     if (n.down > 0) chain.push(`volume=${(-n.down).toFixed(2)}dB`);
-    chain.push(`loudnorm=I=${n.target}:TP=${ceiling.toFixed(1)}:LRA=${n.lra}:measured_I=${n.i}:measured_TP=${n.tp}:measured_LRA=${measured.lra}:measured_thresh=${n.thresh}:offset=${Number.isFinite(measured.offset) ? measured.offset : 0}:linear=true:print_format=json`);
+    chain.push(`loudnorm=I=${n.target}:TP=${ceiling.toFixed(1)}:LRA=${n.lra}:measured_I=${n.i}:measured_TP=${n.tp}:measured_LRA=${n.range}:measured_thresh=${n.thresh}:offset=${Number.isFinite(measured.offset) ? measured.offset : 0}:linear=true:print_format=json`);
   }
   // The AAC encoder starts with 1024 samples of its own (priming), which
   // an edit list would hide; without one they play first. So the first

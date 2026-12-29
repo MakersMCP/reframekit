@@ -188,7 +188,6 @@ const runWith = (program) => `${program} --params-once <that file>`;
 // (render.js dynamicWhy()), in the words that follow "as it does on".
 const DYNAMIC = {
   peaks: "sound whose sharp peaks stand far over its loudness",
-  steady: "a sound whose loudness range measures 0 LU, as a steady tone's or a hum's does",
   wide: "a sound whose loudness range measures more than 20 LU",
 };
 
@@ -206,15 +205,13 @@ function setAgain(f, target, why = null) {
 // The words for the files whose sound loudnorm set dynamically, each by
 // why, as the run found it (`loudnorm`, from reframe.js, by file): one gain
 // would have put the peaks over the ceiling, the loudness range measured
-// 0 LU or wider than 20 LU, or no reason found.
+// wider than 20 LU, or no reason found.
 function dynamicText(dyn, loudnorm = {}) {
   const of = (f) => (loudnorm && Object.hasOwn(loudnorm, f.file) ? loudnorm[f.file] : {});
   const by = (why) => dyn.filter((f) => (Object.hasOwn(DYNAMIC, of(f).why || "") ? of(f).why : null) === why);
   const said = [];
   const peaks = by("peaks");
   if (peaks.length) said.push(`For ${names(peaks.map((f) => f.file))} one gain change would have pushed the peaks over the ceiling, so loudnorm worked dynamically there, which narrows the range between quiet and loud a little.`);
-  const steady = by("steady");
-  if (steady.length) said.push(`For ${names(steady.map((f) => f.file))} loudnorm worked dynamically, as it does on ${DYNAMIC.steady}.`);
   const wide = by("wide");
   if (wide.length) {
     const ranges = wide.map((f) => of(f).lra).filter((x) => typeof x === "number");
