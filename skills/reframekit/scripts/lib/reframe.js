@@ -643,8 +643,13 @@ async function reframed(video, options) {
   };
   // What to do with such a file: hold its picture for the length of the
   // sound, as ffmpeg's tpad filter does with the file as it is (-loop 1
-  // takes only a picture's own file, SKILL.md).
-  const briefRefusal = (frames, seconds, info) => new Error(`${video} holds ${frames === 1 ? "one picture" : `${seconds.toFixed(2)} s of picture`} under ${info.duration.toFixed(2)} s of sound, not a video to reframe: hold its picture as long as the sound first, as ffmpeg's tpad filter does`);
+  // takes only a picture's own file, SKILL.md). One with no sound, or none of
+  // the sound it states, has nothing to hold it for.
+  const briefRefusal = (frames, seconds, info) => {
+    const holds = `${video} holds ${frames === 1 ? "one picture" : `${seconds.toFixed(2)} s of picture`}`;
+    if (!info.audio) return new Error(`${holds} where it states ${info.duration.toFixed(2)} s, not a video to reframe`);
+    return new Error(`${holds} under ${info.duration.toFixed(2)} s of sound, not a video to reframe: hold its picture as long as the sound first, as ffmpeg's tpad filter does`);
+  };
   // The reading of the picture, with a brief one refused in those words.
   const read = (info, work, dir) =>
     analyze(info.file, info, { work, log, name: path.basename(video), shown: dir }).catch((err) => {

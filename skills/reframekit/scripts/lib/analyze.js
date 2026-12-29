@@ -484,10 +484,13 @@ function cutShort({ scores, counted, piped, times, cropLast }) {
 // muxer than ffmpeg's states no length for its picture. What scdet scored
 // tells it: { frames, seconds } of the picture, or null for one that is
 // longer, or that has no frame at all. ffmpeg 8 fails such a reading, as
-// its fps filters get no frame, and 4.4 reads a frame or none.
-function briefPicture(scd, info) {
+// its fps filters get no frame, and 4.4 reads a frame or none. Without a
+// sound only a reading that gave nothing (`none`) is told so, as of a video
+// cut short after its first frames: one frame can be all there is of a
+// recording of a screen that never changed.
+function briefPicture(scd, info, none = false) {
   // A part can lie where one frame stands, as in a recording of a screen.
-  if (info.part || !info.audio || !(info.duration > 0.2) || !scd.length) return null;
+  if (info.part || !(info.audio || none) || !(info.duration > 0.2) || !scd.length) return null;
   const frame = info.video.fps > 0 ? 1 / info.video.fps : 0.04;
   const seconds = scd.length ? scd.t[scd.length - 1] - scd.t[0] + frame : 0;
   return seconds < 0.2 ? { frames: scd.length, seconds } : null;
@@ -697,14 +700,14 @@ async function analyze(file, info, { work, log = () => {}, name = path.basename(
     .join("\n");
   // A brief picture (briefPicture()) is refused with what it is, in place
   // of what ffmpeg 8 says of the outputs its fps filters left empty.
-  const brief = (scd) => {
-    const b = briefPicture(scd, info);
+  const brief = (scd, none) => {
+    const b = briefPicture(scd, info, none);
     return b ? Object.assign(new Error(`${name} holds a brief picture under a longer sound`), { brief: b }) : null;
   };
   if (r.code !== 0) {
     if (!r.signal && ownLines(said).some((line) => /Nothing was written into output file/.test(line)) && !refusal(said)) {
       const scored = scoresOf(path.join(work, "scd.txt"));
-      const b = brief(scored);
+      const b = brief(scored, true);
       if (b) throw b;
       // ffmpeg 8 fails as well on a picture of no frame it could decode.
       if (!scored.length) throw new Error(`${name} has no frame ffmpeg could decode`);
@@ -738,7 +741,7 @@ async function analyze(file, info, { work, log = () => {}, name = path.basename(
   // square.
   const picture = barsOf(crop, { width: W, height: H, maxLuma, gw, gh });
   for (const told of ["grid.txt", "scd.txt", "crop.txt"]) fs.rmSync(path.join(wayIn(work), told), { force: true });
-  const short = brief(scd);
+  const short = brief(scd, !frames.length);
   if (short) throw short;
   if (!frames.length) throw new Error(`${name} has no frame ffmpeg could decode`);
   const { cuts: hard, flashes } = detectCuts(scd, frames);

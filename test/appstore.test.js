@@ -38,13 +38,13 @@ const levelOf = (file) => Number(spawnSync("ffprobe", ["-v", "error", "-select_s
 
 // A recording of a phone's screen in the phone's shape: `seconds` at 60 frames a
 // second with no sound, a new screen at each of `cuts`, and a box that moves.
-function phone(file, { seconds, cuts = [], width = 292, height = 632, rate = 60, sound = false }) {
+function phone(file, { seconds, cuts = [], width = 292, height = 632, rate = 60, sound = "" }) {
   const at = [0, ...cuts, seconds];
   const colors = ["0x203050", "0xe0e4ec", "0x30604a", "0xd8c8a0"];
   const inputs = at.slice(1).flatMap((end, i) => ["-f", "lavfi", "-i", `color=c=${colors[i % 4]}:s=${width}x${height}:r=${rate}:d=${end - at[i]}`]);
   const count = at.length - 1;
   const joined = `${Array.from({ length: count }, (_, i) => `[${i}]`).join("")}concat=n=${count}:v=1:a=0[g];color=c=0xff8000:s=40x40:r=${rate}:d=${seconds}[b];[g][b]overlay=x='20+${width - 80}*abs(mod(t,4)/2-1)':y=${height / 2}[v]`;
-  ffmpeg([...inputs, ...(sound ? ["-f", "lavfi", "-i", `sine=f=330:r=48000:d=${seconds}`] : []), "-filter_complex", joined, "-map", "[v]", ...(sound ? ["-map", `${count}:a`, ...SOUND] : []), ...ENCODE, file]);
+  ffmpeg([...inputs, ...(sound ? ["-f", "lavfi", "-i", `${sound}:d=${seconds}`] : []), "-filter_complex", joined, "-map", "[v]", ...(sound ? ["-map", `${count}:a`, ...SOUND] : []), ...ENCODE, file]);
   return file;
 }
 
@@ -313,7 +313,9 @@ test("the first of several sound tracks that holds nothing is said to, as the fi
 });
 
 test("a recording with sound keeps it, set to the loudness asked for, at the rate Apple names", () => {
-  const film = phone(path.join(dir, "talks.mp4"), { seconds: 17, rate: 30, sound: true });
+  // Noise, another on each side, as the encoder of ffmpeg 4.4 gives a lone
+  // tone fewer bits than it is asked for.
+  const film = phone(path.join(dir, "talks.mp4"), { seconds: 17, rate: 30, sound: "aevalsrc=0.6*random(0)-0.3|0.6*random(1)-0.3:s=48000" });
   const out = outDir("talks");
   const made = runParams({ video: film, for: "appstore-iphone", out, json: true });
   assert.equal(made.status, 0, made.stderr);

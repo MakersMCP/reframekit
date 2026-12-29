@@ -609,7 +609,7 @@ test("a video cut short or damaged is said to be cut short only when it is an MP
   const { probe, failure } = require("../skills/reframekit/scripts/lib/ffmpeg");
   const readme = fs.readFileSync(path.join(__dirname, "..", "README.md"), "utf8");
   const limits = readme.slice(readme.indexOf("## Limits"), readme.indexOf("## See also"));
-  assert.match(limits, /^- A video cut short or damaged, as a copy or a download that stopped early, is said to be cut short only when it is an MP4 or a MOV whose boxes show it \(see \[The check\]\(#the-check\)\), and even then a run can refuse it first for what ffprobe reads of it\. Any such video can be refused, or read as far as it goes, in words that do not say for certain that it is cut short, such as End of file, a kind of video reframekit does not read, a picture of 0x0, no video stream or a brief picture under a longer sound, and the refusal, the length and the streams ffprobe gives it and what the run says of its sound can be false of the file or of the video it was cut from: check that the file plays to its end before acting on such a message, and copy or download it again when it does not\.$/m);
+  assert.match(limits, /^- A video cut short or damaged, as a copy or a download that stopped early, is said to be cut short only when it is an MP4 or a MOV whose boxes show it \(see \[The check\]\(#the-check\)\), and even then a run can refuse it first for what ffprobe reads of it\. Any such video can be refused, or read as far as it goes, in words that do not say for certain that it is cut short, such as End of file, a kind of video reframekit does not read, a picture of 0x0, no video stream, a brief picture under a longer sound or one where the file states more, and the refusal, the length and the streams ffprobe gives it and what the run says of its sound can be false of the file or of the video it was cut from: check that the file plays to its end before acting on such a message, and copy or download it again when it does not\.$/m);
   // The check's paragraph says which refusal of a run comes first.
   const checked = readme.slice(readme.indexOf("## The check"), readme.indexOf("## How it works"));
   assert.match(checked, / A run refuses before any work a video cut short so that media it lists is not there and, unless it refuses it first for what ffprobe reads of it \(see \[Limits\]\(#limits\)\), does so in the same words, and, where ffprobe reads it and its index is whole, says what to do: /);
@@ -617,7 +617,7 @@ test("a video cut short or damaged is said to be cut short only when it is an MP
   // before it holds the picture as long as the sound, which would make a
   // still video of a copy cut short.
   const skill = fs.readFileSync(path.join(__dirname, "../skills/reframekit/SKILL.md"), "utf8");
-  assert.match(skill, /^- "under N s of sound", as in "holds one picture under N s of sound": the file is a picture with a sound, as a cover with a talk, or a video cut short, as a copy or a download that stopped early, which can hold less of the sound than N s, or none\. So before any tpad, ask the user whether the file plays to its end, and when it stops early, or they cannot tell, ask for a whole copy or a new download, and reframe that\. For a picture with a sound, give the user the command that holds its picture as long as the sound, `ffmpeg -i <video> -vf tpad=stop_mode=clone:stop_duration=N -c:v libx264 -pix_fmt yuv420p -c:a copy held\.mkv`, and reframe held\.mkv\. When the picture and the sound are files of their own, the user's `ffmpeg -loop 1 -i cover\.png -i talk\.m4a -t N -c:v libx264 -pix_fmt yuv420p -c:a aac talk\.mp4` makes the video\.$/m);
+  assert.match(skill, /^- "under N s of sound", as in "holds one picture under N s of sound": the file is a picture with a sound, as a cover with a talk, or a video cut short, as a copy or a download that stopped early, which can hold less of the sound than N s\. So before any tpad, ask the user whether the file plays to its end, and when it stops early, or they cannot tell, ask for a whole copy or a new download, and reframe that\. "where it states N s" is said of such a file without sound, or with none of the sound it states: ask the same\. For a picture with a sound, give the user the command that holds its picture as long as the sound, `ffmpeg -i <video> -vf tpad=stop_mode=clone:stop_duration=N -c:v libx264 -pix_fmt yuv420p -c:a copy held\.mkv`, and reframe held\.mkv\. When the picture and the sound are files of their own, the user's `ffmpeg -loop 1 -i cover\.png -i talk\.m4a -t N -c:v libx264 -pix_fmt yuv420p -c:a aac talk\.mp4` makes the video\.$/m);
   const folder = outDir("cut-matroska");
   fs.mkdirSync(folder);
   const whole = path.join(folder, "whole.mkv");
@@ -669,11 +669,22 @@ test("a video cut short or damaged is said to be cut short only when it is an MP
       const name = `frames-${kept}${path.extname(file)}`;
       const cut = path.join(folder, name);
       fs.writeFileSync(cut, fs.readFileSync(file).subarray(0, Number(packets[packets.indexOf(frames[kept - 1]) + 1].pos)));
-      assert.match(plan(name), new RegExp(`^reframekit: ${name.replace(".", "\\.")} holds ${holds} under ${stated} s of sound, not a video to reframe: hold its picture as long as the sound first, as ffmpeg's tpad filter does$`), name);
+      // Where the cut keeps nothing of the sound it states, no sound is named.
+      const over = sound(cut) ? `under ${stated} s of sound, not a video to reframe: hold its picture as long as the sound first, as ffmpeg's tpad filter does` : `where it states ${stated} s, not a video to reframe`;
+      assert.match(plan(name), new RegExp(`^reframekit: ${name.replace(".", "\\.")} holds ${holds} ${over}$`), name);
       assert.equal(Number(read(cut, "format=duration").format.duration).toFixed(2), Number(read(file, "format=duration").format.duration).toFixed(2), `${name} states the whole length`);
       assert.ok(sound(cut) < sound(file) / 4, `${name} holds ${sound(cut)} of the ${sound(file)} sound packets`);
     }
   }
+  // One without sound, cut after its first frame, is told by the length it
+  // states, while one whose only frame stands for that long is a video.
+  const mute = path.join(folder, "mute.mkv");
+  ffmpeg(["-f", "lavfi", "-i", "testsrc2=s=320x180:r=30:d=2", ...ENCODE, mute]);
+  fs.writeFileSync(path.join(folder, "mute-1.mkv"), fs.readFileSync(mute).subarray(0, Number(read(mute, "packet=pos").packets[1].pos)));
+  assert.equal(plan("mute-1.mkv"), "reframekit: mute-1.mkv holds one picture where it states 2.00 s, not a video to reframe");
+  ffmpeg(["-f", "lavfi", "-i", "testsrc2=s=320x180:r=1/5:d=5", ...ENCODE, path.join(folder, "stands.mkv")]);
+  const stands = cli(["stands.mkv", "--for", "square", "--plan", "--out", "stands-plan"], { cwd: folder });
+  assert.equal(stands.status, 0, stands.stderr);
   // A cover with a talk, one picture under 4 s of sound as ffmpeg makes it
   // without -loop 1, in Matroska and in an MP4 with its index first, each
   // cut halfway into its sound. The cut is refused as the whole file is,
