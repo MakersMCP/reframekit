@@ -16,12 +16,12 @@ const { shotsOf, planWindows, coverTime, cropJson, readCrop, changes, shapesFor 
 const { parseCuts, timelineFor, stepsFor, readSteps, brandColor, normHex } = require("./hints");
 const { outputRate, rateText, rateValue, byRate, trimFor, roomForLast, jobsFor, fitSize, encodeJob, measureLoudness, loudnessOf } = require("./render");
 const { drawSheets, drawLooks, drawFollowed, sheetTitle, followedTitle } = require("./sheet");
-const { fitFocus, focusShots, pagesFor, lookAt, apartWords, pagesAsJson } = require("./focus");
+const { fitFocus, focusShots, pagesFor, lookAt, apartWords, pagesAsJson, names } = require("./focus");
 const { checkFile, layoutOf } = require("./check");
 const { cutText } = require("./mp4");
 const { hold } = require("./media");
 const { formatsJson, formatsMarkdown, planMarkdown, nextParams, madeBefore, resizedText } = require("./report");
-const { parsePlaces, placeFor, sized, othersPreview, PLACES, OWNERS } = require("./places");
+const { parsePlaces, placeFor, sized, othersPreview, shapeOf, PLACES, OWNERS } = require("./places");
 const { askedPart, plannedPart, partWanted, partIn, partWords, timeWords, spanOf, cropOfPart, partShown, flashNotes, onFilesClock, backAt } = require("./part");
 const { slug, defaultOut, digestOf, handMade, planBehind, claim, wayTo, sweep, undoneNotes, openStage, wayIn, sure, NEW, finishStage, drop, turn, printOf, printOfBytes, readGiven, sizeOf, folded, pathFrom, fromStart, SHEET, LOOKS, WHY, LINK } = require("./folder");
 const version = require("./version");
@@ -287,6 +287,57 @@ function slowerNotes([run, ...slower]) {
     const listed = files.length > 1 ? `${files.slice(0, -1).join(", ")} and ${files[files.length - 1]} run` : `${files[0]} runs`;
     return `${listed} at ${hundredth(own)} fps, ${mostTaken(group)}: ${Math.abs(all / own - 2) < 0.001 ? `every second frame of the other files' ${hundredth(all)}` : `the other files run at ${hundredth(all)}`}.`;
   });
+}
+
+// What a run says of a preview whose shape the picture is far from (places.js
+// othersPreview()), `picture` being its size.
+function deviceNote({ place, kind, near, size }, picture) {
+  const of = (device) => `${device === "Mac" ? "a" : "an"} ${device}'s`;
+  const crops = `${place.name}.mp4 crops or pads much of it`;
+  const asks = "Apple asks for a recording of the app on the device the preview is for.";
+  if (kind === "duo") return `The picture has the shape of an iPhone Duo's screen, and of an 11-inch iPad's. App Store Connect takes a preview for the Duo in ${place.width}x${place.height} too, so ${crops}. A recording of an iPad belongs in appstore-ipad.`;
+  if (kind === "home") return `The picture has the shape of a Mac's preview (${PLACES["appstore-mac"].width}x${PLACES["appstore-mac"].height}), and of the screen of an iPhone with a Home button. A preview for iPhone is ${place.width}x${place.height}, so ${crops}. A recording of a Mac belongs in appstore-mac.`;
+  if (kind === "far") return `The picture (${picture.w}x${picture.h}) is far from the shape of ${of(place.preview)} preview (${place.width}x${place.height}), so ${crops}. ${asks}`;
+  return `The picture is nearer the shape of ${of(near)} preview (${size.join("x")}) than of ${of(place.preview)} (${place.width}x${place.height}), so ${crops}. ${asks}`;
+}
+
+// The previews whose windows leave out some of the picture, in one note. A window
+// goes by what moves, and an app's bars and buttons stand still at the edges.
+function edgeNotes(places, shots, picture) {
+  const out = places.flatMap((place) => {
+    const wins = shots.map((s) => s.windows[shapeOf(place.width, place.height)]).filter((win) => win && win.mode !== "pad");
+    const sides = [["w", "width"], ["h", "height"]].map(([side, name]) => [name, Math.round(100 * Math.max(0, ...wins.map((win) => 1 - win[side] / picture[side])))]).filter(([, share]) => share > 0);
+    return sides.length ? [`${place.name}.mp4 leaves out ${sides.map(([name, share], i) => `${share}% of ${i ? "its" : "the picture's"} ${name}`).join(" and ")}`] : [];
+  });
+  return out.length ? [`${names(out)} at its edges, where an app has its bars and buttons: look there on the sheet. --mode pad shows the whole picture.`] : [];
+}
+
+// The places that refuse a video as short as this one, by the least they take. One
+// that is a part of a frame short gets it (render.js toLeast()).
+function shortNotes(groups, { part, duration, seconds = Infinity }) {
+  const own = part ? part.to - part.from : duration;
+  const lasts = Math.min(own, seconds);
+  const by = new Map();
+  for (const { places, rate } of groups) {
+    for (const place of places) {
+      const { min, hard } = (place.limits && place.limits.seconds) || {};
+      if (hard === true && min - lasts >= 1 / rateValue(rate)) by.set(min, [...(by.get(min) || []), place]);
+    }
+  }
+  return [...by].map(([min, places]) => {
+    const many = places.length > 1;
+    const lead = seconds < own ? `--seconds asked for ${hundredth(seconds)} s` : `The ${part ? "part" : "video"} lasts ${own.toFixed(2)} s`;
+    const next = seconds < own && own >= min ? "ask for more" : part && duration >= min ? "give a longer part" : `${many ? "they need" : "it needs"} a longer video`;
+    return `${lead} and ${names(places.map((place) => place.label))} ${many ? "take" : "takes"} ${min} s at least, so ${names(places.map((place) => `${place.name}.mp4`))} ${many ? "fail their" : "fails its"} length: ${next}.`;
+  });
+}
+
+// The files in which nothing is heard, each of them cut before the video's sound
+// begins, as a note says it.
+function hushedNote(hushed) {
+  const many = hushed.length > 1;
+  const ends = [...new Set(hushed.map((f) => `${f.trimmed.end.toFixed(2)} s`))];
+  return `Nothing is heard in the video before ${names(hushed.map((f) => f.file))} ${many ? "end" : "ends"}${ends.length === 1 ? `, at ${ends[0]}` : ""}, so ${many ? "they are" : "it is"} silent. If sound comes later, --from and --to take a part that has it.`;
 }
 
 // The files that get a silent track (render.js encodeSound()), as a note says it.
@@ -746,8 +797,8 @@ async function reframed(video, options) {
     const { given, cuts, cutsNote, part } = fitted;
     // A sound track with nothing in it is no sound.
     if (info.audio && !(await soundThere(info, video))) {
-      if (info.audioTracks > 1) notes.push(`The first of the video's ${info.audioTracks} sound tracks, the one the files would have, holds no sound, so they have none. To keep the sound of another, mix the tracks into one first.`);
-      info = { ...info, audio: null, audioTracks: 0 };
+      if (info.audioTracks > 1) notes.push(`The first of the video's ${info.audioTracks} sound tracks, the one the files would have, holds no sound, ${silentWords(places)}. To keep the sound of another, mix the tracks into one first.`);
+      info = { ...info, audio: null, audioTracks: 0, firstSoundEmpty: info.audioTracks > 1 };
     }
     // The part of the video, which every reading of it keeps to (part.js).
     let times = null;
@@ -887,14 +938,11 @@ async function reframed(video, options) {
       const off = places.filter((p) => p.preview).map((p) => ({ p, size: fitSize(picture, p) })).filter(({ p, size }) => size.width !== p.width || size.height !== p.height);
       const each = off.map(({ p, size }, i) => `${p.name}.mp4 ${i ? "" : options.plan ? "will be " : "is "}${size.width}x${size.height} where it takes ${p.width}x${p.height}`);
       if (off.length) notes.push(`App Store Connect takes a preview in its exact size alone, and --mode fit keeps the picture's shape, so ${each.length > 1 ? `${each.slice(0, -1).join(", ")}, and ${each[each.length - 1]}` : each[0]}. Use --mode pad to show the whole picture in the size it takes.`);
-    } else for (const { place, near, size, duo } of othersPreview(places, { width: picture.w, height: picture.h })) {
-      if (duo) {
-        notes.push(`The picture has the shape of an iPhone Duo's screen, and of an 11-inch iPad's. App Store Connect takes a preview for the Duo in ${place.width}x${place.height} too, so ${place.name}.mp4 crops or pads much of it. A recording of an iPad belongs in appstore-ipad.`);
-        continue;
-      }
-      const of = (device) => `${device === "Mac" ? "a" : "an"} ${device}'s`;
-      notes.push(`The picture is nearer the shape of ${of(near)} preview (${size.join("x")}) than of ${of(place.preview)} (${place.width}x${place.height}), so ${place.name}.mp4 crops or pads much of it. Apple asks for a recording of the app on the device the preview is for.`);
+    } else {
+      const strange = othersPreview(places, { width: picture.w, height: picture.h });
+      notes.push(...strange.map((one) => deviceNote(one, picture)), ...edgeNotes(places.filter((p) => p.preview && !strange.some(({ place }) => place === p)), shots, picture));
     }
+    notes.push(...shortNotes(rates(), { part, duration: info.duration, seconds: options.seconds }));
     if (part) {
       const whole = part.to < info.duration - 0.001 && places.some((p) => !trimFor(p, { duration: part.to - part.from, shots: [], seconds: options.seconds, trim: options.trim !== false, fps: v.fps }));
       notes.push(...flashNotes(part, turns, { fps: v.fps, whole }));
@@ -1030,9 +1078,9 @@ async function reframed(video, options) {
     const jobs = [];
     for (const group of groups) {
       const limits = [options.seconds, ...(options.trim !== false ? group.places.map((p) => p.limits && p.limits.seconds && p.limits.seconds.max) : [])].filter((s) => s > 0);
-      const ctx = roomForLast(onFilesClock({ info, picture, shots, mode, pad, seconds: options.seconds, trim: options.trim !== false, lufs, fps: group.rate, cover, work, log, version, held, times }, limits), limits);
+      const ctx = roomForLast(onFilesClock({ info, picture, shots, mode, pad, seconds: options.seconds, trim: options.trim !== false, lufs, fps: group.rate, cover, coverAsked: options.cover !== undefined, work, log, version, held, times }, limits), limits);
       if (silent) ctx.info.audio = null;
-      for (const job of jobsFor(group.places, ctx, jobs.length)) jobs.push({ ...job, ctx });
+      for (const job of jobsFor(group.places, ctx, jobs.length)) jobs.push({ ctx, ...job });
     }
     const lasts = (job) => (job.trim ? job.trim.end : job.ctx.info.duration);
     const holding = held ? heldNote(path.basename(video), held, jobs) : null;
@@ -1096,6 +1144,8 @@ async function reframed(video, options) {
           // When the cover was taken: the cover time, or near the file's
           // end for a file that ends before it.
           coverAt: onVideo(made.coverAt),
+          // The frame its place shows until another is chosen there.
+          ...(job.poster && Math.abs(made.coverAt - job.poster) < 0.0005 ? { poster: job.poster } : {}),
           short: made.made.duration < planned - 1.5 / rateValue(job.fps) ? r3(planned) : null,
           sameAs: i > 0 ? made.file : null,
           videoBytes: sourceBytes,
@@ -1107,7 +1157,12 @@ async function reframed(video, options) {
     // The files in the order the places were asked for.
     files.sort((a, b) => places.findIndex((p) => p.name === a.place) - places.findIndex((p) => p.name === b.place));
     for (const name of fs.readdirSync(wayIn(work))) if (/\.(mp4|jpg)$/.test(name)) fs.renameSync(path.join(wayIn(work), name), path.join(wayIn(stage.stage), name));
-    if (measured.size && [...measured.values()].every((m) => m && !(m.i > -70))) notes.push("The sound is silent, so its level was left as it is.");
+    const levels = [...measured.values()];
+    if (levels.some(Boolean)) {
+      const hushed = files.filter((f) => f.trimmed && f.lufs === null);
+      if (levels.every((m) => m && !(m.i > -70)) && hushed.length < files.length) notes.push("The sound is silent, so its level was left as it is.");
+      else if (hushed.length) notes.push(hushedNote(hushed));
+    }
     // Sound raised by more than 30 dB to reach the target, as a recording
     // of little but room tone is, quieter than -44 LUFS for -14: what it
     // measured and the gain, since its hiss is raised as much. The

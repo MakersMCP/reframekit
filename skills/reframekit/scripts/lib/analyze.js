@@ -457,7 +457,13 @@ function barsOf(crop, { width, height, maxLuma, gw, gh }) {
   const y = rows ? even(top) : 0;
   const w = cols ? even(width - left - right) : width;
   const h = rows ? even(height - top - bottom) : height;
-  if (w < 0.3 * width || h < 0.3 * height) return null;
+  // Less than three tenths of a side is a title on black or a corner in light,
+  // and no picture, but where it fills the other side in the shape of a phone's
+  // screen: one of 9:19.5 upright in a 16:9 film is 0.26 of its width.
+  const slim = cols ? h / w : w / h;
+  const phone = rows !== cols && slim > 1.9 && slim < 2.45;
+  const least = phone ? 0.2 : 0.3;
+  if (w < least * width || h < least * height) return null;
   return { x, y, w, h };
 }
 

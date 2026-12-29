@@ -248,19 +248,23 @@ const YOUTUBE = {
 // `sizes` and no other. It refuses a file for its size, its length, its rate or a
 // missing sound as it is uploaded, or leaves it processing without a word; how
 // the picture is encoded is what Apple asks for. A file is made at `aim` bits a
-// second, as Apple encodes it again for each device.
-const preview = (device, sizes) => ({
+// second, as Apple encodes it again for each device. `older` are the sizes its page
+// has for devices that are no longer made alone. A rate that is over the most in
+// one second (`steady`) is refused as one that is over it all through. The frame at
+// `poster` seconds is what the App Store shows of it before it plays.
+const preview = (device, sizes, older = null) => ({
   label: `App Store (${device})`,
   preview: device,
+  poster: 5,
   ...(sizes.length === 1 ? { width: sizes[0][0], height: sizes[0][1] } : {}),
   limits: {
     container: { endings: [".mp4", ".m4v", ".mov"], prores: ".mov", hard: true, source: "appStore" },
-    exact: { sizes, hard: true, source: "appStore" },
+    exact: { sizes, ...(older ? { older } : {}), hard: true, source: "appStore" },
     seconds: { min: 15, max: 30, hard: true, source: "appStore" },
     bytes: { max: 500 * MB, hard: true, source: "appStore" },
-    fps: { max: 30, hard: true, source: "appStore" },
+    fps: { max: 30, steady: true, hard: true, source: "appStore" },
     videoCodec: { allowed: ["h264", "prores"], hard: true, source: "appStore" },
-    level: { max: 40, source: "appStore" },
+    level: { max: 40, highest: "High", source: "appStore" },
     videoBitrate: { max: 12_000_000, aim: 11_000_000, source: "appStore" },
     progressive: { hard: true, source: "appStore" },
     sound: { hard: true, source: "appStoreSound" },
@@ -445,8 +449,8 @@ const PLACES = {
   },
   // Every iPhone with Face ID or a Dynamic Island, and the iPhone Duo; every iPad
   // but the oldest; a Mac, whose 1920x1080 an Apple TV takes too.
-  "appstore-iphone": preview("iPhone", [[886, 1920], [1920, 886]]),
-  "appstore-ipad": preview("iPad", [[1200, 1600], [1600, 1200]]),
+  "appstore-iphone": preview("iPhone", [[886, 1920], [1920, 886]], { sizes: [[1080, 1920], [1920, 1080], [750, 1334], [1334, 750]], of: "iPhones with a Home button" }),
+  "appstore-ipad": preview("iPad", [[1200, 1600], [1600, 1200]], { sizes: [[900, 1200], [1200, 900]], of: "12.9-inch and 9.7-inch iPads" }),
   "appstore-mac": preview("Mac", [[1920, 1080]]),
 };
 
@@ -510,21 +514,28 @@ function sized(place, { width, height }) {
   return { ...place, width: even(ratio > 1 ? short * ratio : short), height: even(ratio > 1 ? short : short / ratio) };
 }
 
-// The previews of `places`, once they have their sizes, that a picture is far
-// from the shape of though it has nearly that of another device's, as a phone's
-// recording has that is asked for as an iPad's: [{ place, near, size, duo }]. An
-// iPhone Duo's screens (2034x1398 and 2853x2007) have the shape of an iPad's of
-// 11 inches, while its preview has an iPhone's size: `duo` is set for an iPhone's
-// preview of a picture that can be the one or the other.
+// What the shape of a picture says of the previews of `places` it is far from, once
+// they have their sizes: [{ place, kind, near, size }]. `near`: it has nearly the
+// shape of another device's preview, as a phone's recording has that is asked for
+// as an iPad's. `far`: that of none. An iPhone Duo's screens (2034x1398 and
+// 2853x2007) have the shape of an iPad's of 11 inches (`duo`), and an iPhone's with
+// a Home button that lies down has that of a Mac's preview (`home`), while a preview
+// for either has an iPhone's size, so what it was recorded on stays open. Upright
+// the second one is an iPhone's and no other device's, and nothing is said of it.
 const OFF_SHAPE = 0.17;
 const NEAR_SHAPE = 0.12;
 const DUO = [1.415, 1.46];
 function othersPreview(places, picture) {
+  const upright = picture.height > picture.width;
+  const long = Math.max(picture.width / picture.height, picture.height / picture.width);
+  const home = Math.abs(long / (16 / 9) - 1) < 0.02;
   return places.filter((place) => place.preview && farFrom(picture, place.width / place.height) > OFF_SHAPE).flatMap((place) => {
+    if (place.preview === "iPhone" && home) return upright ? [] : [{ place, kind: "home" }];
+    if (place.preview === "iPhone" && long >= DUO[0] && long <= DUO[1]) return [{ place, kind: "duo" }];
     const near = PREVIEWS.filter((name) => name !== place.name).map((name) => ({ near: PLACES[name].preview, size: nearestSize(PLACES[name].limits.exact.sizes, picture) }));
     const best = near.reduce((a, b) => (farFrom(picture, b.size[0] / b.size[1]) < farFrom(picture, a.size[0] / a.size[1]) ? b : a));
-    const long = Math.max(picture.width / picture.height, picture.height / picture.width);
-    return farFrom(picture, best.size[0] / best.size[1]) < NEAR_SHAPE ? [{ place, ...best, duo: place.preview === "iPhone" && long >= DUO[0] && long <= DUO[1] }] : [];
+    const off = farFrom(picture, best.size[0] / best.size[1]);
+    return [off < NEAR_SHAPE || (home && upright) ? { place, kind: "near", ...best } : { place, kind: "far" }];
   });
 }
 
@@ -589,6 +600,7 @@ function placeFor(name) {
     safe: p.safe || null,
     shop: Boolean(p.shop),
     preview: p.preview || null,
+    poster: p.poster || null,
     note: p.note || null,
     custom: false,
   };

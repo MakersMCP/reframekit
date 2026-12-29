@@ -66,6 +66,7 @@ function formatsJson({ version, video, sourceFile = null, sourceBytes = null, in
       seconds: r2(info.duration),
       rotation: info.video.rotation,
       sound: info.audio ? { codec: info.audio.codec, sampleRate: info.audio.sampleRate, channels: info.audio.channels } : null,
+      ...(info.firstSoundEmpty ? { firstSoundEmpty: true } : {}),
       picture: [picture.x, picture.y, picture.w, picture.h],
     },
     mode,
@@ -356,7 +357,11 @@ function formatsMarkdown(r, { modeNotes = [], next = null, program = "reframekit
   // is cut at or just before, else from near the end of its picture, for
   // one that is not cut and ends before or at the cover time, or whose
   // picture ends before its sound (render.js).
-  const early = made.filter((f) => typeof f.coverAt === "number" && Math.abs(f.coverAt - r.cover) > 0.0005);
+  const plain = made.filter((f) => !f.poster);
+  const early = plain.filter((f) => typeof f.coverAt === "number" && Math.abs(f.coverAt - r.cover) > 0.0005);
+  // Those of a place that takes no picture and shows one of the file's frames.
+  const posters = made.filter((f) => f.poster);
+  const posterWords = () => (posters.length > 1 ? `their frames at ${posters[0].poster} seconds, which App Store Connect shows until you choose others` : `its frame at ${posters[0].poster} seconds, which App Store Connect shows until you choose another`);
   const coverWhy = (f) => {
     const t = f.trimmed;
     if (t && typeof t.end === "number" && Math.abs(f.coverAt - Math.max(0, t.end - (t.atCut ? 0.1 : 0.6))) < 0.0015) return !t.atCut ? "before its half second fade" : typeof t.before === "number" ? `just before it ends, ahead of the shot change at ${secs(t.before)}` : "just before the shot change it ends at";
@@ -365,7 +370,8 @@ function formatsMarkdown(r, { modeNotes = [], next = null, program = "reframekit
   // The second of the video, and for a part that of the file too, as a place
   // that takes no picture, such as the App Store, asks for that one.
   const into = (t) => (part ? `, ${secs(t - r.from)} into the file` : "");
-  if (made.length) lines.push("", [`Each file has a cover next to it, like ${made[0].cover}: the frame at ${secs(r.cover)} of ${part ? "the video" : "that file"}${into(r.cover)}.`, ...early.map((f) => `${f.file}'s cover is from ${secs(f.coverAt)}${into(f.coverAt)}, ${coverWhy(f)}.`)].join(" "));
+  if (plain.length) lines.push("", [`Each file has a cover next to it, like ${plain[0].cover}: the frame at ${secs(r.cover)} of ${part ? "the video" : "that file"}${into(r.cover)}.`, ...early.map((f) => `${f.file}'s cover is from ${secs(f.coverAt)}${into(f.coverAt)}, ${coverWhy(f)}.`), ...(posters.length ? [`${posters.length > 1 ? `The covers of ${names(posters.map((f) => f.file))} are` : `${posters[0].file}'s cover is`} ${posterWords()}.`] : [])].join(" "));
+  else if (made.length) lines.push("", `Each file has a cover next to it, like ${made[0].cover}: ${posterWords()}.`);
   if (kept.length) lines.push("", `${names(kept.map((f) => md(f.file)))} ${kept.length === 1 ? "was" : "were"} not made again: ${kept.length === 1 ? "it is" : "they are"} from an earlier run in this folder, for ${kept.length === 1 ? "a place" : "places"} this run was not asked for, and may come from other windows than these. Give ${kept.length === 1 ? "its place" : "their places"} in --for to make ${kept.length === 1 ? "it" : "them"} again.`);
   const before = kept.filter((f) => madeBefore(f, r));
   if (before.length) lines.push("", `${names(before.map((f) => md(f.file)))} ${before.length === 1 ? "was" : "were"} made before ${md(r.video)} changed, so ${before.length === 1 ? "it shows" : "they show"} the video as it was then.`);
@@ -383,7 +389,7 @@ function formatsMarkdown(r, { modeNotes = [], next = null, program = "reframekit
     const over = max !== undefined && f.seconds > max;
     // A length its place only recommends is not cut to, and none is filled up.
     const why = !over ? "" : r.trim === false && (hard || f.seconds > cuts) ? ", and --no-trim kept it whole" : c.status === "warn" ? `. ${cuts ? `A file is cut there from ${cuts} s on` : "A file is not cut to a length its place only recommends"}; --seconds keeps it shorter` : "";
-    lines.push(`- ${f.file} is ${secs(f.seconds)}, ${c.status === "fail" ? `outside what ${f.label} takes` : `${over ? "longer" : "shorter"} than ${f.label} asks for`} (${c.expected})${why}.`);
+    lines.push(`- ${f.file} is ${c.found}, ${c.status === "fail" ? `outside what ${f.label} takes` : `${over ? "longer" : "shorter"} than ${f.label} asks for`} (${c.expected})${why}.`);
   }
   for (const f of made.filter((x) => x.short && !x.sameAs)) lines.push(`- ${f.file} is ${secs(f.seconds)}, shorter than the ${secs(f.short)} planned: the video's picture or sound ends before its stated length.`);
   if (!cut.length && !outside.length) lines.push(r.trim === false ? "- No file was cut to its place's length (--no-trim), and every file is within it." : `- No file was cut: the ${part ? "part" : "video"} fits every place's length.`);
@@ -395,13 +401,15 @@ function formatsMarkdown(r, { modeNotes = [], next = null, program = "reframekit
   const silent = r.files.filter((f) => f.silentTrack);
   const theirs = silent.length ? `${names(silent.map((f) => f.file))}: App Store Connect refuses a preview without a sound track, so ${silent.length > 1 ? "each has a silent one" : "it has a silent one"}` : "";
   if (!s.sound || (made.length && made.every((f) => f.silentTrack || mute(f)))) {
-    const none = `The video has no sound${s.sound ? " in this part" : ""}`;
+    const none = s.firstSoundEmpty ? "The video's first sound track holds no sound" : `The video has no sound${s.sound ? " in this part" : ""}`;
     // Where every file has such a track there are no others to speak of.
-    lines.push(silent.length === r.files.length ? `${none}. App Store Connect refuses a preview without a sound track, so ${silent.length > 1 ? `${names(silent.map((f) => f.file))} each have` : `${silent[0].file} has`} a silent one.` : `${none}, so neither have the files${theirs ? `, but for ${theirs}` : ""}.`);
+    lines.push(silent.length && silent.length === r.files.length ? `${none}. App Store Connect refuses a preview without a sound track, so ${silent.length > 1 ? `${names(silent.map((f) => f.file))} each have` : `${silent[0].file} has`} a silent one.` : `${none}, so neither ${s.firstSoundEmpty ? "do" : "have"} the files${theirs ? `, but for ${theirs}` : ""}.`);
   }
   else {
     const own = made.filter((f) => !f.sameAs && f.lufs !== null);
-    if (!own.length) lines.push("The sound is silent, so its level was left as it is. The files carry it as AAC at 48 kHz.");
+    // Every file was cut, and no more is known than that nothing is heard till there.
+    const before = made.length > 0 && made.every((f) => f.trimmed);
+    if (!own.length) lines.push(`${before ? "Nothing is heard in the video before the files end, so they are silent." : "The sound is silent, so its level was left as it is."} The files carry it as AAC at 48 kHz.`);
     else {
       const dyn = own.filter((f) => f.normalization === "dynamic");
       const over = own.filter((f) => f.truePeak !== null && f.truePeak > -1);
@@ -410,7 +418,8 @@ function formatsMarkdown(r, { modeNotes = [], next = null, program = "reframekit
       const low = Math.min(...own.map((f) => f.lufs));
       const high = Math.max(...own.map((f) => f.lufs));
       const range = low === high ? `${low.toFixed(1)} LUFS` : `${low.toFixed(1)} to ${high.toFixed(1)} LUFS`;
-      lines.push(`Each file's sound was set to ${r.lufs} LUFS with ffmpeg's loudnorm and encoded as stereo AAC at 48 kHz, then measured again: ${range}, ${over.length ? `with true peaks under -1 dBTP except in ${over.map((f) => `${f.file} (${f.truePeak.toFixed(1)} dBTP)`).join(", ")}` : "every true peak under -1 dBTP"}.`);
+      const hushed = made.filter((f) => f.lufs === null && !f.silentTrack && !mute(f));
+      lines.push(`${hushed.length ? `The sound of each file but ${names(hushed.map((f) => f.file))}, which ${hushed.length > 1 ? "are" : "is"} silent,` : "Each file's sound"} was set to ${r.lufs} LUFS with ffmpeg's loudnorm and encoded as stereo AAC at 48 kHz, then measured again: ${range}, ${over.length ? `with true peaks under -1 dBTP except in ${over.map((f) => `${f.file} (${f.truePeak.toFixed(1)} dBTP)`).join(", ")}` : "every true peak under -1 dBTP"}.`);
       const aimed = own.filter((f) => f.aimed !== null && f.aimed !== undefined);
       if (aimed.length) lines.push("", aimed.map((f) => setAgain(f, r.lufs, r.loudnorm && Object.hasOwn(r.loudnorm, f.file) ? r.loudnorm[f.file].first : null)).join(" "));
       if (missed.length) lines.push("", missed.map((f) => `${f.file} still measures ${f.lufs.toFixed(1)} LUFS after the last try, more than half a unit from ${r.lufs} LUFS${f.heldByPeak ? ": a try nearer it put the true peak over -1 dBTP and was set aside" : ""}.`).join(" "));

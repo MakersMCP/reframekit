@@ -251,7 +251,11 @@ function partShown(part, times, fps) {
 // frame that comes in the first half of a place after `from` would take the
 // place of the one on show there. Then the clock starts up to three quarters of
 // a place before `from`, for the picture and the sound alike, and the sound is
-// silent until `from`. In the same way the last frame before `to` gets its
+// silent until `from`. Of a video that runs faster than the files the border
+// after the first place comes midway between two of its frames, at the video's
+// own beginning too: a frame on a border goes to the one side or the other as
+// ffmpeg's times are rounded, and a file at half the video's rate then showed its
+// frames 0, 2, 5, 6 and 8. In the same way the last frame before `to` gets its
 // place, though the file is a part of a place longer for it, but not where that
 // takes it over one of the lengths in `limits`, nor where the video runs faster
 // than the files, which leave frames out all through.
@@ -259,8 +263,9 @@ function zeroOf(times, part, { sourceFps, fps, limits = [] }) {
   const { from, to } = part;
   const lasts = to - from;
   if (!times || !times.length) return { zero: from, seconds: lasts };
-  const { second, prior, last } = edgesOf(times, part, sourceFps);
-  const zero = from > 0 && second !== null ? Math.min(from, second - 0.75 / fps) : from;
+  const { first, second, prior, last } = edgesOf(times, part, sourceFps);
+  const ahead = first === null ? 0 : Math.min(0.75, 0.5 + 0.5 * (second - first) * fps);
+  const zero = first === null || second === null ? from : Math.min(from, second - ahead / fps);
   const faster = prior !== null && last - prior < 0.75 / fps;
   const needs = last === null || faster ? 0 : (Math.round((last - zero) * fps) + 1) / fps;
   const seconds = needs > lasts + 0.0005 && !limits.some((most) => lasts <= most + 0.0005 && needs > most + 0.0005) ? needs : lasts;

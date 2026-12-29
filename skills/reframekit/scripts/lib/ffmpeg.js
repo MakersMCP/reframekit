@@ -693,19 +693,18 @@ function probe(file, name = file, held = null, given = false) {
       bitRate: Number(v.bit_rate) || 0,
     };
   }
-  const audio = a
-    ? {
-        index: a.index,
-        codec: a.codec_name || "",
-        profile: a.profile || "",
-        sampleRate: Number(a.sample_rate) || 0,
-        channels: Number(a.channels) || 0,
-        layout: a.channel_layout || "",
-        startTime: Number(a.start_time) || 0,
-        duration: ownLength(a),
-        bitRate: Number(a.bit_rate) || 0,
-      }
-    : null;
+  const soundOf = (s) => ({
+    index: s.index,
+    codec: s.codec_name || "",
+    profile: s.profile || "",
+    sampleRate: Number(s.sample_rate) || 0,
+    channels: Number(s.channels) || 0,
+    layout: s.channel_layout || "",
+    startTime: Number(s.start_time) || 0,
+    duration: ownLength(s),
+    bitRate: Number(s.bit_rate) || 0,
+  });
+  const audio = a ? soundOf(a) : null;
   let bytes = Number(format.size) || 0;
   if (!bytes) {
     try {
@@ -743,6 +742,9 @@ function probe(file, name = file, held = null, given = false) {
     alone: streams.every((s) => s === v || s.codec_type === "attachment" || Boolean(s.disposition && s.disposition.attached_pic)),
     // How many sound tracks the file has; only the first is used.
     audioTracks: streams.filter((s) => s.codec_type === "audio").length,
+    // Every one of them, and whether a player has it on by itself, which an MP4
+    // says of each: check.js holds a file to them where its place names how many.
+    sounds: streams.filter((s) => s.codec_type === "audio").map((s) => ({ ...soundOf(s), on: !(s.disposition && s.disposition.default === 0) })),
     formatName: format.format_name || "",
     bitRate: Number(format.bit_rate) || 0,
     startTime: Number(format.start_time) || 0,
@@ -1172,6 +1174,10 @@ async function partTimes(info, name) {
   return list(0);
 }
 
+// A stream copy passes over every packet until the first one marked as a key one.
+// Every packet of sound is one, and some files mark none of them.
+const ANY_SOUND = ["-copyinkf:a"];
+
 // The packets of some of the video's streams, `maps` by their numbers, from
 // `begin` on or a little before it, to `end` where one is given, else to the
 // file's end: `take` gets each one's place in `maps`, its second and how long
@@ -1188,7 +1194,7 @@ async function packetsFrom(info, maps, { begin, end = null, what }, take) {
     const tick = /^\d+$/.test(stream) ? ticks[Number(stream)] : 0;
     if (tick > 0) take(Number(stream), Number(pts) * tick - Number(fromOrigin(info)), Number(lasts) * tick);
   };
-  await mustRun(["-v", "error", "-nostats", ...seekTo(info, begin), ...openVideo(info), ...maps.flatMap((n) => ["-map", `0:${n}`]), "-c", "copy", "-copypriorss", "1", ...(end === null ? [] : ["-to", (Number(fromOrigin(info)) + end).toFixed(3)]), "-f", "framecrc", "-"], what, {
+  await mustRun(["-v", "error", "-nostats", ...seekTo(info, begin), ...openVideo(info), ...maps.flatMap((n) => ["-map", `0:${n}`]), "-c", "copy", ...ANY_SOUND, "-copypriorss", "1", ...(end === null ? [] : ["-to", (Number(fromOrigin(info)) + end).toFixed(3)]), "-f", "framecrc", "-"], what, {
     onStdout: (chunk) => {
       const lines = (rest + chunk.toString("latin1")).split("\n");
       rest = lines.pop();
@@ -1205,7 +1211,7 @@ async function packetsFrom(info, maps, { begin, end = null, what }, take) {
 // is taken as it states.
 async function soundThere(info, name = info.file) {
   let said = "";
-  const r = await run(["-hide_banner", "-nostdin", "-v", "error", "-nostats", ...opening(info), "-map", `0:${info.audio.index}`, "-c", "copy", "-frames:a", "1", "-f", "framecrc", "-"], {
+  const r = await run(["-hide_banner", "-nostdin", "-v", "error", "-nostats", ...opening(info), "-map", `0:${info.audio.index}`, "-c", "copy", ...ANY_SOUND, "-frames:a", "1", "-f", "framecrc", "-"], {
     held: info.held,
     onStdout: (chunk) => {
       said += chunk.toString("latin1");

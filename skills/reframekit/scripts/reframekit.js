@@ -70,7 +70,8 @@ Options:
   --fps <n>          frame rate of the files, 10 to 60 (default: the
                      video's, kept between 23 and 60); an app preview's is
                      30 at most
-  --cover <time>     the moment the covers show (default: picked)
+  --cover <time>     the moment the covers show (default: picked, and
+                     5 seconds into an app preview)
   --out <dir>        where to save (default: ./reframekit-<video name>,
                      with the part's times, as -12m30s-13m15s). A
                      folder of an earlier run of the same video is used

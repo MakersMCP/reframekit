@@ -120,7 +120,10 @@ function byRate(places, video, given) {
 // s at 25 fps, is past the limit. `fps` is the files' rate, which the end
 // is on a frame of. A change that would leave the file shorter than its place
 // takes, where there is room for one that long, is passed over, and the end
-// then says so (`least`).
+// then says so (`least`). A length asked for that is that least itself, or a part
+// of a frame under it, ends with the frame the least falls in: 15 s are 449.55
+// frames at 29.97 a second, and a file of 449 would be refused. A video that ends
+// within that frame is not cut (toLeast()).
 function trimFor(place, { duration, shots, seconds, trim, fps, videoFps = fps }) {
   const lim = place.limits && place.limits.seconds;
   let max = Infinity;
@@ -137,12 +140,16 @@ function trimFor(place, { duration, shots, seconds, trim, fps, videoFps = fps })
   }
   if (!(duration > max + 0.0005)) return null;
   const room = why === "place" ? max - 0.1 : max;
-  // The room on a frame of the files.
-  const last = r3(Math.floor(room * fps + 1e-6) / fps);
   const frame = 1 / (videoFps > 0 ? videoFps : fps);
   const first = Math.ceil(max / frame - 1e-6) * frame;
   const onLimit = (t) => t <= max + 1e-6 || t < max + frame - 0.0005 || t <= first + 0.0005;
-  const least = lim && lim.min <= room ? lim.min : 0;
+  const least = lim && lim.min - room < 1 / fps ? lim.min : 0;
+  // The room on a frame of the files.
+  let last = r3(Math.floor(room * fps + 1e-6) / fps);
+  if (last < least) {
+    last = r3(Math.ceil(least * fps - 1e-6) / fps);
+    if (last > duration + 0.0005) return null;
+  }
   const late = shots.slice(1).map((s) => s.start).filter((t) => onLimit(t) && t >= 0.7 * room);
   const cut = late.filter((t) => t >= least).pop();
   if (cut !== undefined && cut <= room + 1e-6) return { end: r3(cut), atCut: true, why, limit: max };
@@ -666,11 +673,13 @@ function audioGraph(job, ctx, measured, ceiling = -2, aim = ctx.lufs) {
   // file no longer than its picture.
   // The sound also ends where the picture does, the priming counted, and in a
   // file for a place that asks for a sound track it goes on till there, silent
-  // where the video's own ends first.
+  // where the video's own ends first. So does one in which nothing is heard: a
+  // sound that begins after the file ends leaves no sample to encode.
   const end = job.trim ? job.trim.end : info.duration;
+  const nothing = Boolean(measured) && measured.i === -Infinity && measured.tp === -Infinity;
   // Timestamps are counted again from the samples, since loudnorm's
   // frames can leave gaps that would lengthen the track.
-  chain.push("aresample=48000", `atrim=start_sample=${PRIMING}`, "asetpts=N/SR/TB", ...(job.needsSound ? [`apad=whole_len=${soundEnd(end)}`] : []), `atrim=end_sample=${soundEnd(end)}`);
+  chain.push("aresample=48000", `atrim=start_sample=${PRIMING}`, "asetpts=N/SR/TB", ...(job.needsSound || nothing ? [`apad=whole_len=${soundEnd(end)}`] : []), `atrim=end_sample=${soundEnd(end)}`);
   if (job.trim) {
     const d = job.trim.atCut ? 0.15 : 0.5;
     chain.push(`afade=t=out:st=${Math.max(0, job.trim.end - d - PRIMING / 48000).toFixed(4)}:d=${d}`);
@@ -945,7 +954,7 @@ async function finishFile({ file, cover, end, job, ctx }) {
   // sound does: its last frame then.
   const fades = job.trim && !job.trim.atCut;
   const lastFrame = made.video && made.video.duration > 0 ? made.video.startTime + made.video.duration - 1.5 / rateValue(job.fps) : Infinity;
-  const coverAt = Math.max(0, Math.min(ctx.cover, end - (fades ? 0.6 : 0.1), lastFrame));
+  const coverAt = Math.max(0, Math.min(job.poster ?? ctx.cover, end - (fades ? 0.6 : 0.1), lastFrame));
   const takeCover = async (quality) => {
     await mustRun(["-loglevel", "error", "-ss", coverAt.toFixed(3), "-f", "mov", "-i", file, "-frames:v", "1", "-vf", JPEG_COLOR, "-q:v", quality, "-y", cover], `Taking the cover of ${file}`, { cwd: work, wrote: path.join(work, cover) });
     // ffmpeg 4.4 writes nothing, and says nothing, when no frame comes.
@@ -954,6 +963,16 @@ async function finishFile({ file, cover, end, job, ctx }) {
   await takeCover("2");
   if (fs.statSync(path.join(work, cover)).size > 2_000_000) await takeCover("5");
   return { made, coverAt: r3(coverAt) };
+}
+
+// The length of a file for a place that takes no video as short as this one, where
+// it is a part of one frame short of the least, as a recording cut to 15 s at 59.94
+// frames a second is, which has 899 of them: the end of the frame the least falls
+// in, the last one held till there. Null for any other video.
+function toLeast(place, duration, fps) {
+  const { min, hard } = (place.limits && place.limits.seconds) || {};
+  if (hard !== true || !(min - duration < 1 / fps) || Math.floor(duration * fps + 1e-6) / fps >= min) return null;
+  return r3(Math.ceil(min * fps - 1e-6) / fps);
 }
 
 // The jobs: one per picture and length, with the places it serves. `before` is
@@ -971,8 +990,9 @@ function jobsFor(places, ctx, before = 0) {
     // heldPicture()) holds its last frame for: to the end of the sound, or
     // of the file when it is cut before that.
     const holdTo = ctx.held ? Math.min(cut ? cut.end : info.duration, ctx.held.to) : 0;
-    const hold = ctx.held && holdTo > ctx.held.from ? r3(holdTo - ctx.held.from) : 0;
     const limits = place.limits || {};
+    const filled = cut ? null : toLeast(place, info.duration, rateValue(fps));
+    const hold = filled ? r3(filled - Math.min(info.duration, ctx.held ? ctx.held.from : Infinity) + 1 / rateValue(fps)) : ctx.held && holdTo > ctx.held.from ? r3(holdTo - ctx.held.from) : 0;
     const { by } = sizeLimit(place);
     const minBytes = limits.bytes && limits.bytes.min ? limits.bytes.min : 0;
     const { max: placeRate = Infinity, aim = 0 } = limits.videoBitrate || {};
@@ -983,6 +1003,9 @@ function jobsFor(places, ctx, before = 0) {
     // 192.
     const audioBitrate = limits.audioCodec && limits.audioCodec.source === "instagram" ? 128_000 : place.preview ? 256_000 : 192_000;
     const needsSound = Boolean(limits.sound);
+    // The second of the file its place shows it by (places.js), where no other is
+    // asked for.
+    const poster = place.poster && !ctx.coverAsked ? place.poster : null;
     // Places that need the same picture share one encode, made to the
     // strictest of their bit rates: the same window's shape, size and
     // length, or in fit mode, which uses no window, the same size and
@@ -991,7 +1014,7 @@ function jobsFor(places, ctx, before = 0) {
     // name in `cuts`: one place may take no more than 15 s, where --seconds
     // asked for 20 of another, and both end at one shot change. A place that asks
     // for a bit rate or a sound track of its own shares with none that does not.
-    const same = jobs.find((j) => (mode === "fit" || j.key === key) && j.width === size.width && j.height === size.height && j.aim === aim && j.needsSound === needsSound && (j.trim ? j.trim.end : null) === (cut ? cut.end : null));
+    const same = jobs.find((j) => (mode === "fit" || j.key === key) && j.width === size.width && j.height === size.height && j.aim === aim && j.needsSound === needsSound && j.filled === filled && (j.trim ? j.trim.end : null) === (cut ? cut.end : null));
     if (same) {
       same.places.push(place);
       same.cuts[place.name] = cut;
@@ -1001,7 +1024,7 @@ function jobsFor(places, ctx, before = 0) {
       continue;
     }
     const id = before + jobs.length + 1;
-    jobs.push({ id, key, width: size.width, height: size.height, mode, trim: cut, cuts: { [place.name]: cut }, hold, fps, maxrate, aim, level, audioBitrate, needsSound, minBytes, minFor: minBytes ? place.label : null, minBy: minBytes ? by : null, places: [place], file: `${place.name}.mp4`, cover: `${place.name}-cover.jpg`, cmdFile: `window-${id}.cmd`, lufs });
+    jobs.push({ id, key, width: size.width, height: size.height, mode, trim: cut, cuts: { [place.name]: cut }, hold, fps, maxrate, aim, level, audioBitrate, needsSound, poster, filled, ...(filled ? { ctx: { ...ctx, info: { ...info, duration: filled } } } : {}), minBytes, minFor: minBytes ? place.label : null, minBy: minBytes ? by : null, places: [place], file: `${place.name}.mp4`, cover: `${place.name}-cover.jpg`, cmdFile: `window-${id}.cmd`, lufs });
   }
   return jobs;
 }

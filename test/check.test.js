@@ -907,12 +907,12 @@ test("captions burned near the bottom fail a 9:16 place's safe area; centered on
   // CHECK.md says what was measured of each kind: an ASS file's timing
   // and place, an SRT or WebVTT file's timing only.
   assert.equal(cli(["check", out, "--captions", good]).status, 0);
-  assert.match(fs.readFileSync(path.join(out, "CHECK.md"), "utf8"), /pages state them, and good\.ass for its timing and, for each 9:16 place, against its safe area\./);
+  assert.match(fs.readFileSync(path.join(out, "CHECK.md"), "utf8"), /pages named here state them, and good\.ass for its timing and, for each 9:16 place, against its safe area\./);
   const vtt = path.join(dir, "words.vtt");
   fs.writeFileSync(vtt, "WEBVTT\n\n00:00.500 --> 00:02.000\nHello\n");
   assert.equal(cli(["check", out, "--captions", vtt]).status, 0);
   const md = fs.readFileSync(path.join(out, "CHECK.md"), "utf8");
-  assert.match(md, /pages state them, and the timing of words\.vtt\./);
+  assert.match(md, /pages named here state them, and the timing of words\.vtt\./);
   assert.match(md, /\| captions in the safe area \| info \| {2}\| a WebVTT file does not say where its text sits/);
   cli(["check", out, "--captions", srt]);
   assert.match(fs.readFileSync(path.join(out, "CHECK.md"), "utf8"), /\| an SRT file does not say where its text sits/);

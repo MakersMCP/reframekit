@@ -10,7 +10,8 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
-const { probe, measureLength, soundThere, sameGiven, withGiven } = require("./ffmpeg");
+const { probe, measureLength, soundThere, packetTimes, sameGiven, withGiven } = require("./ffmpeg");
+const { names } = require("./focus");
 const { partWords } = require("./part");
 const { SOURCES, placeFor, parsePlaces, SOCIAL, PLACES, sized, sizeWords, shapeOf, safeAreaFor } = require("./places");
 const { readCaptions, boxesFor, SLIMMEST } = require("./captions");
@@ -32,6 +33,15 @@ const ratio = (w, h) => shapeOf(w, h);
 // gives 4.0 as 40.
 const CODECS = { h264: "H.264", hevc: "HEVC", prores: "ProRes 422 HQ" };
 const levelText = (level) => (level / 10).toFixed(1);
+// The most frames of a video that come within one second.
+function fastestSecond(times) {
+  let most = 0;
+  for (let from = 0, i = 0; i < times.length; i++) {
+    while (times[i] - times[from] >= 0.9995) from++;
+    most = Math.max(most, i - from + 1);
+  }
+  return most;
+}
 // A name in a report: as long as any disk takes one, no longer, as a
 // formats.json written by hand can give one of a megabyte.
 const NAME_MOST = 255;
@@ -101,7 +111,12 @@ function checkFile(file, place, { info = null, layout = null } = {}) {
     const ok = short >= (L.pixels.shortMin || 0) && short <= (L.pixels.shortMax || Infinity) && long <= (L.pixels.longMax || Infinity);
     add("size", ok ? "pass" : level(L.pixels), L.pixels.what, `${w}x${h}`, L.pixels);
   }
-  if (L.exact) add("size", w === place.width && h === place.height ? "pass" : level(L.exact), sizeWords(L.exact.sizes), `${w}x${h}`, L.exact);
+  if (L.exact) {
+    const right = w === place.width && h === place.height;
+    const { sizes: older = [], of } = L.exact.older || {};
+    const old = !right && older.some(([ow, oh]) => ow === w && oh === h);
+    add("size", right ? "pass" : old ? "warn" : level(L.exact), sizeWords(L.exact.sizes), `${w}x${h}${old ? `, taken for ${of} alone` : ""}`, L.exact);
+  }
   if (L.width) add("width", w <= L.width.max ? "pass" : level(L.width), `${L.width.max} px at most`, `${w} px`, L.width);
   if (place.custom) {
     if (place.width) add("size", w === place.width && h === place.height ? "pass" : "warn", `${place.width}x${place.height}`, `${w}x${h}`, null);
@@ -113,7 +128,9 @@ function checkFile(file, place, { info = null, layout = null } = {}) {
   const fps = Math.round(v.fps * 1000) / 1000;
   if (L.fps) {
     const { min = 0, max } = L.fps;
-    add("frame rate", fps >= min - 0.01 && fps <= max + 0.01 ? "pass" : level(L.fps), min ? `${min} to ${max} fps` : `${max} fps at most`, `${fps} fps`, L.fps);
+    // One frame more than the most comes of how times are rounded.
+    const bursts = L.fps.steady && v.fastest > max + 1;
+    add("frame rate", !bursts && fps >= min - 0.01 && fps <= max + 0.01 ? "pass" : level(L.fps), min ? `${min} to ${max} fps` : `${max} fps at most`, bursts ? `${fps} fps on average, ${v.fastest} frames in its fastest second` : `${fps} fps`, L.fps);
   }
   else add("frame rate", fps <= 60.01 ? "pass" : "warn", "60 fps at most", `${fps} fps`, null);
   if (v.variable) add("steady frame rate", "warn", "one frame rate throughout", `${Math.round(v.baseFps * 100) / 100} at most, ${fps} on average`, null);
@@ -123,7 +140,9 @@ function checkFile(file, place, { info = null, layout = null } = {}) {
   if (L.seconds) {
     const ok = (L.seconds.min === undefined || d >= L.seconds.min) && (L.seconds.max === undefined || d <= L.seconds.max);
     const want = L.seconds.min !== undefined && L.seconds.max !== undefined ? `${L.seconds.min} to ${L.seconds.max} s` : L.seconds.max !== undefined ? `${L.seconds.max} s at most` : `${L.seconds.min} s at least`;
-    add("length", ok ? "pass" : level(L.seconds, L.seconds.max !== undefined && d > L.seconds.max), want, secs(d), L.seconds);
+    // One a few thousandths off is not told as the very length it misses.
+    const missed = !ok && [L.seconds.min, L.seconds.max].some((limit) => limit !== undefined && secs(limit) === secs(d));
+    add("length", ok ? "pass" : level(L.seconds, L.seconds.max !== undefined && d > L.seconds.max), want, missed ? `${Number(d.toFixed(3))} s` : secs(d), L.seconds);
   } else add("length", "info", "", secs(d), null);
   if (L.bytes) {
     const ok = (L.bytes.min === undefined || i.bytes >= L.bytes.min) && (L.bytes.max === undefined || i.bytes <= L.bytes.max);
@@ -138,9 +157,10 @@ function checkFile(file, place, { info = null, layout = null } = {}) {
   const vc = L.videoCodec || { allowed: ["h264"] };
   const master = v.codec === "prores" && vc.allowed.includes("prores");
   add("video codec", vc.allowed.includes(v.codec) && (!master || v.profile === "HQ") ? "pass" : L.videoCodec ? level(vc) : "warn", vc.allowed.map((c) => CODECS[c] || c.toUpperCase()).join(" or "), `${v.codec || "unknown"}${master && v.profile !== "HQ" ? ` ${v.profile || "of another kind"}` : ""}`, L.videoCodec);
-  // High is the most a place that names one takes: High 10 and High 4:2:2 are
-  // over it. A level ffprobe cannot tell is under 0.
-  if (L.level && v.codec === "h264") add("profile and level", v.level <= L.level.max && !/^High ./.test(v.profile) ? "pass" : level(L.level), `High ${levelText(L.level.max)} at most`, [v.profile || "unknown", v.level > 0 ? levelText(v.level) : ""].filter(Boolean).join(" "), L.level);
+  // High is the most a place that names it takes: High 10 and High 4:2:2 are
+  // over it, and refused, while a higher level is a warning. A level ffprobe
+  // cannot tell is under 0.
+  if (L.level && v.codec === "h264") add("profile and level", /^High ./.test(v.profile) ? "fail" : v.level <= L.level.max ? "pass" : level(L.level), `${L.level.highest} ${levelText(L.level.max)} at most`, [v.profile || "unknown", v.level > 0 ? levelText(v.level) : ""].filter(Boolean).join(" "), L.level);
   const pf = L.pixFmt || { allowed: ["yuv420p", "yuvj420p"] };
   if (!master) add("chroma", pf.allowed.includes(v.pixFmt) ? "pass" : L.pixFmt ? level(pf) : "warn", "4:2:0 (yuv420p)", v.pixFmt || "unknown", L.pixFmt);
   if (v.fieldOrder && !/^(progressive|unknown)$/.test(v.fieldOrder)) add("progressive", L.progressive ? level(L.progressive) : "warn", "progressive", v.fieldOrder, L.progressive);
@@ -161,12 +181,23 @@ function checkFile(file, place, { info = null, layout = null } = {}) {
   if (!a || info.emptySound) add("sound", L.sound ? level(L.sound) : "info", L.sound ? "a sound track, which may be silent" : "", a ? "a sound track that holds nothing" : "no sound track", L.sound);
   else {
     const ac = L.audioCodec || { allowed: ["aac"] };
-    add("audio codec", ac.allowed.includes(a.codec) || (master && /^pcm_/.test(a.codec)) ? "pass" : L.audioCodec ? level(ac) : "warn", [...ac.allowed.map((c) => c.toUpperCase()), ...(master ? ["PCM"] : [])].join(" or "), a.codec || "unknown", L.audioCodec);
-    if (L.sampleRate && L.sampleRate.allowed) add("sample rate", L.sampleRate.allowed.includes(a.sampleRate) ? "pass" : level(L.sampleRate), `${L.sampleRate.allowed.map((n) => n / 1000).join(" or ")} kHz`, `${a.sampleRate / 1000} kHz`, L.sampleRate);
+    // Of a place that says how many sound tracks it takes every one is held to its
+    // rules, of any other the first, which a player plays.
+    const tracks = L.channels && L.channels.equals ? i.sounds : [a];
+    const right = (codec) => ac.allowed.includes(codec) || (master && /^pcm_[sf](16|24|32)/.test(codec));
+    add("audio codec", tracks.every((t) => right(t.codec)) ? "pass" : L.audioCodec ? level(ac) : "warn", [...ac.allowed.map((c) => c.toUpperCase()), ...(master ? ["PCM of 16, 24 or 32 bits"] : [])].join(" or "), names([...new Set(tracks.map((t) => t.codec || "unknown"))]), L.audioCodec);
+    if (L.sampleRate && L.sampleRate.allowed) add("sample rate", tracks.every((t) => L.sampleRate.allowed.includes(t.sampleRate)) ? "pass" : level(L.sampleRate), `${L.sampleRate.allowed.map((n) => n / 1000).join(" or ")} kHz`, `${names([...new Set(tracks.map((t) => t.sampleRate / 1000))])} kHz`, L.sampleRate);
     else if (L.sampleRate && L.sampleRate.max) add("sample rate", a.sampleRate <= L.sampleRate.max ? "pass" : level(L.sampleRate), `${L.sampleRate.max / 1000} kHz at most`, `${a.sampleRate / 1000} kHz`, L.sampleRate);
     else add("sample rate", a.sampleRate === 48000 ? "pass" : "warn", "48 kHz", `${a.sampleRate / 1000} kHz`, L.sampleRate || null);
     // Stereo is one track of two channels, or two of one each.
-    if (L.channels && L.channels.equals) add("channels", a.channels === 2 || (a.channels === 1 && i.audioTracks === 2) ? "pass" : level(L.channels), "stereo", `${a.channels}`, L.channels);
+    if (L.channels && L.channels.equals) {
+      const each = tracks.map((t) => t.channels);
+      const stereo = (each.length === 1 && each[0] === 2) || (each.length === 2 && each.every((n) => n === 1));
+      const one = each.length === 1;
+      add("channels", stereo ? "pass" : level(L.channels), "1 track in stereo or 2 in mono", `${each.length} track${one ? "" : "s"}, of ${names(each)} channel${one && each[0] === 1 ? "" : "s"}`, L.channels);
+      const off = tracks.flatMap((t, n) => (t.on === false ? [n + 1] : []));
+      if (off.length) add("sound tracks on", "warn", "every one", `track${off.length > 1 ? "s" : ""} ${names(off)} ${off.length > 1 ? "are" : "is"} switched off`, L.channels);
+    }
     else if (L.channels) add("channels", a.channels <= L.channels.max ? "pass" : level(L.channels), `${L.channels.max} at most`, `${a.channels}`, L.channels);
   }
   return rows;
@@ -521,11 +552,17 @@ async function checked(target, { places = null, captions = null, out = null, ver
   const { dir, shown, formats, way, refused } = checkPlan(target, out);
   if (refused) throw new Error(refused);
   const cannot = (why) => new Error(`Cannot write the check to ${shown}: ${why}; give --out a folder that takes files`);
-  // What a file is, with its length measured where it states none, and, for a
-  // place that asks for a sound track, whether that holds anything.
+  // What a file is, with its length measured where it states none, for a place
+  // that asks for a sound track whether each holds anything, and for one that
+  // takes a steady rate the fastest second of a video whose rate varies.
   const read = async (info, name, asked) => {
     const measured = await measureLength(info, name);
-    if (measured.audio && asked.some((place) => place.limits && place.limits.sound) && !(await soundThere(measured, name))) measured.emptySound = true;
+    const limits = asked.map((place) => place.limits || {});
+    if (limits.some((L) => L.sound)) for (const audio of measured.sounds) if (!(await soundThere({ ...measured, audio }, name))) measured.emptySound = true;
+    if (measured.video && measured.video.variable && limits.some((L) => L.fps && L.fps.steady)) {
+      const { times } = await packetTimes(measured, name);
+      if (times) measured.video.fastest = fastestSecond(times);
+    }
     return measured;
   };
   if (formats) {

@@ -10,7 +10,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const { spawnSync } = require("node:child_process");
-const { ffmpeg, dir, runParams, outDir, probe, loudness, paintedVideo, numbered, numbersOf, ENCODE, SOUND } = require("./helpers");
+const { ffmpeg, dir, runParams, outDir, phone, inFile, probe, loudness, paintedVideo, numbered, numbersOf, ENCODE, SOUND } = require("./helpers");
 const { PLACES, NAMES, SOCIAL, SHOPS, PREVIEWS, parsePlaces, placeFor, sized, shapeWords, safeAreaFor } = require("../skills/reframekit/scripts/lib/places");
 const { checkFile, placesForShape } = require("../skills/reframekit/scripts/lib/check");
 const { outputRate, rateFor, rateText, trimFor } = require("../skills/reframekit/scripts/lib/render");
@@ -23,11 +23,13 @@ const size = (name, width, height) => {
 };
 
 // What probe() gives of a preview that is right in every way, as far as the
-// check reads it, with `v`, `a` and the rest of it as a test wants them.
-const preview = ({ v = {}, a = {}, ...more } = {}) => ({
-  formatName: "mov,mp4,m4a,3gp,3g2,mj2", duration: 24, bytes: 30_000_000, bitRate: 1e7, audioTracks: 1,
+// check reads it, with `v`, `a`, the sound tracks after the first (`second`) and
+// the rest of it as a test wants them.
+const sound = (a) => ({ codec: "aac", profile: "LC", sampleRate: 48000, channels: 2, bitRate: 256000, on: true, ...a });
+const preview = ({ v = {}, a = {}, second = [], ...more } = {}) => ({
+  formatName: "mov,mp4,m4a,3gp,3g2,mj2", duration: 24, bytes: 30_000_000, bitRate: 1e7,
   video: { codec: "h264", profile: "High", level: 40, pixFmt: "yuv420p", displayWidth: 886, displayHeight: 1920, sar: "1:1", rotation: 0, fps: 30, baseFps: 30, variable: false, bitRate: 1e7, fieldOrder: "progressive", ...v },
-  audio: a && { codec: "aac", sampleRate: 48000, channels: 2, bitRate: 256000, ...a }, ...more,
+  audio: a && sound(a), sounds: a ? [sound(a), ...second.map(sound)] : [], ...more,
 });
 const LAYOUT = { faststart: true, shiftingEdits: 0 };
 const rowsOf = (name, info, layout = LAYOUT, file = "x.mp4") => checkFile(file, placeFor(name), { info, layout });
@@ -35,18 +37,6 @@ const odd = (name, info, layout = LAYOUT, file = "x.mp4") => rowsOf(name, info, 
 
 // The level an H.264 states, as ffprobe reads it: 40 is 4.0.
 const levelOf = (file) => Number(spawnSync("ffprobe", ["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=level", "-of", "csv=p=0", file], { encoding: "utf8" }).stdout.trim());
-
-// A recording of a phone's screen in the phone's shape: `seconds` at 60 frames a
-// second with no sound, a new screen at each of `cuts`, and a box that moves.
-function phone(file, { seconds, cuts = [], width = 292, height = 632, rate = 60, sound = "" }) {
-  const at = [0, ...cuts, seconds];
-  const colors = ["0x203050", "0xe0e4ec", "0x30604a", "0xd8c8a0"];
-  const inputs = at.slice(1).flatMap((end, i) => ["-f", "lavfi", "-i", `color=c=${colors[i % 4]}:s=${width}x${height}:r=${rate}:d=${end - at[i]}`]);
-  const count = at.length - 1;
-  const joined = `${Array.from({ length: count }, (_, i) => `[${i}]`).join("")}concat=n=${count}:v=1:a=0[g];color=c=0xff8000:s=40x40:r=${rate}:d=${seconds}[b];[g][b]overlay=x='20+${width - 80}*abs(mod(t,4)/2-1)':y=${height / 2}[v]`;
-  ffmpeg([...inputs, ...(sound ? ["-f", "lavfi", "-i", `${sound}:d=${seconds}`] : []), "-filter_complex", joined, "-map", "[v]", ...(sound ? ["-map", `${count}:a`, ...SOUND] : []), ...ENCODE, file]);
-  return file;
-}
 
 test("the App Store's three are asked for by their names, and stand for none of the words that name several places", () => {
   assert.deepEqual(PREVIEWS, DEVICES);
@@ -99,21 +89,44 @@ test("a preview is held to each of them: the exact size, 15 to 30 seconds, 30 fr
   assert.deepEqual(odd("appstore-iphone", preview({ v: { displayHeight: 1918 } })), ["size: fail, 886x1918 (886x1920 or 1920x886)"]);
   assert.deepEqual(odd("appstore-iphone", preview({ v: { displayWidth: 1170, displayHeight: 2532 } })), ["size: fail, 1170x2532 (886x1920 or 1920x886)"]);
   assert.deepEqual(odd("appstore-mac", preview({ v: { displayWidth: 1080, displayHeight: 1920 } })), ["size: fail, 1080x1920 (1920x1080)"]);
+  // The sizes Apple's page has for older devices alone are taken for those.
+  const older = (name, [displayWidth, displayHeight]) => odd(name, preview({ v: { displayWidth, displayHeight } }));
+  for (const one of [[1080, 1920], [1920, 1080], [750, 1334], [1334, 750]]) assert.deepEqual(older("appstore-iphone", one), [`size: warn, ${one.join("x")}, taken for iPhones with a Home button alone (886x1920 or 1920x886)`]);
+  for (const one of [[900, 1200], [1200, 900]]) assert.deepEqual(older("appstore-ipad", one), [`size: warn, ${one.join("x")}, taken for 12.9-inch and 9.7-inch iPads alone (1200x1600 or 1600x1200)`]);
   for (const duration of [14.98, 30.03]) assert.deepEqual(odd("appstore-iphone", preview({ duration })), [`length: fail, ${duration.toFixed(2)} s (15 to 30 s)`]);
+  // A hair short, or long, is told to the millisecond, as 15.00 s would be right.
+  for (const duration of [14.998, 30.004]) assert.deepEqual(odd("appstore-iphone", preview({ duration })), [`length: fail, ${duration} s (15 to 30 s)`]);
   for (const duration of [15, 30]) assert.deepEqual(odd("appstore-iphone", preview({ duration })), []);
   assert.deepEqual(odd("appstore-iphone", preview({ v: { fps: 59.94 } })), ["frame rate: fail, 59.94 fps (30 fps at most)"]);
   assert.deepEqual(odd("appstore-iphone", preview({ bytes: 500_000_001 })), ["file size: fail, 500.0 MB (500 MB at most)"]);
   assert.deepEqual(odd("appstore-iphone", preview({ v: { codec: "hevc", profile: "Main", level: 123 } })), ["video codec: fail, hevc (H.264 or ProRes 422 HQ)"]);
-  assert.deepEqual(odd("appstore-iphone", preview({ a: null, audioTracks: 0 })), ["sound: fail, no sound track (a sound track, which may be silent)"]);
-  assert.deepEqual(odd("appstore-iphone", preview({ a: { channels: 1 } })), ["channels: fail, 1 (stereo)"]);
-  assert.deepEqual(odd("appstore-iphone", preview({ a: { channels: 6 } })), ["channels: fail, 6 (stereo)"]);
+  assert.deepEqual(odd("appstore-iphone", preview({ a: null })), ["sound: fail, no sound track (a sound track, which may be silent)"]);
+  const stereo = "1 track in stereo or 2 in mono";
+  assert.deepEqual(odd("appstore-iphone", preview({ a: { channels: 1 } })), [`channels: fail, 1 track, of 1 channel (${stereo})`]);
+  assert.deepEqual(odd("appstore-iphone", preview({ a: { channels: 6 } })), [`channels: fail, 1 track, of 6 channels (${stereo})`]);
   assert.deepEqual(odd("appstore-iphone", preview({ a: { sampleRate: 96000 } })), ["sample rate: fail, 96 kHz (44.1 or 48 kHz)"]);
   assert.deepEqual(odd("appstore-iphone", preview({ a: { codec: "opus" } })), ["audio codec: fail, opus (AAC)"]);
   // Left and right as two tracks of one channel each are stereo there too.
-  assert.deepEqual(odd("appstore-iphone", preview({ a: { channels: 1 }, audioTracks: 2 })), []);
+  const mono = { channels: 1 };
+  assert.deepEqual(odd("appstore-iphone", preview({ a: mono, second: [mono] })), []);
+  // Any other second track is not, whatever the first one is.
+  for (const [first, ...second] of [[1, 6], [1, 2], [2, 2], [2, 6]]) assert.deepEqual(odd("appstore-iphone", preview({ a: { channels: first }, second: second.map((channels) => ({ channels })) })), [`channels: fail, 2 tracks, of ${first} and ${second[0]} channels (${stereo})`]);
+  assert.deepEqual(odd("appstore-iphone", preview({ a: mono, second: [mono, mono] })), [`channels: fail, 3 tracks, of 1, 1 and 1 channels (${stereo})`]);
+  // Each is held to the codec and the rate, and one that is switched off is said to be.
+  assert.deepEqual(odd("appstore-iphone", preview({ a: mono, second: [{ ...mono, codec: "mp3", sampleRate: 32000 }] })), ["audio codec: fail, aac and mp3 (AAC)", "sample rate: fail, 48 and 32 kHz (44.1 or 48 kHz)"]);
+  assert.deepEqual(odd("appstore-iphone", preview({ a: mono, second: [{ ...mono, on: false }] })), ["sound tracks on: warn, track 2 is switched off (every one)"]);
+  assert.deepEqual(odd("appstore-iphone", preview({ a: { on: false } })), ["sound tracks on: warn, track 1 is switched off (every one)"]);
+  // A place that says nothing of a second track is asked nothing about one.
+  assert.deepEqual(odd("x", preview({ v: { displayWidth: 1920, displayHeight: 1080 }, second: [{ channels: 6, on: false }] })), []);
+  // One that varies is held to it in its fastest second too, with one frame more for how times are rounded.
+  const varied = (fastest) => odd("appstore-iphone", preview({ v: { fps: 24.5, baseFps: 60, variable: true, fastest } }));
+  const uneven = "steady frame rate: warn, 60 at most, 24.5 on average (one frame rate throughout)";
+  assert.deepEqual(varied(43), ["frame rate: fail, 24.5 fps on average, 43 frames in its fastest second (30 fps at most)", uneven]);
+  assert.deepEqual(varied(31), [uneven]);
   // How it is encoded is a warning.
   assert.deepEqual(odd("appstore-iphone", preview({ v: { level: 51, bitRate: 24e6 } })), ["profile and level: warn, High 5.1 (High 4.0 at most)", "video bit rate: warn, 24.0 Mb/s (12 Mb/s at most)"]);
-  assert.deepEqual(odd("appstore-iphone", preview({ v: { profile: "High 4:2:2", pixFmt: "yuv422p" } })), ["profile and level: warn, High 4:2:2 4.0 (High 4.0 at most)", "chroma: warn, yuv422p (4:2:0 (yuv420p))"]);
+  // A profile over High is none it takes.
+  for (const profile of ["High 4:2:2", "High 10", "High 4:4:4 Predictive"]) assert.deepEqual(odd("appstore-iphone", preview({ v: { profile } })), [`profile and level: fail, ${profile} 4.0 (High 4.0 at most)`]);
   // A file whose level ffprobe cannot tell is not said to be over it.
   assert.deepEqual(odd("appstore-iphone", preview({ v: { level: -99 } })), []);
 });
@@ -125,6 +138,8 @@ test("an editor's ProRes 422 HQ is taken as Apple takes it, with PCM too, and no
   assert.deepEqual(master(prores(), "/takes/Final.MOV"), []);
   assert.deepEqual(master(prores({}, { codec: "pcm_s16le" })), []);
   assert.deepEqual(master(prores({}, { codec: "pcm_s24be", sampleRate: 44100 })), []);
+  assert.deepEqual(master(prores({}, { codec: "pcm_f32le" })), []);
+  assert.deepEqual(master(prores({}, { codec: "pcm_u8" })), ["audio codec: fail, pcm_u8 (AAC or PCM of 16, 24 or 32 bits)"]);
   assert.deepEqual(master(prores({ profile: "Standard" })), ["video codec: fail, prores Standard (H.264 or ProRes 422 HQ)"]);
   // In a MOV alone.
   assert.deepEqual(master(prores(), "x.mp4"), ["container: fail, MP4 (MOV)"]);
@@ -170,6 +185,14 @@ test("a file is not cut at a change that would leave it shorter than its place t
   // A place with no least length is cut there, as before, and one asked for less than its least is as long as asked.
   assert.equal(trimFor(placeFor("tiktok"), { ...at, seconds: 18 }).end, 13);
   assert.equal(trimFor(placeFor("appstore-iphone"), { ...at, seconds: 14 }).end, 13);
+  // The least itself is reached with the frame it falls in: 15 s are 449.55 frames
+  // of 29.97 a second and 359.64 of 23.976, where the video has them.
+  const least = (num, more = {}) => trimFor(placeFor("appstore-iphone"), { ...at, fps: num / 1001, seconds: 15, shots: [{ start: 0 }], ...more }).end;
+  assert.deepEqual([least(30000), least(24000), least(30000, { seconds: 14.99 }), least(30000, { seconds: 15.02 })], [15.015, 15.015, 15.015, 15.015]);
+  assert.equal(least(30000, { seconds: 14.9 }), 14.882);
+  // A video that ends within that frame is whole, and its last frame held to its end.
+  assert.equal(trimFor(placeFor("appstore-iphone"), { ...at, duration: 15.005, fps: 30000 / 1001, seconds: 15, shots: [{ start: 0 }] }), null);
+  assert.equal(trimFor(placeFor("tiktok"), { ...at, fps: 30000 / 1001, seconds: 15, shots: [{ start: 0 }] }).end, 14.982);
 });
 
 test("a silent phone recording at 60 frames a second becomes a preview App Store Connect takes, beside a file for TikTok that keeps its rate and its length", () => {
@@ -249,9 +272,6 @@ test("a rate asked for that the App Store does not take is held to what it takes
   assert.ok(JSON.parse(alone.stdout).notes.includes("The files run at 30 fps and not at the 60 asked for, as the App Store takes 30 fps at most."), alone.stdout);
 });
 
-// What is in a file: each stream's kind, its packets and how long it lasts.
-const inFile = (file) => JSON.parse(spawnSync("ffprobe", ["-v", "error", "-count_packets", "-show_entries", "stream=codec_type,nb_read_packets,duration", "-of", "json", file], { encoding: "utf8" }).stdout).streams.map((s) => ({ kind: s.codec_type, packets: Number(s.nb_read_packets) || 0, seconds: Number(s.duration) || 0 }));
-
 test("a part of a video that has no sound there has a silent track in a preview and none in the other files, a later run keeps the file, and the reports say so", () => {
   // Two seconds of sound under 20 s of picture.
   const film = path.join(dir, "quiet.mp4");
@@ -327,8 +347,15 @@ test("the first of several sound tracks that holds nothing is said to, as the fi
   const made = runParams({ video: film, for: "180x390", out: outDir("second"), json: true });
   assert.equal(made.status, 0, made.stderr);
   const { notes, source } = JSON.parse(made.stdout);
-  assert.equal(source.sound, null);
-  assert.deepEqual(notes.filter((note) => /sound track/.test(note)), ["The first of the video's 2 sound tracks, the one the files would have, holds no sound, so they have none. To keep the sound of another, mix the tracks into one first."]);
+  assert.deepEqual([source.sound, source.firstSoundEmpty], [null, true]);
+  assert.deepEqual(notes.filter((note) => /sound track/.test(note)), ["The first of the video's 2 sound tracks, the one the files would have, holds no sound, so the files have none. To keep the sound of another, mix the tracks into one first."]);
+  // A preview of it has its silent track, and no report says that the video has no sound.
+  const out = outDir("second-preview");
+  const both = runParams({ video: film, for: "appstore-iphone,180x390", out, json: true });
+  assert.equal(both.status, 0, both.stderr);
+  assert.ok(JSON.parse(both.stdout).notes.some((note) => note.includes("holds no sound, so the files have none, but for the silent track of appstore-iphone.mp4. To keep")), both.stdout);
+  const text = fs.readFileSync(path.join(out, "FORMATS.md"), "utf8");
+  assert.ok(text.includes("The video's first sound track holds no sound, so neither do the files, but for appstore-iphone.mp4: App Store Connect refuses a preview without a sound track, so it has a silent one."), text);
 });
 
 test("a recording with sound keeps it, set to the loudness asked for, at the rate Apple names", () => {
