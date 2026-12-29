@@ -30,8 +30,8 @@ const preview = ({ v = {}, a = {}, ...more } = {}) => ({
   audio: a && { codec: "aac", sampleRate: 48000, channels: 2, bitRate: 256000, ...a }, ...more,
 });
 const LAYOUT = { faststart: true, shiftingEdits: 0 };
-const rowsOf = (name, info, layout = LAYOUT) => checkFile("x.mp4", placeFor(name), { info, layout });
-const odd = (name, info, layout = LAYOUT) => rowsOf(name, info, layout).filter((row) => !/^(pass|info)$/.test(row.status)).map((row) => `${row.name}: ${row.status}, ${row.found} (${row.expected})`);
+const rowsOf = (name, info, layout = LAYOUT, file = "x.mp4") => checkFile(file, placeFor(name), { info, layout });
+const odd = (name, info, layout = LAYOUT, file = "x.mp4") => rowsOf(name, info, layout, file).filter((row) => !/^(pass|info)$/.test(row.status)).map((row) => `${row.name}: ${row.status}, ${row.found} (${row.expected})`);
 
 // The level an H.264 states, as ffprobe reads it: 40 is 4.0.
 const levelOf = (file) => Number(spawnSync("ffprobe", ["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=level", "-of", "csv=p=0", file], { encoding: "utf8" }).stdout.trim());
@@ -120,14 +120,29 @@ test("a preview is held to each of them: the exact size, 15 to 30 seconds, 30 fr
 
 test("an editor's ProRes 422 HQ is taken as Apple takes it, with PCM too, and no other ProRes", () => {
   const prores = (v = {}, a = {}) => preview({ v: { codec: "prores", profile: "HQ", level: -99, pixFmt: "yuv422p10le", bitRate: 2.2e8, ...v }, a, bytes: 4e8 });
-  assert.deepEqual(odd("appstore-iphone", prores()), []);
-  assert.deepEqual(odd("appstore-iphone", prores({}, { codec: "pcm_s16le" })), []);
-  assert.deepEqual(odd("appstore-iphone", prores({}, { codec: "pcm_s24be", sampleRate: 44100 })), []);
-  assert.deepEqual(odd("appstore-iphone", prores({ profile: "Standard" })), ["video codec: fail, prores Standard (H.264 or ProRes 422 HQ)"]);
+  const master = (info, file = "x.mov") => odd("appstore-iphone", info, LAYOUT, file);
+  assert.deepEqual(master(prores()), []);
+  assert.deepEqual(master(prores(), "/takes/Final.MOV"), []);
+  assert.deepEqual(master(prores({}, { codec: "pcm_s16le" })), []);
+  assert.deepEqual(master(prores({}, { codec: "pcm_s24be", sampleRate: 44100 })), []);
+  assert.deepEqual(master(prores({ profile: "Standard" })), ["video codec: fail, prores Standard (H.264 or ProRes 422 HQ)"]);
+  // In a MOV alone.
+  assert.deepEqual(master(prores(), "x.mp4"), ["container: fail, MP4 (MOV)"]);
+  assert.deepEqual(master({ ...prores(), formatName: "matroska,webm" }, "x.mkv"), ["container: fail, matroska,webm (MOV)"]);
   assert.deepEqual(odd("appstore-iphone", preview({ a: { codec: "pcm_s16le" } })), ["audio codec: fail, pcm_s16le (AAC)"]);
   // One bit rate is H.264's alone, and a place that takes no ProRes still warns of its colors.
   assert.ok(!rowsOf("appstore-iphone", prores()).some((row) => row.name === "video bit rate"));
   assert.ok(odd("x", preview({ v: { codec: "prores", profile: "HQ", pixFmt: "yuv422p10le" } })).some((row) => row.startsWith("chroma: warn")));
+});
+
+test("App Store Connect takes a preview named .mp4, .m4v or .mov, and the check says which kind it is", () => {
+  const container = (file, info = preview()) => rowsOf("appstore-iphone", info, LAYOUT, file).filter((row) => row.name === "container").map((row) => `${row.status}: ${row.found} (${row.expected}), ${row.source}`);
+  assert.deepEqual(["a.mp4", "a.m4v", "a.mov", "b.MOV"].map((file) => container(file)[0]), ["MP4", "M4V", "MOV", "MOV"].map((kind) => `pass: ${kind} (MP4, M4V or MOV), appStore`));
+  assert.deepEqual(container("a.qt"), ["fail: a file named .qt (MP4, M4V or MOV), appStore"]);
+  assert.deepEqual(container("preview"), ["fail: a file with no ending to its name (MP4, M4V or MOV), appStore"]);
+  assert.deepEqual(container("a.webm", { ...preview(), formatName: "matroska,webm" }), ["fail: matroska,webm (MP4, M4V or MOV), appStore"]);
+  // The other places' row stays as it was.
+  assert.deepEqual(checkFile("a.mov", placeFor("x"), { info: preview(), layout: LAYOUT }).filter((row) => row.name === "container").map((row) => `${row.status}: ${row.found} (${row.expected})`), ["pass: MP4 (MP4)"]);
 });
 
 test("where the index stands and an edit list, which every file of an Apple editor has, are no matter to App Store Connect, which opens the file itself", () => {
@@ -137,11 +152,15 @@ test("where the index stands and an edit list, which every file of an Apple edit
 });
 
 test("a place that takes 30 frames a second gets every second frame of a faster video, and its own of any other", () => {
-  const of = (fps, given) => rateText(rateFor(placeFor("appstore-iphone"), outputRate({ fps, baseFps: fps }, given)));
-  assert.deepEqual([24, 25, 29.97, 30, 48, 50, 59.94, 60, 120].map((fps) => of(fps)), ["24", "25", "30000/1001", "30", "24", "25", "30000/1001", "30", "30"]);
-  // A rate that has no half a person would want is held to the most.
-  assert.deepEqual([45, 31, 60, 12].map((given) => of(60, given)), ["30", "30", "30", "12"]);
-  for (const name of ["tiktok", "x", "shopify"]) assert.equal(rateText(rateFor(placeFor(name), outputRate({ fps: 60, baseFps: 60 }))), "60", name);
+  const of = (fps, given) => rateText(rateFor(placeFor("appstore-iphone"), outputRate({ fps, baseFps: fps }, given), fps));
+  assert.deepEqual([24, 25, 29.97, 30, 48, 50, 59.94, 60, 100, 120].map((fps) => of(fps)), ["24", "25", "30000/1001", "30", "24", "25", "30000/1001", "30", "25", "30"]);
+  // A rate that has no half a person would want is held to the most, and so is
+  // one whose half shows no even share of the video's frames, as 24 does of 40
+  // or, asked for as 48, of 60.
+  assert.deepEqual([45, 31, 60, 48, 12].map((given) => of(60, given)), ["30", "30", "30", "30", "12"]);
+  assert.deepEqual([40, 45, 55].map((fps) => of(fps)), ["30", "30", "30"]);
+  assert.equal(of(25, 50), "25");
+  for (const name of ["tiktok", "x", "shopify"]) assert.equal(rateText(rateFor(placeFor(name), outputRate({ fps: 60, baseFps: 60 }), 60)), "60", name);
 });
 
 test("a file is not cut at a change that would leave it shorter than its place takes", () => {
@@ -334,7 +353,16 @@ test("a video shorter than a preview may be is made and fails its length alone, 
   assert.equal(made.status, 0, made.stderr);
   const [file] = JSON.parse(made.stdout).files;
   assert.deepEqual([file.pass, file.checks.filter((row) => row.status === "fail").map((row) => row.name)], [false, ["length"]]);
-  assert.ok(fs.readFileSync(path.join(out, "FORMATS.md"), "utf8").includes("- appstore-iphone.mp4 is 6.00 s, outside what App Store (iPhone) takes (15 to 30 s)."));
+  const text = fs.readFileSync(path.join(out, "FORMATS.md"), "utf8");
+  assert.ok(text.includes("- appstore-iphone.mp4 is 6.00 s, outside what App Store (iPhone) takes (15 to 30 s)."), text);
+  // It is the only file, and has a sound track, though a silent one.
+  assert.ok(text.includes("\nThe video has no sound. App Store Connect refuses a preview without a sound track, so appstore-iphone.mp4 has a silent one.\n"), text);
+  // What it was measured for, and no more: its page asks for no shape apart from
+  // the size, and for nothing on where the index stands.
+  assert.ok(text.includes("\nEvery file was measured against its place's limits: size, frame rate, length, file size and codecs. "), text);
+  const checked = runParams({ command: "check", target: path.join(out, "appstore-iphone.mp4"), for: "appstore-iphone", out: outDir("brief-check") });
+  assert.equal(checked.status, 1, checked.stderr);
+  assert.ok(fs.readFileSync(path.join(outDir("brief-check"), "CHECK.md"), "utf8").includes("\nEach file was measured against its place's limits, as the pages named here state them. "));
 });
 
 test("a recording of another device than the one asked for is said to be, once, and one of the device is not", () => {
@@ -347,6 +375,12 @@ test("a recording of another device than the one asked for is said to be, once, 
   assert.deepEqual(notesOf(292, 632, "appstore-iphone,appstore-ipad"), ["The picture is nearer the shape of an iPhone's preview (886x1920) than of an iPad's (1200x1600), so appstore-ipad.mp4 crops or pads much of it. Apple asks for a recording of the app on the device the preview is for."]);
   assert.deepEqual(notesOf(480, 640, "appstore-iphone"), ["The picture is nearer the shape of an iPad's preview (1200x1600) than of an iPhone's (886x1920), so appstore-iphone.mp4 crops or pads much of it. Apple asks for a recording of the app on the device the preview is for."]);
   assert.deepEqual(notesOf(640, 480, "appstore-mac"), ["The picture is nearer the shape of an iPad's preview (1600x1200) than of a Mac's (1920x1080), so appstore-mac.mp4 crops or pads much of it. Apple asks for a recording of the app on the device the preview is for."]);
+  // An iPhone Duo's screen has the shape of an 11-inch iPad's, and no size of its
+  // own in the App Store, so which of the two it is stays open.
+  const duo = (size) => [`The picture has the shape of an iPhone Duo's screen, and of an 11-inch iPad's. App Store Connect takes a preview for the Duo in ${size} too, so appstore-iphone.mp4 crops or pads much of it. A recording of an iPad belongs in appstore-ipad.`];
+  assert.deepEqual(notesOf(508, 350, "appstore-iphone"), duo("1920x886"));
+  assert.deepEqual(notesOf(350, 498, "appstore-iphone"), duo("886x1920"));
+  assert.deepEqual(notesOf(508, 350, "appstore-ipad"), []);
   // A MacBook's screen, and an iPad mini's lying down, which has nearly its shape.
   assert.deepEqual(notesOf(604, 392, "appstore-mac"), []);
   assert.deepEqual(notesOf(604, 396, "appstore-ipad"), []);
@@ -356,6 +390,19 @@ test("a file that keeps the picture's shape has a preview's exact size where the
   const film = phone(path.join(dir, "fit.mp4"), { seconds: 2, rate: 30, width: 390, height: 844 });
   const made = runParams({ video: film, for: "appstore-iphone,1080x1920", mode: "fit", out: outDir("fit"), json: true });
   assert.equal(made.status, 0, made.stderr);
-  const [file, other] = JSON.parse(made.stdout).files;
+  const { files: [file, other], notes } = JSON.parse(made.stdout);
   assert.deepEqual([file.width, file.height, other.width, other.height], [886, 1920, 888, 1920]);
+  assert.ok(!notes.some((note) => /exact size/.test(note)), notes.join("\n"));
+  // One of another shape has not, and the run says why its file fails.
+  const wide = phone(path.join(dir, "wide.mp4"), { seconds: 2, rate: 30, width: 640, height: 400 });
+  const call = { video: wide, for: "appstore-mac,appstore-ipad,square", mode: "fit", json: true };
+  const kept = runParams({ ...call, out: outDir("fit-wide") });
+  assert.equal(kept.status, 0, kept.stderr);
+  const second = JSON.parse(kept.stdout);
+  assert.deepEqual(second.files.map((one) => `${one.width}x${one.height}`), ["1728x1080", "1600x1000", "1080x676"]);
+  const said = (will) => `App Store Connect takes a preview in its exact size alone, and --mode fit keeps the picture's shape, so appstore-mac.mp4 ${will} 1728x1080 where it takes 1920x1080, and appstore-ipad.mp4 1600x1000 where it takes 1600x1200. Use --mode pad to show the whole picture in the size it takes.`;
+  assert.ok(second.notes.includes(said("is")), second.notes.join("\n"));
+  const planned = runParams({ ...call, plan: true, out: outDir("fit-wide-plan") });
+  assert.equal(planned.status, 0, planned.stderr);
+  assert.ok(JSON.parse(planned.stdout).notes.includes(said("will be")), planned.stdout);
 });

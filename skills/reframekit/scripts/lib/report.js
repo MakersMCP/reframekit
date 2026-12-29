@@ -394,7 +394,11 @@ function formatsMarkdown(r, { modeNotes = [], next = null, program = "reframekit
   // Files for a place that refuses a video without a sound track (render.js).
   const silent = r.files.filter((f) => f.silentTrack);
   const theirs = silent.length ? `${names(silent.map((f) => f.file))}: App Store Connect refuses a preview without a sound track, so ${silent.length > 1 ? "each has a silent one" : "it has a silent one"}` : "";
-  if (!s.sound || (made.length && made.every((f) => f.silentTrack || mute(f)))) lines.push(`The video has no sound${s.sound ? " in this part" : ""}, so neither have the files${theirs ? `, but for ${theirs}` : ""}.`);
+  if (!s.sound || (made.length && made.every((f) => f.silentTrack || mute(f)))) {
+    const none = `The video has no sound${s.sound ? " in this part" : ""}`;
+    // Where every file has such a track there are no others to speak of.
+    lines.push(silent.length === r.files.length ? `${none}. App Store Connect refuses a preview without a sound track, so ${silent.length > 1 ? `${names(silent.map((f) => f.file))} each have` : `${silent[0].file} has`} a silent one.` : `${none}, so neither have the files${theirs ? `, but for ${theirs}` : ""}.`);
+  }
   else {
     const own = made.filter((f) => !f.sameAs && f.lufs !== null);
     if (!own.length) lines.push("The sound is silent, so its level was left as it is. The files carry it as AAC at 48 kHz.");
@@ -432,7 +436,11 @@ function formatsMarkdown(r, { modeNotes = [], next = null, program = "reframekit
     }
   }
   lines.push("## Checks", "");
-  lines.push("Every file was measured against its place's limits: shape, size, frame rate, length, file size, codecs and how the MP4 is laid out. Loudness, black, still and silent stretches are launch-film's check's job.", "");
+  // A preview's page asks for no shape but by its size, and for nothing on where
+  // the index stands.
+  const has = (name) => r.files.some((f) => f.checks.some((c) => c.name === name));
+  const what = [has("shape") && "shape", "size", "frame rate", "length", "file size", "codecs", has("index first") && "how the MP4 is laid out"].filter(Boolean);
+  lines.push(`Every file was measured against its place's limits: ${what.slice(0, -1).join(", ")} and ${what[what.length - 1]}. Loudness, black, still and silent stretches are launch-film's check's job.`, "");
   if (!r.files.some((f) => f.checks.some(odd))) lines.push("Every check passed.");
   lines.push(...rows);
   if (shared) lines.push("", "A copy's warnings and failures that are those of the file it copies are given once, under that file.");

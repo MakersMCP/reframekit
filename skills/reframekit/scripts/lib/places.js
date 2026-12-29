@@ -164,6 +164,12 @@ const SOURCES = {
     url: "https://developer.apple.com/help/app-store-connect/reference/app-information/app-preview-specifications/",
     read: PREVIEWS_READ,
   },
+  appStoreAdvice: {
+    name: "Apple's advice on app previews",
+    title: "Apple Developer, App Store, app previews",
+    url: "https://developer.apple.com/app-store/app-previews/",
+    read: PREVIEWS_READ,
+  },
   appStoreSound: {
     name: "App Store Connect's error on the sound, as sarunw.com explains it",
     title: "sarunw.com, how to fix \"Your app preview contains unsupported or corrupted audio\" (Apple's page does not say that a sound track has to be there)",
@@ -198,6 +204,7 @@ const OWNERS = {
   tiktokShopApi: "TikTok Shop",
   pinterest: "Pinterest",
   appStore: "the App Store",
+  appStoreAdvice: "the App Store",
   appStoreSound: "the App Store",
 };
 
@@ -247,6 +254,7 @@ const preview = (device, sizes) => ({
   preview: device,
   ...(sizes.length === 1 ? { width: sizes[0][0], height: sizes[0][1] } : {}),
   limits: {
+    container: { endings: [".mp4", ".m4v", ".mov"], prores: ".mov", hard: true, source: "appStore" },
     exact: { sizes, hard: true, source: "appStore" },
     seconds: { min: 15, max: 30, hard: true, source: "appStore" },
     bytes: { max: 500 * MB, hard: true, source: "appStore" },
@@ -259,7 +267,8 @@ const preview = (device, sizes) => ({
     audioCodec: { allowed: ["aac"], hard: true, source: "appStore" },
     sampleRate: { allowed: [44100, 48000], hard: true, source: "appStore" },
     channels: { equals: 2, hard: true, source: "appStore" },
-    about: { source: "appStore", note: "No cover file is taken there: App Store Connect shows the frame at 5 seconds until you choose another. A preview shows the app itself and nothing else, plays without its sound at first, and takes up to 24 hours to process." },
+    about: { source: "appStore", note: "No cover file is taken there: App Store Connect shows the frame at 5 seconds until you choose another. A preview shows only what is in the app, no hands or device, though text and touch marks may lie over it. It plays without its sound at first, and takes up to 24 hours to process." },
+    advice: { source: "appStoreAdvice" },
   },
 });
 
@@ -503,14 +512,19 @@ function sized(place, { width, height }) {
 
 // The previews of `places`, once they have their sizes, that a picture is far
 // from the shape of though it has nearly that of another device's, as a phone's
-// recording has that is asked for as an iPad's: [{ place, near, size }].
+// recording has that is asked for as an iPad's: [{ place, near, size, duo }]. An
+// iPhone Duo's screens (2034x1398 and 2853x2007) have the shape of an iPad's of
+// 11 inches, while its preview has an iPhone's size: `duo` is set for an iPhone's
+// preview of a picture that can be the one or the other.
 const OFF_SHAPE = 0.17;
 const NEAR_SHAPE = 0.12;
+const DUO = [1.415, 1.46];
 function othersPreview(places, picture) {
   return places.filter((place) => place.preview && farFrom(picture, place.width / place.height) > OFF_SHAPE).flatMap((place) => {
     const near = PREVIEWS.filter((name) => name !== place.name).map((name) => ({ near: PLACES[name].preview, size: nearestSize(PLACES[name].limits.exact.sizes, picture) }));
     const best = near.reduce((a, b) => (farFrom(picture, b.size[0] / b.size[1]) < farFrom(picture, a.size[0] / a.size[1]) ? b : a));
-    return farFrom(picture, best.size[0] / best.size[1]) < NEAR_SHAPE ? [{ place, ...best }] : [];
+    const long = Math.max(picture.width / picture.height, picture.height / picture.width);
+    return farFrom(picture, best.size[0] / best.size[1]) < NEAR_SHAPE ? [{ place, ...best, duo: place.preview === "iPhone" && long >= DUO[0] && long <= DUO[1] }] : [];
   });
 }
 

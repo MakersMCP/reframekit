@@ -10,7 +10,7 @@ const path = require("node:path");
 const { spawn, spawnSync } = require("node:child_process");
 const { WHY, SIGNALS, wayIn } = require("./folder");
 const { layoutOf, cutText } = require("./mp4");
-const { rateUnsaid } = require("./matroska");
+const { rateUnsaid, writerOf } = require("./matroska");
 const { tell } = require("./media");
 const { keepGiven, forgetGiven } = require("./given");
 const { cut } = require("./params");
@@ -632,13 +632,14 @@ function probe(file, name = file, held = null, given = false) {
   // as DURATION-eng, and the frames as NUMBER_OF_FRAMES-eng). 0 when it
   // is not known.
   const matroska = /matroska|webm/.test(format.format_name || "");
-  // A tag it cannot write into a pipe, which it does not go back in: there the
-  // file keeps the length it was begun with, the one asked for or that of the
-  // film it was cut from, whose tag DURATION-eng the stream keeps as well. None
-  // of these is the file's own, so it is one that states no length.
-  const piped = matroska && Object.entries(format.tags || {}).some(([key, by]) => /^encoder$/i.test(key) && /^Lavf/.test(by)) && !Object.keys((v && v.tags) || {}).some((key) => /^duration$/i.test(key));
+  // It does so as the video is done, going back in the file: not into a pipe,
+  // nor where it was stopped before. There the file keeps the length it was begun
+  // with, the one asked for or that of the film it was cut from, whose tag
+  // DURATION-eng the stream keeps as well. None of these is the file's own, so it
+  // is one that states no length.
+  const early = matroska && !Object.keys((v && v.tags) || {}).some((key) => /^duration$/i.test(key)) && /^Lavf/.test(writerOf(held ? held.fd : file, skip));
   const ownLength = (s) => {
-    if (piped) return 0;
+    if (early) return 0;
     const start = Number(s.start_time) || 0;
     if (!matroska) return Number(s.duration) || 0;
     const end = clock(tagOf(s, "DURATION"));
@@ -720,7 +721,7 @@ function probe(file, name = file, held = null, given = false) {
   const starts = [v, a].map(startOf).filter((n) => n !== null);
   const origin = starts.length ? Math.min(...starts) : Number.isFinite(Number(format.start_time)) ? Number(format.start_time) : 0;
   const stated = Number(format.duration) || 0;
-  const duration = piped ? 0 : stated || (video && video.duration) || 0;
+  const duration = early ? 0 : stated || (video && video.duration) || 0;
   return {
     file,
     demuxer,
@@ -731,7 +732,7 @@ function probe(file, name = file, held = null, given = false) {
     duration,
     unstated: !(duration > 0) && Boolean(video),
     // The length such a file states all the same, or 0.
-    statedAs: piped ? stated : 0,
+    statedAs: early ? stated : 0,
     measured: false,
     origin,
     // Whether a stream states where it starts, so that the origin is not
@@ -793,7 +794,7 @@ function fieldsOf(opened, index) {
 const SHOWN_LEAST = 1 / 30;
 const STANDS_MOST = 3600;
 const AMISS = /^\[(?:in#\d+\/)?matroska,webm @ /;
-const UNSTATED = (info) => (info.statedAs ? "was written by ffmpeg into a pipe, where it could not write how long it came out" : "does not state its length");
+const UNSTATED = (info) => (info.statedAs ? "states a length that ffmpeg wrote before the video was done" : "does not state its length");
 async function measureLength(info, name = info.file, { last = false } = {}) {
   const open = last && info.video.rateUnsaid;
   if (!info.unstated && !open) return info;

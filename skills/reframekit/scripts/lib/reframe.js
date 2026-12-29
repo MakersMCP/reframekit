@@ -14,7 +14,7 @@ const { checkTools, probe, measureLength, UNSTATED, pickEncoder, stopAll, sameGi
 const { analyze } = require("./analyze");
 const { shotsOf, planWindows, coverTime, cropJson, readCrop, changes, shapesFor } = require("./plan");
 const { parseCuts, timelineFor, stepsFor, readSteps, brandColor, normHex } = require("./hints");
-const { outputRate, rateText, rateValue, byRate, trimFor, roomForLast, jobsFor, encodeJob, measureLoudness, loudnessOf } = require("./render");
+const { outputRate, rateText, rateValue, byRate, trimFor, roomForLast, jobsFor, fitSize, encodeJob, measureLoudness, loudnessOf } = require("./render");
 const { drawSheets, drawLooks, drawFollowed, sheetTitle, followedTitle } = require("./sheet");
 const { fitFocus, focusShots, pagesFor, lookAt, apartWords, pagesAsJson } = require("./focus");
 const { checkFile, layoutOf } = require("./check");
@@ -774,14 +774,15 @@ async function reframed(video, options) {
     // A plan made with --mode fit is rendered in fit mode with --crop too.
     const mode = options.mode === "fit" || (given && given.mode === "fit") ? "fit" : given ? "follow" : options.mode || "follow";
     // The places by the rate their files run at, most often one for all.
-    const rates = () => byRate(places, outputRate(v, options.fps));
+    const rates = () => byRate(places, v, options.fps);
     if (v.variable) notes.push(variableNote(v, options.fps, rates()));
     const rate = rateNote(v, options.fps, rates());
     if (rate) notes.push(rate);
     notes.push(...slowerNotes(rates()));
     if (v.rotation) notes.push(`The video is stored turned by ${v.rotation} degrees and shown upright; the files are stored upright.`);
     if (v.sar !== "1:1") notes.push(`The video's pixels are not square (${v.sar}); the files have square ones.`);
-    if (info.measured) notes.push(`The video ${UNSTATED(info)}, so it was measured: ${info.duration.toFixed(2)} s${info.statedAs ? `, not the ${info.statedAs.toFixed(2)} s it states` : ""}.`);
+    // One that turned out right is no matter to anybody.
+    if (info.measured && !(Math.abs(info.statedAs - info.duration) < 0.1)) notes.push(`The video ${UNSTATED(info)}, so it was measured: ${info.duration.toFixed(2)} s${info.statedAs ? `, not ${info.statedAs.toFixed(2)} s` : ""}.`);
     if (info.audioTracks > 1) notes.push(`The video has ${info.audioTracks} sound tracks; only the first is in the files. To keep a voice recorded on another track, mix the tracks into one first.`);
     if (/smpte2084|arib-std-b67/.test(v.colorTransfer)) notes.push("The video is in HDR. The files and the pictures of the plan have it in ordinary color (SDR), about as a Mac shows it on an ordinary screen. For another look, turn it into SDR yourself first.");
     const timeline = given ? null : timelineFor(source, info.duration);
@@ -882,7 +883,15 @@ async function reframed(video, options) {
     const upright = places.filter((p) => p.upright && p.height >= p.width);
     if (upright.length) notes.push(`${upright.map((p) => `${p.name}.mp4`).join(" and ")} ${options.plan ? "will have" : upright.length > 1 ? "have" : "has"} the video's own shape, ${upright[0].width}x${upright[0].height}, as it is not wider than high. For a wide file give its size, 1920x1080, in --for.`);
     // A preview for one device out of a recording of another (places.js).
-    if (mode !== "fit") for (const { place, near, size } of othersPreview(places, { width: picture.w, height: picture.h })) {
+    if (mode === "fit") {
+      const off = places.filter((p) => p.preview).map((p) => ({ p, size: fitSize(picture, p) })).filter(({ p, size }) => size.width !== p.width || size.height !== p.height);
+      const each = off.map(({ p, size }, i) => `${p.name}.mp4 ${i ? "" : options.plan ? "will be " : "is "}${size.width}x${size.height} where it takes ${p.width}x${p.height}`);
+      if (off.length) notes.push(`App Store Connect takes a preview in its exact size alone, and --mode fit keeps the picture's shape, so ${each.length > 1 ? `${each.slice(0, -1).join(", ")}, and ${each[each.length - 1]}` : each[0]}. Use --mode pad to show the whole picture in the size it takes.`);
+    } else for (const { place, near, size, duo } of othersPreview(places, { width: picture.w, height: picture.h })) {
+      if (duo) {
+        notes.push(`The picture has the shape of an iPhone Duo's screen, and of an 11-inch iPad's. App Store Connect takes a preview for the Duo in ${place.width}x${place.height} too, so ${place.name}.mp4 crops or pads much of it. A recording of an iPad belongs in appstore-ipad.`);
+        continue;
+      }
       const of = (device) => `${device === "Mac" ? "a" : "an"} ${device}'s`;
       notes.push(`The picture is nearer the shape of ${of(near)} preview (${size.join("x")}) than of ${of(place.preview)} (${place.width}x${place.height}), so ${place.name}.mp4 crops or pads much of it. Apple asks for a recording of the app on the device the preview is for.`);
     }

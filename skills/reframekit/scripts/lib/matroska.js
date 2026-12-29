@@ -1,21 +1,25 @@
 "use strict";
 
-// What the head of a Matroska file or a WebM says of its tracks, read element
-// by element from the file: ffprobe does not tell whether a track states its
-// rate. It gives a guess in its place, as if the file had said it.
+// What the head of a Matroska file or a WebM says of its tracks and of the
+// program that wrote it, read element by element from the file: ffprobe does not
+// tell whether a track states its rate, and gives a guess in its place, as if the
+// file had said it. Nor does it tell who wrote the file, where a tag of the file
+// it was made of names another program.
 
 const fs = require("node:fs");
 const { ofFile } = require("./given");
 
 // The elements looked at, by their ids.
 const SEGMENT = 0x18538067;
+const ABOUT = 0x1549a966;
+const WRITER = 0x4d80;
 const TRACKS = 0x1654ae6b;
 const TRACK = 0xae;
 const FRAME_LASTS = 0x23e383;
 
-// The tracks stand in the first elements of a file. A list of them longer than
-// this is none a video has.
-const TRACKS_MOST = 4 * 1024 * 1024;
+// The tracks stand in the first elements of a file, and what it says of itself
+// does. A list of them longer than this is none a video has.
+const PART_MOST = 4 * 1024 * 1024;
 const ELEMENTS_MOST = 1000;
 
 // The element that starts at `at` in the bytes: { id, start, end } of what it
@@ -47,9 +51,9 @@ function elementsIn(bytes, from, to) {
   return list;
 }
 
-// What the element of the tracks holds, or null where the file has none before
-// its media. `skip` bytes stand before the file's own first one.
-function tracksOf(fd, skip) {
+// What the element `id` of the segment holds, or null where the file has none
+// before its media. `skip` bytes stand before the file's own first one.
+function partOf(fd, id, skip) {
   const head = Buffer.alloc(12);
   let at = skip;
   for (let n = 0; n < ELEMENTS_MOST; n++) {
@@ -57,10 +61,10 @@ function tracksOf(fd, skip) {
     const element = got ? elementAt(head.subarray(0, got), 0) : null;
     if (!element) return null;
     const length = element.end - element.start;
-    if (element.id === TRACKS) {
-      if (length > TRACKS_MOST) return null;
-      const tracks = Buffer.alloc(length);
-      return tracks.subarray(0, fs.readSync(fd, tracks, 0, length, at + element.start));
+    if (element.id === id) {
+      if (length > PART_MOST) return null;
+      const part = Buffer.alloc(length);
+      return part.subarray(0, fs.readSync(fd, part, 0, length, at + element.start));
     }
     // The segment holds all the others, and each of them is passed whole.
     at += element.id === SEGMENT ? element.start : element.end;
@@ -68,20 +72,31 @@ function tracksOf(fd, skip) {
   return null;
 }
 
-// Whether a Matroska file or a WebM, by its path or its descriptor, leaves the
-// rate of its track `index` unsaid: how long a frame is shown (DefaultDuration).
-// So does a browser that records a screen. False where it cannot be told.
-function rateUnsaid(file, index, skip = 0) {
-  const read = (fd) => {
-    const tracks = tracksOf(fd, skip);
-    const track = tracks && elementsIn(tracks, 0, tracks.length).filter(({ id }) => id === TRACK)[index];
-    return Boolean(track) && !elementsIn(tracks, track.start, track.end).some(({ id, start, end }) => id === FRAME_LASTS && tracks.subarray(start, end).some(Boolean));
-  };
+// What `read` finds in a file, by its path or its descriptor, or `none` where it
+// cannot be read.
+function readIn(file, read, none) {
   try {
-    return typeof file === "number" ? read(file) : Boolean(ofFile(file, read));
+    return (typeof file === "number" ? read(file) : ofFile(file, read)) || none;
   } catch {
-    return false;
+    return none;
   }
 }
 
-module.exports = { rateUnsaid };
+// Whether a Matroska file or a WebM leaves the rate of its track `index` unsaid:
+// how long a frame is shown (DefaultDuration). So does a browser that records a
+// screen. False where it cannot be told.
+const rateUnsaid = (file, index, skip = 0) => readIn(file, (fd) => {
+  const tracks = partOf(fd, TRACKS, skip);
+  const track = tracks && elementsIn(tracks, 0, tracks.length).filter(({ id }) => id === TRACK)[index];
+  return Boolean(track) && !elementsIn(tracks, track.start, track.end).some(({ id, start, end }) => id === FRAME_LASTS && tracks.subarray(start, end).some(Boolean));
+}, false);
+
+// The library that wrote such a file, by its own name for itself (MuxingApp), as
+// "Lavf62.3.100" of ffmpeg's; "" where it cannot be told.
+const writerOf = (file, skip = 0) => readIn(file, (fd) => {
+  const about = partOf(fd, ABOUT, skip);
+  const writer = about && elementsIn(about, 0, about.length).find(({ id }) => id === WRITER);
+  return writer ? about.toString("utf8", writer.start, writer.end) : "";
+}, "");
+
+module.exports = { rateUnsaid, writerOf };

@@ -44,16 +44,18 @@ const RATES = [
 
 const gcd = (a, b) => (b ? gcd(b, a % b) : a);
 
+// The rate a video runs at. One that varies, as a screen recording's does
+// (60 fps while it scrolls, a few while it is idle), is taken at its fast
+// rate, ffprobe's r_frame_rate, so the fast stretches keep every frame;
+// when that is not a rate a camera or a screen has (a timebase such as 1000
+// or 90000), at its average.
+const ownRate = (video) => (video.variable && !(video.baseFps >= 1 && video.baseFps <= 120) ? video.fps : video.baseFps || video.fps);
+
 // The output frame rate: the video's own when it is one of RATES, halved
 // while above 60, raised to 30 below 23 (the floor TikTok and Instagram
-// set), and the nearest of RATES otherwise. A rate that varies, as a
-// screen recording's does (60 fps while it scrolls, a few while it is
-// idle), is taken at its fast rate, ffprobe's r_frame_rate, so the fast
-// stretches keep every frame; when that is not a rate a camera or a
-// screen has (a timebase such as 1000 or 90000), at its average. A rate
-// given with --fps is one of RATES when it is near one, else its own, to
-// the thousandth, as a fraction in its lowest terms: 15 is 15, 12.5 is
-// 25/2.
+// set), and the nearest of RATES otherwise. A rate given with --fps is one
+// of RATES when it is near one, else its own, to the thousandth, as a
+// fraction in its lowest terms: 15 is 15, 12.5 is 25/2.
 function outputRate(video, given) {
   if (given) {
     const exact = RATES.find(([n, d]) => Math.abs(n / d - given) < 0.005);
@@ -62,8 +64,7 @@ function outputRate(video, given) {
     const g = gcd(num, 1000);
     return { num: num / g, den: 1000 / g };
   }
-  let f = video.baseFps || video.fps;
-  if (video.variable && !(video.baseFps >= 1 && video.baseFps <= 120)) f = video.fps;
+  let f = ownRate(video);
   if (!(f > 0)) f = 30;
   while (f > 60.5) f /= 2;
   if (f < 23) return { num: 30, den: 1 };
@@ -78,21 +79,25 @@ const rateValue = (r) => r.num / r.den;
 // The rate of a place's own file: the run's, or for a place that takes no more
 // than a lower one half of it, so that a file at 30 frames a second has every
 // second frame of a video at 60 and shows none twice. A rate whose half is under
-// 23 is held to the most the place takes.
-function rateFor(place, rate) {
+// 23, or no even share of the rate the video runs at (`own`), as 24 is none of 40
+// or of 60, is held to the most the place takes.
+const whole = (x) => Math.round(x) > 0 && Math.abs(x / Math.round(x) - 1) < 0.005;
+function rateFor(place, rate, own = 0) {
   const { max = Infinity } = (place.limits && place.limits.fps) || {};
   if (rateValue(rate) <= max + 0.01) return rate;
   const half = rate.num % 2 ? { num: rate.num, den: rate.den * 2 } : { num: rate.num / 2, den: rate.den };
-  return rateValue(half) >= 23 && rateValue(half) <= max + 0.01 ? half : { num: max, den: 1 };
+  const shares = !(own > 0) || whole(own / rateValue(half)) || whole(rateValue(half) / own);
+  return shares && rateValue(half) >= 23 && rateValue(half) <= max + 0.01 ? half : { num: max, den: 1 };
 }
 
 // The places by the rate of their files, [{ rate, places }], those at the run's
-// own first. Which frame of the video a file shows, and where a part of it
-// begins, goes by that rate.
-function byRate(places, rate) {
+// own (outputRate()) first. Which frame of the video a file shows, and where a
+// part of it begins, goes by that rate.
+function byRate(places, video, given) {
+  const rate = outputRate(video, given);
   const groups = new Map([[rateText(rate), { rate, places: [] }]]);
   for (const place of places) {
-    const own = rateFor(place, rate);
+    const own = rateFor(place, rate, ownRate(video));
     if (!groups.has(rateText(own))) groups.set(rateText(own), { rate: own, places: [] });
     groups.get(rateText(own)).places.push(place);
   }

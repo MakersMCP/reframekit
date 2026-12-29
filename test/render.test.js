@@ -1143,7 +1143,7 @@ test("a recording that never says how long a frame is shown is as long as its pi
   }
 });
 
-test("a length ffmpeg wrote into a pipe, before it knew how long the clip came out, is not the clip's, and that of a recording whose bytes go wrong part way is not how long its last frame stood", () => {
+test("a length ffmpeg wrote before it knew how long the clip came out, as into a pipe, is not the clip's, and that of a recording whose bytes go wrong part way is not how long its last frame stood", () => {
   // Twenty-one frames of a video of 46, copied into a pipe: the file states the
   // length of the video they came from, whose tag goes along.
   const films = [["rated", { at: thirty(1500), stated: true }], ["unrated", { at: thirty(1500), length: true }], ["heard", { at: thirty(1500), sound: 1.5, length: true }]];
@@ -1158,17 +1158,37 @@ test("a length ffmpeg wrote into a pipe, before it knew how long the clip came o
     assert.equal(run.status, 0, `${name}: ${run.stderr}`);
     const { files, notes } = JSON.parse(run.stdout);
     assert.ok(Math.abs(files[0].seconds - 0.7) < 0.06, `${name}, which states ${says} s: ${files[0].seconds} s`);
-    if (says > 0) assert.ok(notes.some((note) => /^The video was written by ffmpeg into a pipe, where it could not write how long it came out, so it was measured: 0\.7\d s, not the \d\.\d\d s it states\.$/.test(note)), `${name}: ${notes.join("\n")}`);
+    // Told where it is another than the clip's own.
+    const told = notes.some((note) => /^The video states a length that ffmpeg wrote before the video was done, so it was measured: 0\.7\d s, not \d\.\d\d s\.$/.test(note));
+    assert.equal(told, says > 1, `${name}, which states ${says} s: ${notes.join("\n")}`);
     if (name === "rated") assert.ok(says > 1.4, `the clip states ${says} s`);
+  }
+  // A whole film through a pipe states its right length, which is measured with no
+  // word of it. One that MKVToolNix made of a film of ffmpeg's keeps the tag that
+  // names ffmpeg, and its length is its own, though it comes from no pipe.
+  const film = recording(path.join(dir, "whole.mkv"), { at: thirty(1500), sound: 1.5, stated: true });
+  const { stdout } = spawnSync("ffmpeg", ["-v", "error", "-i", film, "-map", "0", "-c", "copy", "-f", "matroska", "-"], { maxBuffer: 1 << 26 });
+  const whole = path.join(dir, "whole-piped.mkv");
+  fs.writeFileSync(whole, stdout);
+  const other = path.join(dir, "whole-other.mkv");
+  const name = stdout.indexOf("Lavf");
+  stdout.write("libebml v1.4".padEnd(stdout.indexOf(Buffer.from([0x57, 0x41])) - name).slice(0, stdout.indexOf(Buffer.from([0x57, 0x41])) - name), name, "latin1");
+  fs.writeFileSync(other, stdout);
+  const lengths = [whole, other].map((file) => kitProbe(file)).map((info) => [info.unstated, info.statedAs > 1.4, info.duration > 1.4]);
+  assert.deepEqual(lengths, [[true, true, false], [false, false, true]]);
+  for (const file of [whole, other]) {
+    const run = cli([file, "--for", "320x180", "--plan", "--out", outDir(path.basename(file, ".mkv")), "--json"]);
+    assert.equal(run.status, 0, run.stderr);
+    assert.ok(!JSON.parse(run.stdout).notes.some((note) => /length|measured/.test(note)), run.stdout);
   }
   // A fifth of its bytes, past the middle, is noise: ffprobe goes on behind it, and
   // says so.
-  const film = recording(path.join(dir, "noise.mkv"), { at: thirty(1500), length: 6 });
-  const bytes = fs.readFileSync(film);
+  const noise = recording(path.join(dir, "noise.mkv"), { at: thirty(1500), length: 6 });
+  const bytes = fs.readFileSync(noise);
   for (let i = Math.floor(bytes.length * 0.6); i < Math.floor(bytes.length * 0.8); i++) bytes[i] = (i * 7919 + 13) % 256;
-  fs.writeFileSync(film, bytes);
+  fs.writeFileSync(noise, bytes);
   const out = outDir("noise");
-  const run = cli([film, "--for", "320x180", "--out", out, "--json"]);
+  const run = cli([noise, "--for", "320x180", "--out", out, "--json"]);
   assert.equal(run.status, 0, run.stderr);
   const [file] = JSON.parse(run.stdout).files;
   assert.ok(file.seconds < 1.7, `${file.seconds} s`);

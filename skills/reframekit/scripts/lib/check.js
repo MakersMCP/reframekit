@@ -47,7 +47,15 @@ function checkFile(file, place, { info = null, layout = null } = {}) {
   // `hard: "max"`: only what goes over is refused.
   const level = (rule, over = true) => (rule && (rule.hard === true || (rule.hard === "max" && over)) ? "fail" : "warn");
   const v = i.video;
-  if (!/mp4|mov/.test(i.formatName)) add("container", "fail", "MP4", i.formatName || "unknown");
+  // A place can go by the file's name, and take ProRes in a MOV alone.
+  if (L.container) {
+    const { endings, prores } = L.container;
+    const taken = v && v.codec === "prores" ? [prores] : endings;
+    const ending = path.extname(file).toLowerCase();
+    const kind = !/mp4|mov/.test(i.formatName) ? i.formatName || "unknown" : endings.includes(ending) ? ending.slice(1).toUpperCase() : ending ? `a file named ${ending}` : "a file with no ending to its name";
+    const kinds = taken.map((one) => one.slice(1).toUpperCase());
+    add("container", taken.some((one) => kind === one.slice(1).toUpperCase()) ? "pass" : level(L.container), kinds.length > 1 ? `${kinds.slice(0, -1).join(", ")} or ${kinds[kinds.length - 1]}` : kinds[0], kind, L.container);
+  } else if (!/mp4|mov/.test(i.formatName)) add("container", "fail", "MP4", i.formatName || "unknown");
   else add("container", "pass", "MP4", "MP4");
   // A copy or a recording that stopped part way: its index can still be
   // whole and read, while the media it lists runs past the end, or is not
@@ -604,7 +612,7 @@ function checkMarkdown(r) {
   // The captions file as it was given, which can hold Markdown, on one
   // line (kit lessons 3.18).
   const captions = !r.captions ? "" : placed ? `, and ${md(r.captions)} for its timing and, for each 9:16 place, against its safe area` : `, and the timing of ${md(r.captions)}`;
-  lines.push(`Each file was measured against its place's limits, as the place's own pages state them${captions}. Loudness, black, still and silent stretches are not checked here: launch-film's check measures them.`, "");
+  lines.push(`Each file was measured against its place's limits, as the pages named here state them${captions}. Loudness, black, still and silent stretches are not checked here: launch-film's check measures them.`, "");
   for (const x of r.results) {
     const warned = x.checks.filter((c) => c.status === "warn").length;
     lines.push(`## ${md(x.file)} for ${md(x.label)}: ${x.pass ? `pass${warned ? ` with ${warned} warning${warned > 1 ? "s" : ""}` : ""}` : "fail"}`, "");
