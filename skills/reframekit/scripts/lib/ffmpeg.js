@@ -1182,6 +1182,23 @@ async function packetsFrom(info, maps, { begin, end = null, what }, take) {
   if (rest) read(rest);
 }
 
+// Whether the video's first sound track holds anything. A recorder can state one
+// and write nothing into it, as where no sound came to it while it ran, and what
+// reads such a track has nothing to put out, which ffmpeg ends as a failure. It
+// is asked for the first packet. A look that fails tells nothing, and the video
+// is taken as it states.
+async function soundThere(info, name = info.file) {
+  let said = "";
+  const r = await run(["-hide_banner", "-nostdin", "-v", "error", "-nostats", ...opening(info), "-map", `0:${info.audio.index}`, "-c", "copy", "-frames:a", "1", "-f", "framecrc", "-"], {
+    held: info.held,
+    onStdout: (chunk) => {
+      said += chunk.toString("latin1");
+    },
+  });
+  if (stops(r.signal)) throw Object.assign(new Error(`ffmpeg ${endedBy(r.signal, ` while it looked for the sound of ${name}`)}`), { stopped: r.signal });
+  return Boolean(r.signal) || r.code !== 0 || /^0,/m.test(said);
+}
+
 // Whether the video's sound has anything in the part a run is of: the sound of
 // a video can end long before its picture does.
 async function soundInPart(info, name) {
@@ -1308,4 +1325,4 @@ function pickEncoder() {
   return encoder;
 }
 
-module.exports = { MISSING, ffmpegPath, ffprobePath, checkTools, unanswered, run, mustRun, unfinished, SHORT_FILE, sameGiven, withGiven, opening, probe, measureLength, pickEncoder, rational, ratesOf, lastLine, ownLines, saidBy, unsaid, failure, refusal, endedBy, stops, stopAll, stoppedLately, openVideo, openPicture, openSound, soundInPart, mediaEnd, standing, lastTill, fromOrigin, seekTo, shownPicture, colorOf, colorIn, SHIFT, unindexed, readableCopy, gapsOf, packetTimes, together, frameTimes, STANDS, onShow };
+module.exports = { MISSING, ffmpegPath, ffprobePath, checkTools, unanswered, run, mustRun, unfinished, SHORT_FILE, sameGiven, withGiven, opening, probe, measureLength, pickEncoder, rational, ratesOf, lastLine, ownLines, saidBy, unsaid, failure, refusal, endedBy, stops, stopAll, stoppedLately, openVideo, openPicture, openSound, soundThere, soundInPart, mediaEnd, standing, lastTill, fromOrigin, seekTo, shownPicture, colorOf, colorIn, SHIFT, unindexed, readableCopy, gapsOf, packetTimes, together, frameTimes, STANDS, onShow };

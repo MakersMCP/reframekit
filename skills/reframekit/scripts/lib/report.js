@@ -322,6 +322,12 @@ const LEGEND = "moves: the crop goes with what moves. still: it stays put for th
 // time in the reports is on the same clock.
 const lengthText = (part, seconds) => (typeof part.from === "number" && typeof part.to === "number" ? `${partWords(part)} of its ${secs(seconds)}` : secs(seconds));
 
+// What is said in place of the loudness of a file that has none. A file can be
+// without a sound track though the video has one, as one of a part that has no
+// sound, or have one of silence though it has none (render.js encodeSound()).
+const mute = (f) => (f.checks || []).some((c) => c.name === "sound" && /^no sound/.test(c.found));
+const quietWords = (f, sound) => (f.silentTrack ? "silent track" : sound && !mute(f) ? "silent" : "no sound");
+
 // options: { modeNotes, next (nextParams()), program, removed, given,
 // sheets, followed (whether followed.png is of these windows) }
 function formatsMarkdown(r, { modeNotes = [], next = null, program = "reframekit", removed = [], given = [], sheets = ["sheet.png"], followed = Boolean(r.focus) } = {}) {
@@ -334,11 +340,9 @@ function formatsMarkdown(r, { modeNotes = [], next = null, program = "reframekit
   const s = r.source;
   const part = typeof r.from === "number" && typeof r.to === "number";
   lines.push(`From ${md(r.video)}: ${s.width}x${s.height} at ${s.fps} fps, ${lengthText(r, s.seconds)}, ${r.shots.length} ${r.shots.length === 1 ? "shot" : "shots"}${s.sound ? "" : ", no sound"}. ${r.mode === "fit" ? "Each file keeps the picture's own shape (--mode fit), as large as the place's frame allows." : `${goBy(r.focus, r.shots.length, given, Object.keys(r.shots[0].windows).length)}, so look at ${names([...sheets, ...(followed ? ["followed.png"] : [])])} before the files go out.`}`, "");
-  // A file without a sound track, as one of a part of the video that has no sound.
-  const mute = (f) => f.checks.some((c) => c.name === "sound" && /^no sound/.test(c.found));
   lines.push("| File | For | Size | Length | File size | Loudness | Limits |", "| --- | --- | --- | --- | --- | --- | --- |");
   for (const f of r.files) {
-    const loud = f.lufs === null || f.lufs === undefined ? (f.silentTrack ? "silent track" : s.sound && !mute(f) ? "silent" : "no sound") : `${f.lufs.toFixed(1)} LUFS, ${f.truePeak.toFixed(1)} dBTP`;
+    const loud = f.lufs === null || f.lufs === undefined ? quietWords(f, s.sound) : `${f.lufs.toFixed(1)} LUFS, ${f.truePeak.toFixed(1)} dBTP`;
     const fits = f.pass ? (f.checks.some((c) => c.status === "warn") ? "pass, with warnings" : "pass") : `fail: ${f.checks.filter((c) => c.status === "fail").map((c) => c.name).join(", ")}`;
     const also = [f.sameAs ? `a copy of ${md(f.sameAs)}` : "", f.earlier ? "from an earlier run" : ""].filter(Boolean).join(", ");
     // A kept file that could not be measured has what formats.json gave of
@@ -385,7 +389,7 @@ function formatsMarkdown(r, { modeNotes = [], next = null, program = "reframekit
 
   lines.push("## Sound", "");
   // Files for a place that refuses a video without a sound track (render.js).
-  const silent = made.filter((f) => f.silentTrack);
+  const silent = r.files.filter((f) => f.silentTrack);
   const theirs = silent.length ? `${names(silent.map((f) => f.file))}: App Store Connect refuses a preview without a sound track, so ${silent.length > 1 ? "each has a silent one" : "it has a silent one"}` : "";
   if (!s.sound || (made.length && made.every((f) => f.silentTrack || mute(f)))) lines.push(`The video has no sound${s.sound ? " in this part" : ""}, so neither have the files${theirs ? `, but for ${theirs}` : ""}.`);
   else {
@@ -518,4 +522,4 @@ function planMarkdown({ video, info, picture = null, shots, shapes, cover, notes
   return lines.join("\n").replace(/\n+$/, "") + "\n";
 }
 
-module.exports = { lengthText, formatsJson, formatsMarkdown, planMarkdown, sourcesOf, nextParams, paramsLine, runWith, madeBefore, quote, codeSpan, size, limitSize, resizedText };
+module.exports = { lengthText, quietWords, formatsJson, formatsMarkdown, planMarkdown, sourcesOf, nextParams, paramsLine, runWith, madeBefore, quote, codeSpan, size, limitSize, resizedText };

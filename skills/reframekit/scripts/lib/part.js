@@ -218,7 +218,7 @@ function windowWithin(shots, key, i, start, end, win) {
 // What of the video's frames, `times` in seconds (ffmpeg.js frameTimes()), the
 // files of a part begin and end with: `first`, the one on show at `from`, as a
 // player shows it, and `second`, the one after it; `last`, the one before `to`,
-// and `next`, the one after that. A frame that comes a few milliseconds after a
+// `prior`, the one before that, and `next`, the one after it. A frame that comes a few milliseconds after a
 // second belongs to it (plan.js slackAt()): the times a run prints are rounded,
 // and some files round their own.
 function edgesOf(times, { from, to }, fps) {
@@ -234,7 +234,7 @@ function edgesOf(times, { from, to }, fps) {
   };
   const [a, b] = [upTo(from + slack), upTo(to - slack)];
   const at = (i) => (i >= 0 && i < times.length ? times[i] : null);
-  return { first: at(a - 1), second: at(a), last: at(b - 1), next: at(b) };
+  return { first: at(a - 1), second: at(a), prior: at(b - 2), last: at(b - 1), next: at(b) };
 }
 
 // The part as its readings take it: with the frame on show where it begins
@@ -253,14 +253,16 @@ function partShown(part, times, fps) {
 // a place before `from`, for the picture and the sound alike, and the sound is
 // silent until `from`. In the same way the last frame before `to` gets its
 // place, though the file is a part of a place longer for it, but not where that
-// takes it over one of the lengths in `limits`.
+// takes it over one of the lengths in `limits`, nor where the video runs faster
+// than the files, which leave frames out all through.
 function zeroOf(times, part, { sourceFps, fps, limits = [] }) {
   const { from, to } = part;
   const lasts = to - from;
   if (!times || !times.length) return { zero: from, seconds: lasts };
-  const { second, last } = edgesOf(times, part, sourceFps);
+  const { second, prior, last } = edgesOf(times, part, sourceFps);
   const zero = from > 0 && second !== null ? Math.min(from, second - 0.75 / fps) : from;
-  const needs = last === null ? 0 : (Math.round((last - zero) * fps) + 1) / fps;
+  const faster = prior !== null && last - prior < 0.75 / fps;
+  const needs = last === null || faster ? 0 : (Math.round((last - zero) * fps) + 1) / fps;
   const seconds = needs > lasts + 0.0005 && !limits.some((most) => lasts <= most + 0.0005 && needs > most + 0.0005) ? needs : lasts;
   return { zero, seconds };
 }

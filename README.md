@@ -2,7 +2,7 @@
 
 # reframekit
 
-Turn one finished video into the version each place takes: 9:16 for TikTok, Reels and Shorts, 4:5 for the feeds, 1:1, 16:9 for YouTube, X and LinkedIn, and what Etsy, Shopify, eBay, Google Shopping, Amazon, Trendyol and TikTok Shop take on a product's page. Give it all of the video or [a part of it](#use-a-part-of-it). In each shot the crop follows what moves, or the one thing you point at; a shot whose action or words are wider than the crop is shown whole on a blurred copy of itself instead. Every file is cut at a shot change to the place's length, kept under its file size limit and set to -14 LUFS, and gets a cover.
+Turn one finished video into the version each place takes: 9:16 for TikTok, Reels and Shorts, 4:5 for the feeds, 1:1, 16:9 for YouTube, X and LinkedIn, what Etsy, Shopify, eBay, Google Shopping, Amazon, Trendyol and TikTok Shop take on a product's page, and the App Store's app previews. Give it all of the video or [a part of it](#use-a-part-of-it). In each shot the crop follows what moves, or the one thing you point at; a shot whose action or words are wider than the crop is shown whole on a blurred copy of itself instead. Every file is cut at a shot change to the place's length, kept under its file size limit and set to -14 LUFS, and gets a cover.
 
 ```json
 {"video": "film.mp4"}
@@ -64,7 +64,7 @@ reframekit-film/
 - The video is read as what it holds, told by its own first bytes and never by its name: MP4, MOV, 3GP, Matroska, WebM, AVI, WMV, FLV, MPEG-TS, MPEG-PS, MXF, DV, Ogg, GIF, APNG, animated WebP, IVF, Y4M, NUT, RealMedia, SWF, WTV, and MPEG-1, MPEG-2, MPEG-4, AV1 or Motion JPEG video in a file of its own. An animated WebP takes ffmpeg 9 or newer. A file of any other kind is refused with that list, and so are a still picture, a list of other files, such as an HLS playlist, a DASH manifest or an ffconcat list, whatever it is called, a named pipe and a device. A named pipe or a device given as `--crop`, `--cuts`, `--steps` or a check's `--captions` is refused too, but for what a shell hands over by `<(...)`. A video of another kind than an MP4 or a MOV is read behind an ID3v2 tag too, and an MP4 or a MOV behind one is refused, as ffmpeg can read it from the wrong place. ffprobe and ffmpeg are told which kind they open, so they open that one file and no other.
 - Black bars around the picture are found and left out, a phone video stored sideways is turned upright and one in HDR into ordinary color (see [Limits](#limits)), pixels that are not square are made square, and a frame rate that varies becomes a steady one at its fast rate, as a screen recording's scrolls need. A picture that ends more than half a second before its sound holds its last frame until the sound ends, in each file that runs that far, and `FORMATS.md` says which files and from when. A video whose container leaves out its length (a browser's recordings often do) is measured, from where its picture and sound start. An MPEG-TS or MPEG-PS (.ts, .mts, .m2ts, .mpg, .vob), or Motion JPEG video in a file of its own, is read from a copy in an MP4, made in the run's hidden folder as ffmpeg copies such a file, since it has no index to find a frame by: the sheet then shows each moment's own frame, and where its times jump back, or ahead by more than ten seconds, as where two recordings were joined, the parts come back to back. The copy takes as much room as the video until the run ends.
 - Places that need the same picture share one encode, and one whose file size limit it is over gets a file of its own: TikTok, Reels and Shorts get one file when the video fits all three, and with `--mode fit`, so do places of any shape whose frames fit the picture at the same size, as the 9:16, 4:5 and 1:1 frames fit a 16:9 picture.
-- A file too long for its place ends at the last shot change that keeps at least 70% of the time allowed, or at the limit with a half second fade when no shot change is near. It ends a tenth of a second under its place's limit at the latest, so a shot change on the limit, as one on a round second can be, or on the frame just after it, where a cut on a round second falls in a video at 29.97 fps, ends it just before that change. A file over its place's size limit is encoded again in two passes at the bit rate that fits, and one under its least size (LinkedIn takes 75 KB at least, more than a short still title card comes to) at a steady bit rate that reaches it with what its sound takes, each up to three times while it still misses; `FORMATS.md` says what it came to.
+- A file too long for its place ends at the last shot change that keeps at least 70% of the time allowed, or at the limit with a half second fade when no shot change is near, and at no shot change that would leave it shorter than its place takes. It ends a tenth of a second under its place's limit at the latest, so a shot change on the limit, as one on a round second can be, or on the frame just after it, where a cut on a round second falls in a video at 29.97 fps, ends it just before that change. A file over its place's size limit is encoded again in two passes at the bit rate that fits, and one under its least size (LinkedIn takes 75 KB at least, more than a short still title card comes to) at a steady bit rate that reaches it with what its sound takes, each up to three times while it still misses; `FORMATS.md` says what it came to.
 - The sound is set to -14 LUFS (`--lufs`) with ffmpeg's loudnorm in two passes, true peaks under -1 dBTP, as stereo AAC at 48 kHz, and it lands on its frame, also where the picture and the sound start at different moments in the file, as in an MPEG-TS from a camera. Each file's sound is measured again and set again when it missed: a peak over -1 dBTP, or a loudness more than half a unit off, as sound with sharp clicks in a quiet room comes out. `FORMATS.md` gives what each file measured. Sound raised by more than 30 dB to reach the target, as a recording of little but room tone is, gets a note with what it measured, since its hiss is raised as much; sound under -70 LUFS is taken for silence and left as it is.
 - Every MP4 has its index before its media and no edit lists, as Instagram's API asks and YouTube recommends.
 
@@ -94,9 +94,19 @@ And the shops, each for the video on a product's page. Where a shop's page names
 | Trendyol | 1080x1920 | 8 to 60 s | 500 MB | [Trendyol's page for sellers on videos](https://akademi.trendyol.com/satici-bilgi-merkezi/detay/video-merkezi) and [its page for developers](https://developers.trendyol.com/v2.0/docs/video) |
 | TikTok Shop | 1080x1080 | 20 to 60 s, which it recommends | 5 MB | [TikTok Shop's page on listings](https://seller-us.tiktok.com/university/essay?knowledge_id=7073362639816491) and [its API](https://partner.tiktokshop.com/docv2/page/6502fc8da57708028b42b18a) |
 
-A video is not cut to the minute eBay only recommends: its file keeps its length, and the check says so. TikTok Shop's 60 seconds are a recommendation too, but a video over 66 seconds is cut to them, as more would look poor in 5 MB. A file made again for so small a limit has its sound at 128 kb/s. A video under a minute is only warned about for Amazon, whose page also says that most videos that do well last 30 to 90 seconds. `all`, which a run without `for` makes, stands for the first eight; `shops` stands for the seven shops; Pinterest is asked for by its name.
+A video is not cut to the minute eBay only recommends: its file keeps its length, and the check says so. TikTok Shop's 60 seconds are a recommendation too, but a video over 66 seconds is cut to them, as more would look poor in 5 MB. A file made again for so small a limit has its sound at 128 kb/s. A video under a minute is only warned about for Amazon, whose page also says that most videos that do well last 30 to 90 seconds. `all`, which a run without `for` makes, stands for the first eight; `shops` stands for the seven shops; Pinterest and the App Store's three are asked for by their names.
 
-Each page was read on 2026-11-07, 2026-12-23, 2026-12-27 or 2026-12-28, `FORMATS.md` gives the days of those a run used, and only a place's own pages count for these limits: guides on the web disagree. Where two of a place's pages disagree the stricter one is kept, as for X, whose API page gives 20 minutes, and for Etsy, one of whose pages takes 3 seconds. A MB is read as a million bytes and a GB as a billion, the stricter reading too. Frame rates, sizes, codecs and the MP4's layout are checked as well; `FORMATS.md` lists every limit with its page.
+And the App Store's app previews, the videos before the screenshots on an app's page, each asked for by its name:
+
+| App preview | File | Length | File size | From |
+| --- | --- | --- | --- | --- |
+| `appstore-iphone` | 886x1920 or 1920x886 | 15 to 30 s | 500 MB | [Apple's specifications](https://developer.apple.com/help/app-store-connect/reference/app-information/app-preview-specifications/) |
+| `appstore-ipad` | 1200x1600 or 1600x1200 | 15 to 30 s | 500 MB | the same page |
+| `appstore-mac` | 1920x1080 | 15 to 30 s | 500 MB | the same page |
+
+App Store Connect refuses a preview over any of these, and a recording as it comes off a device mostly breaks several: a phone's has up to 60 frames a second and a size of its own, and one of a simulator has no sound track. So each file has exactly the size above, upright or lying as the recording is, 30 frames a second at most (every second frame of a video at 60, while the other files of the run keep all of them), H.264 at the 10 to 12 Mb/s and the level Apple asks for, and stereo sound, a silent track where the recording has no sound. A longer recording is cut at a shot change that leaves 15 seconds or more; to choose the seconds yourself give [`--from` and `--to`](#use-a-part-of-it). Apple asks for a recording of the app on the device the preview is for, so make each from its own: a phone's in an iPad's preview is mostly background, and the run says so. `reframekit check preview.mov --for appstore-iphone` says of any file which of the rules it breaks, one an editor saved as ProRes 422 HQ too.
+
+Each page was read on 2026-11-07, 2026-12-23, 2026-12-27, 2026-12-28 or 2026-12-29, `FORMATS.md` gives the days of those a run used, and only a place's own pages count for these limits: guides on the web disagree. One rule is from elsewhere: Apple's page does not say that a preview has to have a sound track, and [sarunw.com](https://sarunw.com/posts/how-to-fix-app-preview-contains-unsupported-or-corrupted-audio/) explains the error App Store Connect gives over one without. Where two of a place's pages disagree the stricter one is kept, as for X, whose API page gives 20 minutes, and for Etsy, one of whose pages takes 3 seconds. A MB is read as a million bytes and a GB as a billion, the stricter reading too. Frame rates, sizes, codecs and the MP4's layout are checked as well; `FORMATS.md` lists every limit with its page.
 
 ## Use it with your agent
 
@@ -146,6 +156,10 @@ or
 
 > Make a Reel of talk.mp4 from 12:30 to 13:15
 
+or
+
+> Make the App Store preview for the iPhone from recording.mov, the 25 seconds from 0:12
+
 For the goalkeeper your agent has a plan show it what moves where, points at the goalkeeper and looks at what was followed. It asks you only when several things fit what you said.
 
 The skill carries its own script, so it installs nothing else and needs no API key, and has your agent run it with `--params-once`, as above.
@@ -162,11 +176,13 @@ Options:
   --for <places>     any of tiktok, reels, shorts, youtube, x, linkedin,
                      feed, square, or all of these (the default); the shops
                      etsy, shopify, ebay, google-shopping, amazon, trendyol,
-                     tiktok-shop, or all of them with shops; pinterest; or a
-                     size such as 1080x1350, comma separated, 12 at most.
-                     etsy, shopify, ebay and amazon keep the video's shape,
-                     and so do x and linkedin where it is not wider than
-                     high: give 1920x1080 for a wide file of such a video
+                     tiktok-shop, or all of them with shops; pinterest; the
+                     App Store's app previews appstore-iphone,
+                     appstore-ipad and appstore-mac; or a size such as
+                     1080x1350, comma separated, 12 at most. etsy, shopify,
+                     ebay and amazon keep the video's shape, and so do x and
+                     linkedin where it is not wider than high: give
+                     1920x1080 for a wide file of such a video
   --mode <mode>      follow (default), center, pad (the whole picture on a
                      blurred copy or a color) or fit (keep the picture's
                      shape, only fit each place's limits)
@@ -200,7 +216,8 @@ Options:
   --no-trim          never cut a file to a place's length; say it is over
   --lufs <n>         loudness target, -40 to -5 (default: -14)
   --fps <n>          frame rate of the files, 10 to 60 (default: the
-                     video's, kept between 23 and 60)
+                     video's, kept between 23 and 60); an app preview's is
+                     30 at most
   --cover <time>     the moment the covers show (default: picked)
   --out <dir>        where to save (default: ./reframekit-<video name>,
                      with the part's times, as -12m30s-13m15s). A
@@ -242,6 +259,7 @@ npx reframekit@latest demo.mp4 --plan
 npx reframekit@latest demo.mp4 --crop reframekit-demo/crop.json --out reframekit-demo
 npx reframekit@latest clip.mp4 --for shorts --seconds 59
 npx reframekit@latest talk.mp4 --from 12:30 --to 13:15 --for reels
+npx reframekit@latest recording.mov --from 0:12 --to 0:37 --for appstore-iphone
 npx reframekit@latest talk.mp4 --for feed --mode pad --brand easybrandkit-acme.com
 npx reframekit@latest check reframekit-film --captions captions.ass
 ```
@@ -362,7 +380,7 @@ Loudness, black, still and silent stretches are what [launch-film](https://githu
 - A sound shorter than about 0.4 s is too short for the loudness meter, so its level is left as it is, whatever the run and `FORMATS.md` say of it: they can call it silent, or give the level the finished file measures as if loudnorm had set it.
 - The caption check takes the margins of TikTok, Reels and Shorts from what each gives its advertisers, TikTok's from [its file for in-feed ads as Socialync reads it](https://www.socialync.io/tools/safe-zones/tiktok), and Pinterest's from its own page. X and LinkedIn publish none, so Meta's margins for Reels stand in for an upright video there. Only an ASS file says where its text sits.
 - The caption check estimates each line's box from its style without opening the font. It fails a caption that would reach into a margin in a wide font and in a narrow one, and warns of one that would in one of them alone: look at a frame of the file before moving that one.
-- The limits are what each place's pages said on 2026-11-07, 2026-12-23, 2026-12-27 or 2026-12-28. The run checks none of what only happens after posting, as that Instagram does not recommend a Reel over 3 minutes to people who do not follow the account or that YouTube blocks a Short over 1 minute with an active Content ID claim: `FORMATS.md` names these. A place can change them, and a longer limit for some accounts (TikTok's 10 minutes, a verified YouTube account) needs `--no-trim`.
+- The limits are what each place's pages said on 2026-11-07, 2026-12-23, 2026-12-27, 2026-12-28 or 2026-12-29. An app preview is held to Apple's page and to that one error of App Store Connect's; none was uploaded there to try these files. The run checks none of what only happens after posting, as that Instagram does not recommend a Reel over 3 minutes to people who do not follow the account or that YouTube blocks a Short over 1 minute with an active Content ID claim: `FORMATS.md` names these. A place can change them, and a longer limit for some accounts (TikTok's 10 minutes, a verified YouTube account) needs `--no-trim`.
 - reframekit prints the paths it is given as they are, so it refuses before any work, in a dry run too, a path that holds a control character, a line or paragraph separator, a bidi control, a tag character or a lone half of a surrogate pair, the characters MakersMCP refuses in a path, whether it is the video, `--out`, `--brand`, `--crop`, `--steps`, a `--cuts` file, the file or folder to check or the check's `--out` or `--captions`, or the video, `--out` or `--brand` as the run to render again would name it from the folder the run was started in, and it writes each such character in the refusal as its escape, as `\x0a` for a line feed: rename the file or the folder that holds it, or give another folder.
 - reframekit follows a link only for a file or a folder it is given to read. One it finds by its name, a `film.timeline.json` or a `steps.json` next to the video, a brand.json or a _brand.yml in the folder `--brand` names, a formats.json, a crop.json or a check.json in a folder, or a file a formats.json names, is not read through a link, so a folder from someone else hands a run no file of another folder: it is left out or refused, and the run says so where that changes what it does. Give the file itself, as `--steps`, `--brand` or the file to check does.
 - A file that a folder's formats.json names is held open from the first look at it to the last on Linux, so nothing put in its place meanwhile is read for it. macOS and Windows give ffmpeg no such way to read a file, so there each of its reads opens the file by its name again.

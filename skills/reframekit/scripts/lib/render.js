@@ -651,11 +651,13 @@ function audioGraph(job, ctx, measured, ceiling = -2, aim = ctx.lufs) {
   // an edit list would hide; without one they play first. So the first
   // 1024 samples of the sound go, and the rest lands on its frame, the
   // file no longer than its picture.
-  // The sound also ends where the picture does, the priming counted.
+  // The sound also ends where the picture does, the priming counted, and in a
+  // file for a place that asks for a sound track it goes on till there, silent
+  // where the video's own ends first.
   const end = job.trim ? job.trim.end : info.duration;
   // Timestamps are counted again from the samples, since loudnorm's
   // frames can leave gaps that would lengthen the track.
-  chain.push("aresample=48000", `atrim=start_sample=${PRIMING}`, "asetpts=N/SR/TB", `atrim=end_sample=${soundEnd(end)}`);
+  chain.push("aresample=48000", `atrim=start_sample=${PRIMING}`, "asetpts=N/SR/TB", ...(job.needsSound ? [`apad=whole_len=${soundEnd(end)}`] : []), `atrim=end_sample=${soundEnd(end)}`);
   if (job.trim) {
     const d = job.trim.atCut ? 0.15 : 0.5;
     chain.push(`afade=t=out:st=${Math.max(0, job.trim.end - d - PRIMING / 48000).toFixed(4)}:d=${d}`);

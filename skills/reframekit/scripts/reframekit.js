@@ -28,11 +28,13 @@ Options:
   --for <places>     any of tiktok, reels, shorts, youtube, x, linkedin,
                      feed, square, or all of these (the default); the shops
                      etsy, shopify, ebay, google-shopping, amazon, trendyol,
-                     tiktok-shop, or all of them with shops; pinterest; or a
-                     size such as 1080x1350, comma separated, 12 at most.
-                     etsy, shopify, ebay and amazon keep the video's shape,
-                     and so do x and linkedin where it is not wider than
-                     high: give 1920x1080 for a wide file of such a video
+                     tiktok-shop, or all of them with shops; pinterest; the
+                     App Store's app previews appstore-iphone,
+                     appstore-ipad and appstore-mac; or a size such as
+                     1080x1350, comma separated, 12 at most. etsy, shopify,
+                     ebay and amazon keep the video's shape, and so do x and
+                     linkedin where it is not wider than high: give
+                     1920x1080 for a wide file of such a video
   --mode <mode>      follow (default), center, pad (the whole picture on a
                      blurred copy or a color) or fit (keep the picture's
                      shape, only fit each place's limits)
@@ -66,7 +68,8 @@ Options:
   --no-trim          never cut a file to a place's length; say it is over
   --lufs <n>         loudness target, -40 to -5 (default: -14)
   --fps <n>          frame rate of the files, 10 to 60 (default: the
-                     video's, kept between 23 and 60)
+                     video's, kept between 23 and 60); an app preview's is
+                     30 at most
   --cover <time>     the moment the covers show (default: picked)
   --out <dir>        where to save (default: ./reframekit-<video name>,
                      with the part's times, as -12m30s-13m15s). A
@@ -551,7 +554,7 @@ function build(r) {
 // The options a command line gives.
 const parse = (argv) => build(readArgv(argv));
 
-const { size: bytes, limitSize, lengthText, madeBefore, quote, paramsLine, runWith } = require("./lib/report");
+const { size: bytes, limitSize, lengthText, quietWords, madeBefore, quote, paramsLine, runWith } = require("./lib/report");
 const { moves } = require("./lib/plan");
 const sec = (t) => `${Number(t).toFixed(2)} s`;
 // A path the summary says to read, as it names it: after ./ when it is
@@ -739,7 +742,7 @@ function summary(result) {
       lines.push(`  ${x.file.padEnd(width)}a copy of ${x.sameAs}${fails}`);
       continue;
     }
-    const loud = x.lufs === null ? (f.source.sound ? "silent" : "no sound") : `${x.lufs.toFixed(1)} LUFS`;
+    const loud = x.lufs === null ? quietWords(x, f.source.sound) : `${x.lufs.toFixed(1)} LUFS`;
     lines.push(`  ${x.file.padEnd(width)}${`${x.width}x${x.height}`.padEnd(11)}${sec(x.seconds).padStart(9)} ${bytes(x.bytes).padStart(9)}  ${loud}${x.trimmed ? `, cut at ${sec(x.trimmed.end)}` : ""}${fails}`);
   }
   // The padded shots of each shape that its files hold: those that start

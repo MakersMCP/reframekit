@@ -1524,7 +1524,7 @@ test("the parameters refuse with exit 2, in a flag's words and on one line, what
     [{ video: "a.mp4", plan: 1 }, "--plan takes true or false, not 1"],
     [{ video: "a.mp4", for: 5 }, "--for takes a text or a list of texts, not 5"],
     [{ video: "a.mp4", for: ["tiktok", 5] }, '--for takes a text or a list of texts, not ["tiktok",5]'],
-    [{ video: "a.mp4", for: ["tiktok,reels"] }, "--for does not know tiktok,reels. It takes tiktok, reels, shorts, youtube, x, linkedin, feed, square, pinterest, etsy, shopify, ebay, google-shopping, amazon, trendyol, tiktok-shop, all, shops, or a size such as 1080x1350"],
+    [{ video: "a.mp4", for: ["tiktok,reels"] }, "--for does not know tiktok,reels. It takes tiktok, reels, shorts, youtube, x, linkedin, feed, square, pinterest, etsy, shopify, ebay, google-shopping, amazon, trendyol, tiktok-shop, appstore-iphone, appstore-ipad, appstore-mac, all, shops, or a size such as 1080x1350"],
     [{ video: 5 }, "video takes the video's path, not 5"],
     [{ video: ["a.mp4"] }, 'video takes the video\'s path, not ["a.mp4"]'],
     [{ command: "check", target: null }, "target takes the path of the folder, the formats.json or the file to check, not null"],

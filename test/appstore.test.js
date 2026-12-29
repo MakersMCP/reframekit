@@ -2,7 +2,8 @@
 
 // The App Store's previews: the exact size each kind of device takes, what App
 // Store Connect refuses a file over, a rate of their own beside places that take
-// 60 frames a second, and a silent sound track where the recording has none.
+// 60 frames a second, and a silent sound track where the recording has none, or
+// where the sound track it states holds nothing.
 
 const test = require("node:test");
 const assert = require("node:assert/strict");
@@ -204,10 +205,111 @@ test("a part of a recording keeps its own times in a file at half the rate, to t
   const all = numbersOf(path.join(out, "320x180.mp4"));
   const every = numbersOf(path.join(out, "appstore-mac.mp4"));
   assert.deepEqual([all[0], all[all.length - 1], all.length], [25, 64, 40]);
-  // Half as many, evenly, from the frame on show at 0.5 s on.
-  assert.equal(every.length, 20);
-  assert.ok(every[0] === 25 || every[0] === 26, String(every[0]));
-  for (let i = 1; i < every.length; i++) assert.equal(every[i] - every[i - 1], 2, every.join(" "));
+  // Half as many, evenly, from the frame on show at 0.5 s on, and no place more
+  // for the last of them, which the file leaves out as it does every other one.
+  assert.deepEqual(every, Array.from({ length: 20 }, (_, i) => 25 + 2 * i));
+  // So it is with a rate that is given.
+  const given = outDir("numbers-given");
+  const slower = runParams({ video: film, for: "320x180", from: 0.5, to: 1.3, out: given, fps: 25 });
+  assert.equal(slower.status, 0, slower.stderr);
+  assert.deepEqual(numbersOf(path.join(given, "320x180.mp4")), every);
+});
+
+test("a rate asked for that the App Store does not take is held to what it takes there alone, and a preview that is not to be cut is whole and fails its length", () => {
+  const film = phone(path.join(dir, "slow.mp4"), { seconds: 31, rate: 10 });
+  const out = outDir("slow");
+  const made = runParams({ video: film, for: "appstore-iphone,180x390", fps: 60, "no-trim": true, out, json: true });
+  assert.equal(made.status, 0, made.stderr);
+  const formats = JSON.parse(made.stdout);
+  const [preview, other] = formats.files;
+  assert.deepEqual([preview.fps, preview.seconds, other.fps, other.seconds], [30, 31, 60, 31]);
+  assert.deepEqual(preview.checks.filter((row) => row.status === "fail").map((row) => row.name), ["length"]);
+  assert.ok(formats.notes.includes("appstore-iphone.mp4 runs at 30 fps, as the App Store takes 30 fps at most: every second frame of the other files' 60."), formats.notes.join("\n"));
+  const alone = runParams({ video: film, for: "appstore-iphone", fps: 60, plan: true, out: outDir("slow-plan"), json: true });
+  assert.equal(alone.status, 0, alone.stderr);
+  assert.ok(JSON.parse(alone.stdout).notes.includes("The files run at 30 fps and not at the 60 asked for, as the App Store takes 30 fps at most."), alone.stdout);
+});
+
+// What is in a file: each stream's kind, its packets and how long it lasts.
+const inFile = (file) => JSON.parse(spawnSync("ffprobe", ["-v", "error", "-count_packets", "-show_entries", "stream=codec_type,nb_read_packets,duration", "-of", "json", file], { encoding: "utf8" }).stdout).streams.map((s) => ({ kind: s.codec_type, packets: Number(s.nb_read_packets) || 0, seconds: Number(s.duration) || 0 }));
+
+test("a part of a video that has no sound there has a silent track in a preview and none in the other files, a later run keeps the file, and the reports say so", () => {
+  // Two seconds of sound under 20 s of picture.
+  const film = path.join(dir, "quiet.mp4");
+  ffmpeg(["-f", "lavfi", "-i", "testsrc2=s=292x632:r=10:d=20", "-f", "lavfi", "-i", "sine=f=330:r=48000:d=2", "-map", "0:v", "-map", "1:a", ...ENCODE, ...SOUND, film]);
+  const out = outDir("quiet");
+  const call = { video: film, from: 4, to: 19.5, out };
+  const made = runParams({ ...call, for: "appstore-iphone,180x390" });
+  assert.equal(made.status, 0, made.stderr);
+  assert.match(made.stdout, /^ {2}appstore-iphone\.mp4 .* silent track$/m);
+  assert.match(made.stdout, /^ {2}180x390\.mp4 .* no sound$/m);
+  assert.ok(made.stdout.includes("Note: quiet.mp4 has no sound in the part from 4.00 s to 19.50 s, so the files have none, but for the silent track of appstore-iphone.mp4."), made.stdout);
+  const [picture, sound] = inFile(path.join(out, "appstore-iphone.mp4"));
+  assert.equal(sound.kind, "audio");
+  assert.ok(Math.abs(sound.seconds - picture.seconds) < 0.05, `${sound.seconds} s of sound under ${picture.seconds} s`);
+  assert.deepEqual(inFile(path.join(out, "180x390.mp4")).map((s) => s.kind), ["video"]);
+  const words = "The video has no sound in this part, so neither have the files, but for appstore-iphone.mp4: App Store Connect refuses a preview without a sound track, so it has a silent one.";
+  const text = () => fs.readFileSync(path.join(out, "FORMATS.md"), "utf8");
+  assert.ok(text().includes(words), text());
+  assert.match(text(), /^\| 180x390\.mp4 .* no sound \| pass \|$/m);
+  // The next run makes another file and keeps this one, whose track is still said to be silent.
+  const next = runParams({ ...call, for: "90x196", json: true });
+  assert.equal(next.status, 0, next.stderr);
+  const kept = JSON.parse(next.stdout).files.find((file) => file.place === "appstore-iphone");
+  assert.deepEqual([kept.earlier, kept.silentTrack, kept.pass], [true, true, true]);
+  assert.ok(text().includes(words), text());
+  assert.match(text(), /^\| appstore-iphone\.mp4 .* silent track \|/m);
+});
+
+test("the sound of a preview goes on to the end of its picture, silent where the recording's own ends first", () => {
+  const film = path.join(dir, "ends.mp4");
+  ffmpeg(["-f", "lavfi", "-i", "testsrc2=s=292x632:r=10:d=16", "-f", "lavfi", "-i", "sine=f=330:r=48000:d=5", "-map", "0:v", "-map", "1:a", ...ENCODE, ...SOUND, film]);
+  const out = outDir("ends");
+  const made = runParams({ video: film, for: "appstore-iphone,180x390", out, json: true });
+  assert.equal(made.status, 0, made.stderr);
+  const [file] = JSON.parse(made.stdout).files;
+  assert.deepEqual([file.pass, file.silentTrack], [true, undefined]);
+  assert.ok(Math.abs(file.lufs + 14) <= 0.5, String(file.lufs));
+  const [picture, sound] = inFile(path.join(out, "appstore-iphone.mp4"));
+  assert.ok(Math.abs(sound.seconds - picture.seconds) < 0.05, `${sound.seconds} s of sound under ${picture.seconds} s`);
+  // Another place's file has the sound as long as it is.
+  assert.ok(inFile(path.join(out, "180x390.mp4"))[1].seconds < 5.1);
+});
+
+test("a recording that states a sound track and has nothing in it is one without sound: a run makes its files, and a check for the App Store fails its sound", () => {
+  // As a recorder leaves it that opened a track and got no sound for it.
+  const films = [["empty.mp4", ["-movflags", "+empty_moov+frag_keyframe"]], ["empty.mkv", []]].map(([name, how]) => {
+    const film = path.join(dir, name);
+    ffmpeg(["-f", "lavfi", "-i", "testsrc2=s=292x632:r=10:d=2", "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo,atrim=end_sample=0", "-map", "0:v", "-map", "1:a", ...ENCODE, "-c:a", "aac", ...how, film]);
+    assert.deepEqual(inFile(film).map((s) => `${s.kind} ${s.packets}`), ["video 20", "audio 0"], name);
+    return film;
+  });
+  for (const film of films) {
+    const out = outDir(`empty-${path.extname(film).slice(1)}`);
+    const made = runParams({ video: film, for: "appstore-iphone,180x390", out, json: true });
+    assert.equal(made.status, 0, made.stderr);
+    const formats = JSON.parse(made.stdout);
+    assert.equal(formats.source.sound, null);
+    assert.deepEqual(formats.files.map((file) => Boolean(file.silentTrack)), [true, false]);
+    assert.deepEqual(inFile(path.join(out, "180x390.mp4")).map((s) => s.kind), ["video"]);
+  }
+  const sound = (target, place) => {
+    const checked = runParams({ command: "check", target, for: place, json: true });
+    return JSON.parse(checked.stdout).results[0].checks.filter((row) => row.name === "sound").map((row) => `${row.status}: ${row.found}`);
+  };
+  assert.deepEqual(sound(films[0], "appstore-iphone"), ["fail: a sound track that holds nothing"]);
+  // The words of a place that asks for no sound track stay as they were.
+  assert.deepEqual(sound(films[0], "180x390"), []);
+});
+
+test("the first of several sound tracks that holds nothing is said to, as the files have no other's sound", () => {
+  const film = path.join(dir, "second.mkv");
+  ffmpeg(["-f", "lavfi", "-i", "testsrc2=s=292x632:r=10:d=2", "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo,atrim=end_sample=0", "-f", "lavfi", "-i", "sine=f=330:r=48000:d=2", "-map", "0:v", "-map", "1:a", "-map", "2:a", ...ENCODE, "-c:a", "aac", film]);
+  const made = runParams({ video: film, for: "180x390", out: outDir("second"), json: true });
+  assert.equal(made.status, 0, made.stderr);
+  const { notes, source } = JSON.parse(made.stdout);
+  assert.equal(source.sound, null);
+  assert.deepEqual(notes.filter((note) => /sound track/.test(note)), ["The first of the video's 2 sound tracks, the one the files would have, holds no sound, so they have none. To keep the sound of another, mix the tracks into one first."]);
 });
 
 test("a recording with sound keeps it, set to the loudness asked for, at the rate Apple names", () => {

@@ -10,7 +10,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
-const { probe, measureLength, sameGiven, withGiven } = require("./ffmpeg");
+const { probe, measureLength, soundThere, sameGiven, withGiven } = require("./ffmpeg");
 const { partWords } = require("./part");
 const { SOURCES, placeFor, parsePlaces, SOCIAL, PLACES, sized, sizeWords, shapeOf, safeAreaFor } = require("./places");
 const { readCaptions, boxesFor, SLIMMEST } = require("./captions");
@@ -150,7 +150,7 @@ function checkFile(file, place, { info = null, layout = null } = {}) {
 
   // Sound.
   const a = i.audio;
-  if (!a) add("sound", L.sound ? level(L.sound) : "info", L.sound ? "a sound track, which may be silent" : "", "no sound track", L.sound);
+  if (!a || info.emptySound) add("sound", L.sound ? level(L.sound) : "info", L.sound ? "a sound track, which may be silent" : "", a ? "a sound track that holds nothing" : "no sound track", L.sound);
   else {
     const ac = L.audioCodec || { allowed: ["aac"] };
     add("audio codec", ac.allowed.includes(a.codec) || (master && /^pcm_/.test(a.codec)) ? "pass" : L.audioCodec ? level(ac) : "warn", [...ac.allowed.map((c) => c.toUpperCase()), ...(master ? ["PCM"] : [])].join(" or "), a.codec || "unknown", L.audioCodec);
@@ -513,6 +513,13 @@ async function checked(target, { places = null, captions = null, out = null, ver
   const { dir, shown, formats, way, refused } = checkPlan(target, out);
   if (refused) throw new Error(refused);
   const cannot = (why) => new Error(`Cannot write the check to ${shown}: ${why}; give --out a folder that takes files`);
+  // What a file is, with its length measured where it states none, and, for a
+  // place that asks for a sound track, whether that holds anything.
+  const read = async (info, name, asked) => {
+    const measured = await measureLength(info, name);
+    if (measured.audio && asked.some((place) => place.limits && place.limits.sound) && !(await soundThere(measured, name))) measured.emptySound = true;
+    return measured;
+  };
   if (formats) {
     base = path.dirname(formats);
     files = listedFiles(formats, places, formats === target);
@@ -544,7 +551,7 @@ async function checked(target, { places = null, captions = null, out = null, ver
       let held = null;
       try {
         held = formats ? hold(file) : null;
-        infos.set(file, { info: await measureLength(probe(path.resolve(file), file, held, !formats), file), layout: layoutOf(held ? held.fd : file) });
+        infos.set(file, { info: await read(probe(path.resolve(file), file, held, !formats), file, files.filter((f) => f.file === file).map((f) => f.place)), layout: layoutOf(held ? held.fd : file) });
       } catch (err) {
         if (!err.why) throw err;
         infos.set(file, { why: err.why });

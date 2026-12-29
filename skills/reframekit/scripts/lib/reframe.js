@@ -10,7 +10,7 @@
 
 const fs = require("node:fs");
 const path = require("node:path");
-const { checkTools, probe, measureLength, pickEncoder, stopAll, sameGiven, withGiven, unindexed, readableCopy, gapsOf, packetTimes, frameTimes, soundInPart, mediaEnd, STANDS, ratesOf } = require("./ffmpeg");
+const { checkTools, probe, measureLength, pickEncoder, stopAll, sameGiven, withGiven, unindexed, readableCopy, gapsOf, packetTimes, frameTimes, soundThere, soundInPart, mediaEnd, STANDS, ratesOf } = require("./ffmpeg");
 const { analyze } = require("./analyze");
 const { shotsOf, planWindows, coverTime, cropJson, readCrop, changes, shapesFor } = require("./plan");
 const { parseCuts, timelineFor, stepsFor, readSteps, brandColor, normHex } = require("./hints");
@@ -739,6 +739,11 @@ async function reframed(video, options) {
       if (!found.unstated && found.duration - info.duration > 1) notes.push(`${path.basename(video)} gives its length as ${found.duration.toFixed(2)} s, but its picture${info.audio ? " and its first sound end" : " ends"} after ${info.duration.toFixed(2)} s, so the files end there too.`);
     }
     const { given, cuts, cutsNote, part } = fitted;
+    // A sound track with nothing in it is no sound.
+    if (info.audio && !(await soundThere(info, video))) {
+      if (info.audioTracks > 1) notes.push(`The first of the video's ${info.audioTracks} sound tracks, the one the files would have, holds no sound, so they have none. To keep the sound of another, mix the tracks into one first.`);
+      info = { ...info, audio: null, audioTracks: 0 };
+    }
     // The part of the video, which every reading of it keeps to (part.js).
     let times = null;
     if (part) {
