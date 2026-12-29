@@ -10,6 +10,7 @@ const path = require("node:path");
 const { dir, runParams, paintedVideo, numbered } = require("./helpers");
 const { run, made, refused, shownBy, numbersShown, range, waiting } = require("./gifs");
 const { Changes, waitsIn } = require("../skills/reframekit/scripts/lib/changes");
+const { passedOf } = require("../skills/reframekit/scripts/lib/readme");
 
 test("a wait in the recording is told, and with --waits all but its first seconds are left out, while every frame round it stays in its order", () => {
   const film = waiting(path.join(dir, "waits.mp4"), {});
@@ -17,7 +18,7 @@ test("a wait in the recording is told, and with --waits all but its first second
   assert.equal(plain.gif.stills.length, 1);
   const [still] = plain.gif.stills;
   assert.ok(Math.abs(still.from - 2) < 0.11 && still.to > 6.5 && still.to < 7, JSON.stringify(still));
-  assert.match(plain.text(), /The recording waits from 2\.\d\d s to 6\.\d\d s: nothing changes there, or no more than a caret, a spinner or a counter\. --waits 1 leaves 1 s of every wait and makes the GIF 3\.\d\d s shorter\./);
+  assert.match(plain.text(), /The recording waits from 2\.\d\d s to 6\.\d\d s: nothing changes there, or no more than a caret, a spinner, a counter or one tiny sign\. --waits 1 leaves 1 s of every wait and makes the GIF 3\.\d\d s shorter\./);
   assert.deepEqual(plain.gif.passed, []);
   const short = made(film, { waits: 1 });
   const [passed] = short.gif.passed;
@@ -32,7 +33,7 @@ test("a wait in the recording is told, and with --waits all but its first second
   const stands = shown.filter((n) => n === 50).length;
   assert.ok(stands >= 28 && stands <= 40, String(stands));
   for (const n of [...range(0, 50), ...range(51, 125)]) assert.equal(shown.filter((x) => x === n).length, 1, String(n));
-  assert.match(short.text(), new RegExp(`The recording waits from 2\\.\\d\\d s to 6\\.\\d\\d s: nothing changes there, or no more than a caret, a spinner or a counter\\. ${gone.toFixed(2)} s of that are left out: each wait keeps 1 s\\.`));
+  assert.match(short.text(), new RegExp(`The recording waits from 2\\.\\d\\d s to 6\\.\\d\\d s: nothing changes there, or no more than a caret, a spinner, a counter or one tiny sign\\. Of the waits in the GIF, short ones too, ${gone.toFixed(2)} s are left out: each keeps 1 s\\.`));
   // One that waits for no longer than that has nothing left out.
   const none = made(film, { waits: 6 });
   assert.deepEqual([none.gif.passed, none.gif.lasts], [[], 10]);
@@ -74,7 +75,9 @@ test("a caret that blinks in one place is a wait, and letters typed are none", (
   const caret = paintedVideo(path.join(dir, "caret.mp4"), { rate: "25", n: 200, paint: (i, y) => { y.fill(40); cell(y, 100, 80, Math.floor(i / 12) % 2); } });
   const typed = paintedVideo(path.join(dir, "typed.mp4"), { rate: "25", n: 200, paint: (i, y) => { y.fill(40); for (let k = 0; k <= i / 8; k++) cell(y, 20 + 8 * k, 80, true); } });
   const stills = (film) => JSON.parse(run(film, { plan: true }).stdout).gif.stills;
-  assert.deepEqual(stills(caret), [{ from: 0, to: 8 }]);
+  // From its first blink on.
+  const [still, ...more] = stills(caret);
+  assert.ok(!more.length && still.from <= 0.6 && still.to === 8, JSON.stringify([still, more]));
   assert.deepEqual(stills(typed), []);
 });
 
@@ -167,7 +170,7 @@ test("small things that change once and stay are no wait: a box ticked, a dot th
     if (printed) for (let k = 0; k < 3; k++) rect(y, 20, 34 + 12 * k, 90, 6, 180);
     if (Math.floor(t / 0.5) % 2 === 0) rect(y, printed ? 20 : 20 + 5 * n, printed ? 72 : 20, 4, 8, 210);
   });
-  near(stillsOf(typed), [[0, 2.4], [4, 7.2], [8, 11]], "the command");
+  near(stillsOf(typed), [[4, 7.2], [8, 11]], "the command");
   // Two letters, thin ones, and nothing printed.
   const two = screen("typed-two", 9, (t, y) => {
     y.fill(30);
@@ -176,7 +179,7 @@ test("small things that change once and stay are no wait: a box ticked, a dot th
     if (n > 1) rect(y, 23, 23, 2, 4, 200);
     if (Math.floor(t / 0.5) % 2 === 0) rect(y, 20 + 5 * n, 20, 4, 8, 210);
   });
-  near(stillsOf(two), [[0, 3.2], [4.3, 9]], "the two letters");
+  near(stillsOf(two), [[0.5, 3.2], [4.3, 9]], "the two letters");
 });
 
 test("a wheel that turns beside a counter, dots that pulse, a number that counts and a clock are waits", () => {
@@ -209,12 +212,11 @@ test("a wheel that turns beside a counter, dots that pulse, a number that counts
       else if (t < 10) paint(t, y);
       else rect(y, 20 + Math.round(40 * (t - 10)), 100, 60, 40, 220);
     });
-    // Between 2 and 10 s, and up to a second less at either end, where the first
-    // and the last of what goes round could be something that comes or goes.
+    // Between 2 and 10 s. What goes round is known by its second round, and a
+    // number that counts by its second step.
     const stills = stillsOf(film);
-    assert.equal(stills.length, 1, `${name}: ${JSON.stringify(stills)}`);
-    const [[from, to]] = stills;
-    assert.ok(from >= 1.9 && from <= 3.1 && to >= 8.6 && to <= 10, `${name}: ${from} to ${to}`);
+    const all = stills.reduce((sum, [from, to]) => sum + to - from, 0);
+    assert.ok(stills.every(([from, to]) => from >= 1.9 && to <= 10) && all >= 2.5, `${name}: ${JSON.stringify(stills)}`);
   }
 });
 
@@ -228,38 +230,150 @@ test("with --area the waits are those of the part it shows", () => {
   near(stillsOf(film, { area: "64,0 256x180" }), [[0, 3.7], [4, 8]], "the part beside what moves");
 });
 
-test("what is small and what goes round, by copies of a picture drawn by hand", () => {
-  const [gw, gh] = [64, 36];
-  // The waits in copies of so many seconds, ten a second: `cells(t)` gives what
-  // stands in some of them as [x, y, brightness], `color(t)` that of one place.
-  const waits = (seconds, cells, color = () => 128) => {
-    const seen = new Changes();
-    const times = range(0, 10 * seconds).map((k) => k / 10);
-    for (const t of times) {
-      const copy = new Uint8Array((gw * gh * 3) / 2).fill(128, gw * gh).fill(60, 0, gw * gh);
-      for (const [x, y, value] of cells(t)) copy[y * gw + x] = value;
-      copy.fill(color(t), gw * gh);
-      seen.take(copy, gw, gh);
-    }
-    const span = { from: 0, to: seconds };
-    return waitsIn(seen.within(times, span), span, { gw, gh, fps: 10 }).map((w) => [Number(w.from.toFixed(1)), Number(w.to.toFixed(1))]);
+// ─── copies of a screen drawn by hand ──────────────────────────────────────
+
+const [GW, GH] = [256, 144];
+// The waits in the copies of so many seconds, as [from, to]. `paint` draws one:
+// cell(x, y, w, h, value) its brightness and color(x, y, w, h, u, v) its color, in
+// cells of the first.
+const waitsOf = (seconds, paint, fps = 10) => {
+  const seen = new Changes();
+  const times = range(0, fps * seconds).map((k) => k / fps);
+  for (const t of times) {
+    const copy = new Uint8Array((GW * GH * 3) / 2).fill(60, 0, GW * GH).fill(128, GW * GH);
+    const cell = (x, y, w, h, value) => { for (let r = y; r < y + h; r++) copy.fill(value, r * GW + x, r * GW + x + w); };
+    const color = (x, y, w, h, u, v) => [u, v].forEach((value, plane) => { for (let r = y / 2; r < (y + h) / 2; r++) { const row = GW * GH + (plane * GW * GH) / 4 + (r * GW) / 2; copy.fill(value, row + x / 2, row + (x + w) / 2); } });
+    paint(t, cell, color);
+    seen.take(copy, GW, GH, fps);
+  }
+  const span = { from: 0, to: seconds };
+  return waitsIn(seen.within(times, span), span, { fps }).map((w) => [Number(w.from.toFixed(1)), Number(w.to.toFixed(1))]);
+};
+// A dot that goes round a circle in eight steps of a tenth of a second, at `x`, `y`.
+const ROUND = [[2, 0], [4, 1], [5, 3], [4, 5], [2, 6], [0, 5], [-1, 3], [0, 1]];
+const wheel = (t, cell, x, y) => { const [dx, dy] = ROUND[Math.round(10 * t) % 8]; cell(x + 1 + dx, y + dy, 2, 2, 200); };
+const LETTERS = "#.##.#..###.#.#...##.####..#.#..##.#...#.###..#.##..#...#.##.#.####.##..#..#.#.";
+const caret = (t, cell, x, y) => { if (Math.floor(2 * t + 1e-6) % 2 === 0) cell(x, y, 2, 6, 210); };
+
+test("what comes on the screen and stays, or takes another place, is on show with --waits 1, however small it is and whatever goes round beside it", () => {
+  const scenes = {
+    // Four things that load, each with its wheel until it is done.
+    "wheels that give way to ticks": [12, (t) => [3, 5, 7, 9].filter((at) => t >= at).length, (t, cell) => [3, 5, 7, 9].forEach((at, k) => {
+      const [x, y] = [20, 20 + 14 * k];
+      cell(x + 12, y + 2, 60, 3, 150);
+      if (t < at) return wheel(t, cell, x, y);
+      cell(x, y + 3, 2, 2, 200);
+      cell(x + 2, y + 5, 2, 2, 200);
+      cell(x + 4, y + 1, 2, 3, 200);
+      return null;
+    })],
+    "a wheel that is gone": [9, (t) => t < 5, (t, cell) => { if (t < 5) wheel(t, cell, 60, 60); }],
+    // The y typed at a prompt.
+    "a letter where a caret blinked": [10, (t) => t >= 5, (t, cell) => {
+      cell(20, 40, 70, 5, 170);
+      if (t >= 5) [[96, 41, 1, 3], [98, 41, 1, 5], [96, 43, 2, 1]].forEach((at) => cell(...at, 200));
+      caret(t, cell, t >= 5 ? 101 : 96, 40);
+    }],
+    // Whose caret is as thin as a cell and moves by one.
+    "a letter typed where a thin caret blinked, and taken back": [12, (t) => t >= 5 && t < 8.5, (t, cell) => {
+      const n = t >= 5 && t < 8.5 ? 1 : 0;
+      cell(20, 40, 70, 4, 170);
+      if (n) cell(96, 41, 1, 2, 90);
+      if (Math.floor(2 * t + 1e-6) % 2) return;
+      if (n) cell(96, 40, 1, 1, 80);
+      cell(96 + n, 40, 1, 4, 105);
+    }],
+    "a letter a second": [10, (t) => Math.max(0, Math.min(6, Math.floor(t - 2 + 1e-6))), (t, cell) => {
+      const n = Math.max(0, Math.min(6, Math.floor(t - 2 + 1e-6)));
+      for (let k = 0; k < n; k++) cell(20 + 5 * k, 40, 3, 6, 200);
+      caret(t, cell, 20 + 5 * n, 40);
+    }],
+    "a knob that moves a cell at a time": [10, (t) => Math.round(2 * Math.max(0, Math.min(6, t - 2))), (t, cell) => {
+      cell(30, 72, 100, 2, 110);
+      cell(40 + Math.round(2 * Math.max(0, Math.min(6, t - 2))), 69, 4, 8, 220);
+    }],
+    "a line that says something else each second": [10, (t) => Math.floor(t + 1e-6), (t, cell) => {
+      const n = Math.floor(t + 1e-6);
+      for (let k = 0; k < 42; k++) if (LETTERS[(5 * n + k) % LETTERS.length] === "#") cell(20 + k, 60, 1, 5, 180);
+    }],
+    "a small field that takes another color each second": [10, (t) => Math.floor(t + 1e-6), (t, cell, color) => {
+      const [u, v] = [[90, 90], [170, 100], [100, 180], [190, 130], [128, 70], [70, 150], [150, 190], [110, 60], [200, 90], [60, 110]][Math.floor(t + 1e-6)];
+      color(100, 60, 8, 8, u, v);
+    }],
   };
-  // A figure of a clock, whose cell hardly changes from one second to one next to it.
-  const figure = [60, 100, 140, 145, 100, 60, 65, 100, 140];
-  assert.deepEqual(waits(11, (t) => [[30, 10, t < 1 ? 60 : figure[Math.floor(t) % 9]]]), [[0, 11]], "a clock");
-  // What comes within three tenths of a second is no wheel, in a part however short.
-  assert.deepEqual(waits(2.6, (t) => range(20, 26).map((x) => [x, 9, Math.round(60 + 140 * Math.max(0, Math.min(1, (t - 1.1) / 0.3)))])), [[1.4, 2.6]], "a tick in a short part");
-  // A cell a camera's noise lifts for a moment is nothing, three that stay are.
-  assert.deepEqual(waits(8, (t) => [[12, 20, t >= 4 && t < 4.1 ? 69 : 60]]), [[0, 8]], "a cell of noise");
-  assert.deepEqual(waits(8, (t) => range(12, 15).map((x) => [x, 20, t >= 4 ? 70 : 60])), [[0, 3.7], [4, 8]], "three pale cells");
+  for (const [name, [seconds, state, paint]] of Object.entries(scenes)) for (const fps of [10, 5]) {
+    const gone = passedOf(waitsOf(seconds, paint, fps).map(([from, to]) => ({ from, to })), 1, [], seconds);
+    const at = range(0, 10 * seconds).map((k) => k / 10);
+    const shown = new Set(at.filter((t) => !gone.some((p) => t >= p.from && t < p.to)).map(state));
+    assert.deepEqual([...new Set(at.map(state))].filter((s) => !shown.has(s)), [], `${name}, ${fps} copies a second: ${JSON.stringify(gone)}`);
+  }
+});
+
+test("what goes round and a number that counts end no wait, but for the first round and the first step of theirs", () => {
+  const count = (cell, x, y, n) => {
+    [[1, 0, 3, 1], [0, 1, 1, 3], [4, 1, 1, 3], [1, 4, 3, 1], [0, 5, 1, 3], [4, 5, 1, 3], [1, 8, 3, 1]].forEach(([dx, dy, w, h], bit) => { if (DIGITS[n] & (1 << bit)) cell(x + dx, y + dy, w, h, 190); });
+  };
+  for (const [name, paint, begins] of [
+    ["nothing", () => {}, 0],
+    ["a caret", (t, cell) => caret(t, cell, 40, 40), 0.5],
+    ["a wheel", (t, cell) => wheel(t, cell, 60, 60), 0.8],
+    ["three dots that pulse", (t, cell) => [0, 1, 2].forEach((k) => cell(60 + 6 * k, 60, 3, 3, Math.round(120 + 70 * Math.sin(2 * Math.PI * (t / 1.2 - k / 6))))), 1.5],
+    ["a clock", (t, cell) => { count(cell, 60, 60, 0); count(cell, 67, 60, Math.floor(t + 1e-6) % 10); }, 2],
+    ["a clock in blue", (t, cell, color) => { count(cell, 60, 60, 0); count(cell, 67, 60, Math.floor(t + 1e-6) % 10); color(68, 62, 4, 6, 148 + 20 * (Math.floor(t + 1e-6) % 2), 110); }, 2],
+  ]) {
+    const waits = waitsOf(9, paint);
+    const all = waits.reduce((sum, [from, to]) => sum + to - from, 0);
+    assert.ok(waits.length && waits[0][0] <= begins + 0.11 && waits.at(-1)[1] === 9 && all >= 9 - begins - 1.2, `${name}: ${JSON.stringify(waits)}`);
+  }
+  // What comes up a little way off is not of the number, whose next steps are.
+  const beside = waitsOf(9, (t, cell) => {
+    cell(20, 30, 8, 10, 60 + 12 * Math.floor(1.25 * t + 1e-6));
+    if (t > 2.95) cell(32, 32, 9, 5, 190);
+  });
+  assert.deepEqual(beside, [[0.8, 2.7], [3, 9]]);
+  // What is wider or higher than a number, or no more than a line, can be anything.
+  const box = (w, h) => waitsOf(9, (t, cell) => cell(20, 30, w, h, 60 + 12 * Math.floor(1.25 * t + 1e-6)));
+  assert.deepEqual([box(20, 12), box(24, 10), box(14, 14), box(18, 2)], [[[0.8, 9]], [], [], []]);
+});
+
+test("a cell or two of noise and a color drawn anew end no wait, pale signs and thin letters do", () => {
+  // What fades in within three tenths of a second, in a part however short.
+  assert.deepEqual(waitsOf(2.6, (t, cell) => cell(20, 9, 6, 1, Math.round(60 + 140 * Math.max(0, Math.min(1, (t - 1.1) / 0.3))))), [[1.4, 2.6]], "a tick in a short part");
+  assert.deepEqual(waitsOf(8, (t, cell) => cell(12, 20, 1, 1, t >= 4 && t < 4.1 ? 69 : 60)), [[0, 8]], "a cell of noise");
+  assert.deepEqual(waitsOf(8, (t, cell) => cell(12, 20, 4, 1, t >= 4 ? 70 : 60)), [[0, 3.7], [4, 8]], "four pale cells");
   // Thin letters, a third of a second each, are something together.
-  assert.deepEqual(waits(8, (t) => range(0, 4).map((k) => [10 + 6 * k, 20, t >= 4 + 0.3 * k ? 70 : 60])), [[0, 3.7], [4.9, 8]], "thin letters");
+  assert.deepEqual(waitsOf(8, (t, cell) => range(0, 4).forEach((k) => cell(10 + 6 * k, 20, 1, 1, t >= 4 + 0.3 * k - 1e-6 ? 70 : 60))), [[0, 3.7], [4.9, 8]], "thin letters");
   // A coder draws a color anew by a few levels where it begins a new group.
-  assert.deepEqual(waits(8, () => [], (t) => (t >= 4 ? 132 : 128)), [[0, 8]], "a color drawn anew");
-  assert.deepEqual(waits(8, () => [], (t) => (t >= 4 ? 140 : 128)), [[0, 3.7], [4, 8]], "another color");
+  const all = (color, value) => color(0, 0, GW, GH, value, 128);
+  assert.deepEqual(waitsOf(8, (t, cell, color) => all(color, t >= 4 ? 134 : 128)), [[0, 8]], "a color drawn anew");
+  assert.deepEqual(waitsOf(8, (t, cell, color) => all(color, t >= 4 ? 140 : 128)), [[0, 3.7], [4, 8]], "another color");
+});
+
+test("a page on show for two frames, between two of the copies, is no part of a wait", () => {
+  const film = paintedVideo(path.join(dir, "two-frames.mp4"), { rate: "30", n: 240, paint: (i, y) => (i === 122 || i === 123 ? page(y, 40, 200) : page(y)) });
+  const { gif, file } = made(film, { waits: 1 });
+  const dark = shownBy(file, { delay: 4, width: 32, height: 18 }).filter((px) => px.reduce((a, b) => a + b) / px.length < 120).length;
+  assert.ok(dark >= 1 && gif.lasts < 5, JSON.stringify([dark, gif]));
 });
 
 // ─── what is left out ──────────────────────────────────────────────────────
+
+test("a wait that reaches the end keeps the recording's last moment too, or that before what --skip leaves out there", () => {
+  const wait = [{ from: 2, to: 10 }];
+  assert.deepEqual(passedOf(wait, 1, [], 12), [{ from: 3, to: 10 }]);
+  assert.deepEqual(passedOf(wait, 1, [], 10), [{ from: 3, to: 9.7 }]);
+  assert.deepEqual(passedOf(wait, 1, [{ from: 8, to: 10 }], 10), [{ from: 3, to: 7.7 }]);
+  assert.deepEqual(passedOf(wait, 1, [{ from: 5, to: 6 }], 10), [{ from: 3, to: 5 }, { from: 6, to: 9.7 }]);
+  // Too small a change for the copies, six levels of brightness, is the GIF's last picture.
+  const film = paintedVideo(path.join(dir, "pale.mp4"), { rate: "10", n: 80, paint: (i, y) => {
+    page(y);
+    rect(y, 100, 60, 80, 60, i < 50 ? 100 : 106);
+  } });
+  const { gif, file } = made(film, { waits: 1 });
+  assert.deepEqual([gif.stills, gif.lasts], [[{ from: 0, to: 8 }], 1.3]);
+  const px = shownBy(file, { delay: 10, width: 320, height: 180 }).map((one) => one[3 * (90 * 320 + 140) + 1]);
+  assert.ok(px[px.length - 1] >= px[0] + 4, String(px));
+});
 
 test("--seconds counts the GIF's own seconds behind a wait that is left out", () => {
   const { gif, files: [f], file } = made(waiting(path.join(dir, "waits-cut.mp4"), {}), { waits: 1, seconds: 4 });

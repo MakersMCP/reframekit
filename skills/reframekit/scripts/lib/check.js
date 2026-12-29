@@ -563,6 +563,10 @@ function listedFiles(formats, places = null, given = false) {
   return files;
 }
 
+// A GIF for a README is read by gifInfo() and not measured besides: ffprobe 4.4
+// finds no packet in one without a picture.
+const lengthOf = async (info, name, places) => (info.formatName === "gif" && places.every((place) => place.gif) ? info : measureLength(info, name));
+
 // The check command: a reframekit folder (or its formats.json), or one
 // MP4. Writes CHECK.md and check.json. Returns what check.json holds, with
 // the folder (`dir`, and `shown` as it was given). A file that does not
@@ -588,7 +592,7 @@ async function checked(target, { places = null, captions = null, out = null, ver
   // takes a steady rate the frames of the video's fastest second: a clip at 60
   // frames a second behind one at 30 has the base rate of the first.
   const read = async (info, name, asked) => {
-    const measured = await measureLength(info, name);
+    const measured = await lengthOf(info, name, asked);
     const limits = asked.map((place) => place.limits || {});
     if (limits.some((L) => L.sound)) for (const audio of measured.sounds) if (!(await soundThere({ ...measured, audio }, name))) measured.emptySound = true;
     if (measured.video && limits.some((L) => L.fps && L.fps.steady)) {
@@ -603,7 +607,7 @@ async function checked(target, { places = null, captions = null, out = null, ver
   } else {
     base = path.dirname(target);
     // An absolute path, so ffprobe never reads take:2.mp4 as a protocol.
-    const info = await measureLength(probe(path.resolve(target), target, null, true), target);
+    const info = await lengthOf(probe(path.resolve(target), target, null, true), target, places || []);
     if (!info.video) throw new Error(`${target} has no video stream`);
     const list = places || (info.formatName === "gif" ? [placeFor("readme")] : placesForShape(info.video.displayWidth, info.video.displayHeight));
     if (!list.length) files.push({ file: target, place: { name: "general", label: "General", width: info.video.displayWidth, height: info.video.displayHeight, limits: {}, custom: true } });

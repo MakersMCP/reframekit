@@ -98,12 +98,12 @@ function facts(r) {
   if (gif.skipped) lines.push(`${r.plan ? "It will leave out" : "It leaves out"} ${names(gif.skipped.map((s) => `${secs(s.from)} to ${secs(s.to)}`))} of the video, as --skip asks.`);
   const list = gif.stills.slice(0, WAITS).map((s) => `${secs(s.from)} to ${secs(s.to)}`);
   if (gif.stills.length > WAITS) list.push(`${gif.stills.length - WAITS} more`);
-  const waits = list.length ? `The recording waits from ${names(list)}: nothing changes there, or no more than a caret, a spinner or a counter. ` : "";
+  const waits = list.length ? `The recording waits from ${names(list)}: nothing changes there, or no more than a caret, a spinner, a counter or one tiny sign. ` : "";
   const left = sum(gif.passed, (p) => p.to - p.from);
   const out = r.plan ? "will be left out" : "are left out";
   if (gif.waits === null) {
     if (waits) lines.push(`${waits}--waits ${ONE} leaves ${ONE} s of every wait${withoutWaits(gif)}.`);
-  } else if (left > 0) lines.push(`${waits}${secs(left)} ${waits ? "of that" : "in which the recording waits"} ${out}: each wait keeps ${gif.waits} s.`);
+  } else if (left > 0) lines.push(`${waits}Of the waits in the GIF, short ones too, ${secs(left)} ${out}: each keeps ${gif.waits} s.`);
   else lines.push(`${waits}It has no wait longer than the ${gif.waits} s of --waits.`);
   if (gif.heavy) {
     const { from, to, share } = gif.heavy;

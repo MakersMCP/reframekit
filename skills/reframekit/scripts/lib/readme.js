@@ -158,15 +158,20 @@ function outside({ from, to }, gaps) {
 }
 
 // The stretches a GIF leaves out where the recording waits longer than `most`:
-// all of a wait but its first seconds, of what is not skipped anyway.
-function passedOf(waits, most, skipped = []) {
+// all of a wait but its first seconds, of what is not skipped anyway. One that
+// reaches the end, `till`, keeps its last moment too, a place of the slowest GIF at
+// least, so that the last picture of the recording is the GIF's.
+const LAST = 0.3;
+function passedOf(waits, most, skipped = [], till = Infinity) {
   if (most === undefined) return [];
+  const end = outside({ from: -Infinity, to: till }, skipped).reduce((_, one) => one.to, till);
   return waits.flatMap((w) => {
     let stays = most;
     return outside(w, skipped).flatMap(({ from, to }) => {
       const at = from + stays;
+      const until = to > end - LAST ? end - LAST : to;
       stays = Math.max(0, at - to);
-      return to - at > 0.05 ? [{ from: r3(at), to: r3(to) }] : [];
+      return until - at > 0.05 ? [{ from: r3(at), to: r3(until) }] : [];
     });
   });
 }
@@ -247,25 +252,22 @@ const done = (got, what) => {
 // (gifsize.js fitGif()), a frame for every `delay` hundredths of a second, as
 // `picture` cuts and scales it. A frame at a second `passed` over (of the
 // video's clock) is left out. `ends` is where the GIF ends on that clock,
-// { end, atCut, before } as trimFor() gives it, or null.
-function framesOf({ info, name, picture, times, work, ends, passed, limits }) {
+// { end, atCut, before } as trimFor() gives it, or null. `seconds` takes by its
+// `delay` the video's second of each frame that is kept.
+function framesOf({ info, name, picture, times, work, ends, passed, limits, seconds = {} }) {
   return async ({ width, height, delay }, each) => {
     const fps = { num: 100, den: delay };
     const ctx = roomForLast(onFilesClock({ info, picture, work, times, fps, cover: 0, shots: [{ start: 0, end: 0, windows: {} }] }, limits), limits);
     let trim = null;
-    if (ends) {
-      const zero = ctx.info.cut ? ctx.info.cut.zero : 0;
-      // A place shows a frame of up to half a place later, and none of the shot
-      // after the one it ends with.
-      const cutAt = ends.atCut ? (ends.before ?? ends.end) - delay / 200 : Infinity;
-      trim = { end: r6(Math.max(delay / 200, Math.min(ends.end, cutAt) - zero)), atCut: false };
-    }
+    // One frame at least.
+    if (ends) trim = { ...ends, end: r6(Math.max(delay / 200, ends.end - (ctx.info.cut ? ctx.info.cut.zero : 0))) };
+    const own = (seconds[delay] = seconds[delay] || []);
     let n = 0;
     let kept = 0;
     const got = framed(3 * width * height, 3, (frame) => {
       const t = backAt(ctx.info, (n++ * delay) / 100);
       if (passed.some((p) => t >= p.from - 1e-6 && t < p.to - 1e-6)) return null;
-      kept++;
+      own[kept++] = t;
       return each(frame) !== false;
     });
     const what = `Reading the frames of ${name}`;
@@ -349,16 +351,16 @@ async function makeGif({ video, options, info, stage, folder, dir, source, notes
   log(`Reading ${name} (${v.displayWidth}x${v.displayHeight}, ${words.partText(info, span)})`);
   const area = areaIn(options.area, v);
   const seen = new Changes(area && { x: area.x / v.displayWidth, y: area.y / v.displayHeight, w: area.w / v.displayWidth, h: area.h / v.displayHeight });
-  const data = await read(info, work, dir, (copy, gw, gh) => seen.take(copy, gw, gh));
+  const data = await read(info, work, dir, (copy, gw, gh, fps) => seen.take(copy, gw, gh, fps));
   if (data.picture && !area) notes.push(`Black bars were found around the picture, so the GIF shows the ${data.picture.w}x${data.picture.h} inside them.`);
   const picture = area || data.picture || { x: 0, y: 0, w: v.displayWidth, h: v.displayHeight };
   if (!times && (v.variable || v.fps < 1 / STANDS || info.last !== undefined)) times = await ifListed("times");
 
   // What it shows, and for how long.
   const stated = pictureTill(info, data, span);
-  const short = await framesEnd(info, data, span, stated, name);
-  if (short !== null) notes.push(`The last frame of ${name} is at ${words.secs(data.lastFrameTime)}, though the file states ${words.secs(stated)}, so the GIF ends there.`);
-  const till = short ?? stated;
+  const till = (await framesEnd(info, data, span, stated, name)) ?? stated;
+  // A file cut short in its download, or one whose sound goes on.
+  if (till < span.to - SHORT) notes.push(`The last frame of ${name} is at ${words.secs(data.lastFrameTime)}, though the file states ${words.secs(info.duration)}: there is no picture after it.`);
   const shown = { from: span.from, to: till };
   const changes = seen.within(data.frames.map((f) => f.t), shown);
   const waits = waitsIn(changes, shown, data);
@@ -371,7 +373,7 @@ async function makeGif({ video, options, info, stage, folder, dir, source, notes
   // How long the GIF is with waits of `most` seconds at most, and where in the
   // video it ends.
   const lengthWith = (most) => {
-    const passed = passedOf(waits, most, skipped);
+    const passed = passedOf(waits, most, skipped, till);
     const gone = joined([...passed, ...skipped]);
     const clock = clockOf(gone, span.from);
     const whole = clock.on(till);
@@ -387,7 +389,9 @@ async function makeGif({ video, options, info, stage, folder, dir, source, notes
   const stills = waits.flatMap((w) => outside(w, skipped)).map((w) => ({ from: r3(w.from), to: r3(Math.min(w.to, until)) })).filter((w) => w.to - w.from >= words.TOLD);
   const less = options.waits === undefined && stills.length ? lengthWith(words.ONE) : null;
   const all = data.picture || { x: 0, y: 0, w: v.displayWidth, h: v.displayHeight };
-  const changed = boxOf(changes, { from: span.from, to: ends ? ends.end : till }, v, all);
+  // Without the change it ends before, which the copy up to half a step earlier shows.
+  const inIt = { from: span.from, to: ends ? ends.end - 0.5 / data.fps - 1e-6 : till };
+  const changed = boxOf(changes, inIt, v, all);
   const box = changed && changed.w * changed.h < all.w * all.h ? changed : null;
   const list = (p) => [p.x, p.y, p.w, p.h];
   const gif = {
@@ -433,7 +437,8 @@ async function makeGif({ video, options, info, stage, folder, dir, source, notes
     files.push(...earlierGif(place, folder, kept));
   } else {
     const limits = [options.seconds, ...(options.trim !== false ? [LENGTH.max] : [])].filter((s) => s > 0);
-    const frames = framesOf({ info, name, picture, times, work, ends, passed: gone, limits });
+    const seconds = {};
+    const frames = framesOf({ info, name, picture, times, work, ends, passed: gone, limits, seconds });
     const made = await fitGif({ width: picture.w, height: picture.h, seconds: lasts, most, fastest: delay, frames, log });
     if (made.missed) throw new Error(`${name} makes no GIF of ${options.mb} MB: ${words.secs(lasts)} of it weigh more even at ${made.lowest.width}x${made.lowest.height} and ${rateText(made.lowest.delay)} frames a second. Give a shorter part with --from and --to, a smaller part of its picture with --area, or a larger --mb`);
     fs.writeFileSync(path.join(wayIn(work), GIF), gifFile(made), NEW);
@@ -443,12 +448,16 @@ async function makeGif({ video, options, info, stage, folder, dir, source, notes
     const checks = checkFile(at, place, { info: back, gif: says });
     log("Drawing sheet.png and look.png");
     const last = made.frames - 1;
-    const on = (t) => Math.max(0, Math.min(last, Math.round((clock.on(t) * 100) / made.delay)));
-    const inside = changes.filter((s) => !gone.some((p) => s.t >= p.from && s.t < p.to) && (!ends || s.t < ends.end));
-    const places = [...new Set([...momentsOf(inside, { from: span.from, to: ends ? ends.end : till }).map(on), last])].sort((a, b) => a - b);
+    // By the video's seconds of its frames, as each stretch that is left out ends
+    // at a whole place.
+    const own = seconds[made.delay].slice(0, made.frames);
+    const on = (t) => own.reduce((best, s, k) => (Math.abs(s - t) < Math.abs(own[best] - t) ? k : best), 0);
+    const inside = changes.filter((s) => !gone.some((p) => s.t >= p.from && s.t < p.to) && s.t <= inIt.to);
+    const places = [...new Set([...momentsOf(inside, inIt).map(on), last])].sort((a, b) => a - b);
     const layout = momentsLayout(places.length, made.width, made.height);
     const small = await picturesOf(places, { w: layout.w, h: layout.h, delay: made.delay, work });
-    const ofVideo = (k) => clock.back((k * made.delay) / 100);
+    const ofVideo = (k) => (k < own.length ? own[k] : own[last] + ((k - last) * made.delay) / 100);
+    gif.moments = places.map((k) => r3(ofVideo(k)));
     const heavy = back.bytes > HELD * most && heavyOf(made.images);
     if (heavy) gif.heavy = { from: r3(ofVideo(heavy.from)), to: r3(ofVideo(heavy.to)), share: Math.round(100 * heavy.share) / 100 };
     const page = drawMoments({ file: "sheet.png", title: title([made.width, made.height], says.seconds, "GIF"), words: "PICTURES OF THE GIF, EACH WITH ITS SECOND THERE AND THE VIDEO'S.", moments: places.map((k) => ({ label: `${((k * made.delay) / 100).toFixed(1)} S (${ofVideo(k).toFixed(1)})`, pixels: small.get(k) || null })), layout });

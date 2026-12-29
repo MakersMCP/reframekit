@@ -36,6 +36,18 @@ function gridOf(width, height) {
 // two and a half past an hour, so that a long video holds in memory.
 const analysisFps = (duration) => (duration > 3600 ? 2.5 : duration > 1200 ? 5 : 10);
 
+// A copy of twice the size, its brightness and its two colors, at gw by gh: each
+// cell the mean of four.
+function halved(copy, gw, gh) {
+  const out = new Uint8Array((gw * gh * 3) / 2);
+  let [from, i] = [0, 0];
+  for (const [w, h] of [[gw, gh], [gw / 2, gh / 2], [gw / 2, gh / 2]]) {
+    for (let y = 0; y < h; y++) for (let x = 0, k = from + 4 * y * w; x < w; x++, k += 2) out[i++] = (copy[k] + copy[k + 1] + copy[k + 2 * w] + copy[k + 2 * w + 1] + 2) >> 2;
+    from += 4 * w * h;
+  }
+  return out;
+}
+
 // Every line of a file ffmpeg wrote, a megabyte at a time, so the log of a
 // long video is never held whole.
 function eachLine(file, fn) {
@@ -517,9 +529,11 @@ function countedFrames(stderr) {
 
 // The pass. Returns the cuts, the bars and, for every gray copy, its time
 // and its column and row sums of motion and of detail. `shown` names the
-// output folder, where the notes go, in an error. `onCopy` gets every small copy
-// as ffmpeg gives it, its brightness by cells and then its two colors at half that
-// size, with the grid's width and height, and has to keep what it needs of it.
+// output folder, where the notes go, in an error. `onCopy` gets every small copy at
+// twice the size it is read at here, as small signs do not show in these
+// (changes.js): its brightness by cells and then its two colors at half that size,
+// with the width and height of it and how many there are a second. It has to keep
+// what it needs of one.
 async function analyze(file, info, { work, log = () => {}, name = path.basename(file), shown = work, onCopy = null }) {
   const v = info.video;
   const W = v.displayWidth;
@@ -528,6 +542,7 @@ async function analyze(file, info, { work, log = () => {}, name = path.basename(
   const { part = null } = info;
   const fps = analysisFps(part ? part.to - part.from : info.duration);
   const cells = gw * gh;
+  const finer = onCopy ? 2 : 1;
   // Every frame at the size it is shown, so a picture that changes size
   // or format part way comes to each branch as the first frames did, and
   // cropdetect counts in shown pixels. And without the words it carries of
@@ -557,13 +572,13 @@ async function analyze(file, info, { work, log = () => {}, name = path.basename(
   const graph = [
     `[0:${v.index}]setpts=PTS-${fromOrigin(info)}/TB${within},${shownPicture(info)},metadata=mode=delete,split=3[a][b][c]`,
     `[a]scale=320:-2,format=gbrp,scdet=threshold=100,settb=AVTB,metadata=mode=print:file=scd.txt[ao]`,
-    `[b]${each(fps)},scale=${gw}:${gh}:flags=area:out_range=full,format=yuv420p,metadata=mode=add:key=rk:value=1,metadata=mode=print:file=grid.txt[bo]`,
+    `[b]${each(fps)},scale=${finer * gw}:${finer * gh}:flags=area:out_range=full,format=yuv420p,metadata=mode=add:key=rk:value=1,metadata=mode=print:file=grid.txt[bo]`,
     `[c]${each(2)},cropdetect=limit=0.07:round=2:reset=0,metadata=mode=print:file=crop.txt[co]`,
   ].join(";");
 
   // A frame as it comes: the brightness, then the two colors at half size.
   const half = (gw / 2) * (gh / 2);
-  const frameBytes = cells + 2 * half;
+  const frameBytes = finer * finer * (cells + 2 * half);
   const frames = [];
   // What is kept of each frame sits in one stretch of a buffer shared by
   // 256 of them, so that the thousands of a long video take few
@@ -590,8 +605,9 @@ async function analyze(file, info, { work, log = () => {}, name = path.basename(
   let pending = Buffer.alloc(0);
   const hist = new Uint32Array(256);
   const diff = new Uint8Array(cells);
-  const take = (frame) => {
-    if (onCopy) onCopy(frame, gw, gh);
+  const take = (copy) => {
+    if (onCopy) onCopy(copy, finer * gw, finer * gh, fps);
+    const frame = onCopy ? halved(copy, gw, gh) : copy;
     const g = frame.subarray(0, cells);
     const at = slot();
     // Detail: how much each cell differs from its right and lower

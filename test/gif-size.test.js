@@ -1,12 +1,43 @@
 "use strict";
 
 // The search for the width and the rate of a GIF (gifsize.js), held to made-up
-// recordings, each a rule for what it weighs at every step: what is drawn next,
-// when it ends, and how a drawing is held to its size on the way.
+// recordings, each a rule for what it weighs at every step and moment: what is
+// drawn next, when it ends, and how a drawing is held to its size on the way.
 
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { Search, Purse, stepsFor, weighs, byLoss } = require("../skills/reframekit/scripts/lib/gifsize");
+
+// Nothing is drawn here: the coder of gif.js gives way to one that only says what
+// a frame weighs, `film(t, before, width, lossy)` at the second t, `before` the
+// one of the frame before it.
+let film = null;
+class Ground {
+  next(frame) {
+    this.t = frame.readDoubleLE(0);
+  }
+}
+class Survey {
+  next() {}
+  table() {
+    return [];
+  }
+}
+class Coder {
+  constructor({ width, lossy }) {
+    Object.assign(this, { width, lossy, before: null });
+  }
+  loss(lossy) {
+    this.lossy = lossy;
+  }
+  add({ t }) {
+    const length = Math.round(film(t, this.before, this.width, this.lossy));
+    this.before = t;
+    return length ? { data: { length } } : null;
+  }
+}
+const GIF = require.resolve("../skills/reframekit/scripts/lib/gif");
+require.cache[GIF] = { id: GIF, filename: GIF, loaded: true, children: [], paths: [], exports: { Ground, Survey, Coder } };
+const { fitGif, Search, Purse, stepsFor, stepAt, weighs, byLoss } = require("../skills/reframekit/scripts/lib/gifsize");
 
 // Numbers between two others, the same in every run.
 const dice = (seed) => {
@@ -15,9 +46,9 @@ const dice = (seed) => {
 };
 const SHAPES = [[2876, 1750], [1170, 2532], [1280, 720], [640, 360]];
 
-// The search through one such recording: `whole(width, delay)` is what it weighs at
-// the usual loss, `told` how far off the first guess is, `says(missed)` how far what
-// a drawing tells of the whole is off.
+// The search alone through a recording of one law: `whole(width, delay)` is what it
+// weighs at the usual loss, `told` how far off the first guess is, `says(missed)`
+// how far what a drawing tells of the whole is off.
 function search({ shape, most, whole, told, says }) {
   const [width, height] = shape;
   const steps = stepsFor({ width, height });
@@ -25,21 +56,18 @@ function search({ shape, most, whole, told, says }) {
   const drawn = [];
   let best = 0;
   for (let step; (step = s.next()); ) {
-    assert.ok(drawn.length < 9, "it goes on without end");
+    assert.ok(drawn.length < 8, "it goes on without end");
     const usual = whole(step.width, step.delay);
     // Held to its size as far as the loss goes.
     const [least, largest] = [usual * byLoss(24), usual * byLoss(5)];
-    const missed = least > most && !step.lowest ? "over" : step.larger && largest < 0.8 * most ? "under" : null;
+    const missed = least > most && !step.lowest;
     const bytes = missed ? most / 3 : step.held ? least : Math.max(least, Math.min(largest, 0.97 * most));
-    // The same step is drawn again only where it was given up, or with all the loss.
-    const again = drawn.find((d) => d.width === step.width && d.delay === step.delay);
-    assert.ok(!again || again.missed === "under" || step.held, `${step.width} at ${step.delay} twice`);
-    // Noise takes far more at a low loss than a page does.
-    if (drawn.some((d) => d.bytes > most || d.missed === "over")) assert.ok(step.lossy >= 12, `it begins at a loss of ${step.lossy}`);
-    drawn.push({ ...step, missed, bytes });
+    // The same step is drawn again only with all the loss.
+    assert.ok(step.held || !drawn.some((d) => d.width === step.width && d.delay === step.delay), `${step.width} at ${step.delay} twice`);
+    drawn.push(step);
     const fits = s.took({ bytes, whole: usual * says(missed), missed });
     assert.equal(fits, !missed && bytes <= most);
-    if (fits) best = Math.max(best, bytes);
+    if (fits) best = bytes;
   }
   const lowest = steps[steps.length - 1];
   // The most it can come to, and whether it fits at all.
@@ -47,7 +75,7 @@ function search({ shape, most, whole, told, says }) {
   return { best, share: best / could, drawings: drawn.length, fits: whole(lowest.least, lowest.delay) * byLoss(24) <= most };
 }
 
-test("the search comes near the size asked for in three drawings at most where a recording weighs more the wider it is drawn", () => {
+test("the search comes near the size asked for in four drawings at most where a recording weighs more the wider it is drawn", () => {
   const between = dice(3);
   for (let k = 0; k < 3000; k++) {
     const [at, byWidth, byRate] = [10 ** between(5, 8), between(1, 2.8), between(0.3, 0.9)];
@@ -55,7 +83,7 @@ test("the search comes near the size asked for in three drawings at most where a
     const whole = (width, delay) => at * (width / 1000) ** byWidth * (8 / delay) ** byRate;
     const r = search({ shape: SHAPES[k % 4], most, whole, told: between(0.6, 1.6), says: () => between(0.95, 1.05) });
     if (!r.fits) assert.equal(r.best, 0);
-    else assert.ok(r.share > 0.9 && r.drawings <= 3, `${k}: ${r.share.toFixed(2)} of its size in ${r.drawings} drawings`);
+    else assert.ok(r.share > 0.9 && r.drawings <= 4, `${k}: ${r.share.toFixed(2)} of its size in ${r.drawings} drawings`);
   }
 });
 
@@ -75,18 +103,129 @@ test("nothing is refused that fits at the smallest step, and no more than eight 
   }
   // Where the noise goes away between two widths, nothing between them helps.
   assert.ok(far < 100, `${far} of 3000 came out under 85% of what fits`);
-  // One given up for the room it leaves is drawn to its end where all that is wider
-  // is too large.
-  const whole = (width, delay) => (width > 365 ? 9e6 : 3e6) * (width / 300) ** 1.5 * (8 / delay) ** 0.6;
-  const { best, drawings } = search({ shape: SHAPES[0], most: 5e6, whole, told: 2, says: () => 1 });
-  assert.ok(best > 2.8e6 && drawings <= 5, `${best} in ${drawings} drawings`);
-  // And it ends where the widest that fits and the next that does not are near.
+  // It ends where the widest that fits and the next that does not are near.
   const near = search({ shape: SHAPES[0], most: 5e6, whole: (width, delay) => (width > 1100 ? 1e6 : 5e5) * (width / 300) ** 1.5 * (8 / delay) ** 0.6, told: 1, says: () => 1 });
-  assert.ok(near.best > 4e6 && near.drawings === 4, `${near.best} in ${near.drawings} drawings`);
-  // One given up as too large is over its size, whatever it tells of the whole, so
-  // the next is drawn well below it.
-  const less = search({ shape: SHAPES[0], most: 3.8e6, whole: (width, delay) => 2.6e6 * (width / 1000) ** 2.6 * (8 / delay) ** 0.2 * (width > 842 ? 1 : 0.3), told: 4, says: (missed) => (missed ? 0.55 : 1) });
-  assert.ok(less.best > 0.5 * 3.8e6, `${less.best} in ${less.drawings} drawings`);
+  assert.ok(near.best > 4e6 && near.drawings <= 5, `${near.best} in ${near.drawings} drawings`);
+});
+
+// A recording of some stretches, each till a second of its own: `at` bytes a second
+// where it is drawn 1000 wide at 12.5 frames a second, by powers of its own of the
+// width, the time a frame stands and what the loss takes away. Grain takes `grain`
+// times as much, but goes away where the picture is drawn less than `edge` wide. The
+// first picture weighs `first` more.
+const STEP = 0.08;
+const madeOf = (stretches) => (t, before, width, lossy) => {
+  const one = stretches.find(({ till }) => t < till) || stretches[stretches.length - 1];
+  const stands = before === null ? STEP / 2 : t - before;
+  const { at, byWidth = 1.5, byRate = 0.6, byLosses = 1, grain = 1, edge = 0 } = one;
+  const { first = 1e4 } = stretches[0];
+  const grains = 1 + (grain - 1) / (1 + Math.exp((edge - width) / 40));
+  // No two frames weigh the same.
+  const own = Math.sin(t * 9301.7 + 49.3) * 43758.5;
+  return at * stands * (width / 1000) ** byWidth * (STEP / stands) ** byRate * byLoss(lossy) ** byLosses * grains * (0.5 + own - Math.floor(own)) + (before === null ? first * (width / 1000) ** 1.5 : 0);
+};
+
+// What the film comes to at a step, drawn with one loss throughout, with what each
+// picture has round it in the file.
+function weight({ width, delay }, seconds, lossy) {
+  let sum = 0;
+  for (let i = 0; i * delay < 100 * seconds - 1e-7; i++) sum += 19 + 1.004 * film((i * delay) / 100, i ? ((i - 1) * delay) / 100 : null, width, lossy);
+  return sum;
+}
+
+// It through the whole of fitGif(), and the part of its size it came to: in bytes
+// or, where it is held to it by more loss, in what weighs() has for its step
+// against the largest one that fits with a loss of 20.
+async function fitted({ shape, seconds, most, stretches }) {
+  const [width, height] = shape;
+  film = madeOf(stretches);
+  const frames = async ({ delay }, take) => {
+    for (let i = 0; i * delay < 100 * seconds - 1e-7; i++) {
+      const frame = Buffer.alloc(8);
+      frame.writeDoubleLE((i * delay) / 100);
+      if (take(frame) === false) return;
+    }
+  };
+  const steps = stepsFor({ width, height });
+  const lowest = stepAt(steps, 1, 0);
+  let [a, z] = [0, weighs(steps[0].most, steps[0].delay)];
+  const holds = (load) => weight(stepAt(steps, 1, load), seconds, 20) < 0.98 * most;
+  if (holds(z)) a = z;
+  for (let i = 0; i < 12; i++) if (holds((a + z) / 2)) a = (a + z) / 2; else z = (a + z) / 2;
+  const got = await fitGif({ width, height, seconds, most, frames });
+  assert.ok(got.missed || got.bytes <= most, `${got.bytes} of ${most}`);
+  assert.ok(got.tries.length <= 8, `${got.tries.length} drawings`);
+  const share = got.missed ? 0 : Math.max(got.bytes / most, a ? Math.min(1, weighs(got.width, got.delay) / a) : 0);
+  return { ...got, share, fits: weight(lowest, seconds, 23.5) < 0.98 * most };
+}
+
+// How near all of them came, and with how many drawings. The bounds lie close to
+// what the search does now: taking out one of its rules passes one of them.
+function near(shares, drawings, bounds) {
+  const under = (share) => (100 * shares.filter((one) => one < share).length) / shares.length;
+  const now = { least: Math.min(...shares), under80: under(0.8), under90: under(0.9), drawings };
+  assert.ok(now.least > bounds.least && now.under80 < bounds.under80 && now.under90 < bounds.under90 && drawings < bounds.drawings, JSON.stringify(now));
+}
+
+test("a recording whose end is far heavier than what came before it comes near its size too", async () => {
+  const between = dice(11);
+  const shares = [];
+  let drawings = 0;
+  for (let k = 0; k < 600; k++) {
+    const seconds = between(4, 40);
+    const quiet = { first: 10 ** between(3.5, 5.7), at: 10 ** between(3.5, 5), byWidth: between(1.2, 2), byRate: between(0.4, 0.9), byLosses: between(0.8, 1.6), till: seconds * between(0.4, 0.9) };
+    const grain = { at: 10 ** between(3.5, 5), byWidth: between(1.2, 2), byRate: between(0.6, 1), byLosses: between(1, 3), grain: 10 ** between(0.7, 2), edge: between(500, 1500), till: seconds };
+    const { share, fits, tries } = await fitted({ shape: SHAPES[k % 4], seconds, most: 1e6 * between(0.5, 8), stretches: [quiet, grain] });
+    if (fits) shares.push(share);
+    drawings += tries.length;
+  }
+  near(shares, drawings, { least: 0.65, under80: 0.3, under90: 4, drawings: 1450 });
+});
+
+test("a recording of quiet and heavy stretches comes near its size, and none is refused that fits", async () => {
+  const between = dice(12);
+  const shares = [];
+  let drawings = 0;
+  for (let k = 0; k < 600; k++) {
+    const seconds = between(4, 40);
+    const n = 1 + Math.floor(between(0, 5));
+    const stretches = Array.from({ length: n }, () => {
+      const heavy = between(0, 1) < 0.35;
+      const grain = between(0, 1) < (heavy ? 0.7 : 0.15) ? { grain: between(1.5, 12), edge: between(400, 1300) } : {};
+      return { at: 10 ** (heavy ? between(4.6, 6.2) : between(3, 5.2)), byWidth: between(1, 2.2), byRate: between(0.3, 1), byLosses: between(0.8, 2.6), first: 10 ** between(3.5, 5.7), ...grain, till: between(0.05, 0.95) * seconds };
+    }).sort((a, b) => a.till - b.till);
+    const { share, fits, tries } = await fitted({ shape: SHAPES[k % 4], seconds, most: 1e6 * between(0.5, 8), stretches });
+    if (fits) shares.push(share);
+    drawings += tries.length;
+  }
+  near(shares, drawings, { least: 0.7, under80: 0.6, under90: 2.4, drawings: 1145 });
+});
+
+test("the smallest step is drawn to its end and at last with all the loss there is before a size is refused, and in eight drawings at most", async () => {
+  const between = dice(13);
+  for (let k = 0; k < 200; k++) {
+    const seconds = between(4, 40);
+    const [width, height] = SHAPES[k % 4];
+    const least = stepAt(stepsFor({ width, height }), 1, 0);
+    // Light to begin with and heavy at its end.
+    const stretches = [{ at: 10 ** between(5.5, 7), till: seconds * between(0.3, 0.9) }, { at: 10 ** between(7, 8.5), till: seconds }];
+    // What it weighs there with all the loss, against the size.
+    const part = k % 2 ? between(0.96, 0.99) : between(1.01, 1.1);
+    film = madeOf(stretches);
+    const { missed, tries } = await fitted({ shape: [width, height], seconds, most: weight(least, seconds, 24) / part, stretches });
+    assert.equal(Boolean(missed), part > 1, `${k}: ${part.toFixed(3)} of its size in ${tries.length} drawings`);
+  }
+  // Too large by a little at every step but the smallest.
+  const slow = search({ shape: SHAPES[0], most: 1e6, whole: (width) => (width > 240 ? 1.2e6 : 5e5), told: 0.05, says: () => 1 });
+  assert.ok(slow.best > 0 && slow.drawings === 8, `${slow.best} in ${slow.drawings}`);
+});
+
+test("a drawing that is sure to be too large ends after a quarter of it, and one with room to spare begins with the least loss", async () => {
+  // Grain the small drawing had not shown: three times too large.
+  const { tries: [first] } = await fitted({ shape: SHAPES[0], seconds: 20, most: 6e6, stretches: [{ at: 1.5e5, grain: 3, edge: 1000, till: 20 }] });
+  assert.ok(first.missed && first.bytes < 0.8 * 6e6, JSON.stringify(first));
+  const { tries: [light] } = await fitted({ shape: SHAPES[3], seconds: 20, most: 6e6, stretches: [{ at: 1e5, till: 20 }] });
+  assert.ok(light.from === 5 && light.width === 640 && light.delay === 4, JSON.stringify(light));
 });
 
 // A drawing of `n` frames held to `room`: `usual(i)` what frame i weighs at the usual

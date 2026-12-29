@@ -4,83 +4,86 @@
 // copies of its picture analyze.js reads, ten a second or fewer: for a GIF of it
 // (readme.js), whose plan shows the moments by it.
 
-// A cell of a copy is touched once its brightness is further than TOUCHED from
-// what it was when it was last touched, which is over a coder's noise but for a
-// cell now and then, and has changed once it is further than CHANGED from what it
-// was when it last changed: a slow fade adds up to that, and so do thin letters in
-// a large picture. A color is the mean of four cells and changes from COLOR on,
-// as a coder draws it anew at a key frame.
-const TOUCHED = 3;
+// A cell of a copy has changed once its brightness is further than CHANGED from
+// what it was when it last did, which is over a coder's noise but for a cell now
+// and then: a slow fade adds up to that, and so do thin letters in a large picture.
+// A color is the mean of four cells and changes from COLOR on, as a coder draws it
+// anew at a key frame.
 const CHANGED = 7;
-const COLOR = 5;
+const COLOR = 10;
+// A copy in which more of its cells change than this shows another screen.
+const MOST = 0.01;
+const MOST_CELLS = 40;
+// What a small change is, the seconds before it and after it tell.
+const ROUND = 2.5;
+// A number that counts, a clock's or a percentage, is a box of so many cells of a
+// copy 256 wide or high, no wider than FLAT times its height, in one place: what
+// changes there before and after lies in boxes that share SAME of their room. What
+// is next to it, up to NEAR away, belongs to it, and a field that takes another
+// color, by more than HUE, is no number.
+const WIDE = 20;
+const HIGH = 12;
+const FLAT = 2.5;
+const NEAR = 2;
+const SAME = 0.5;
+const HUE = 30;
+
+// The box round some cells, as its first and last columns and rows.
+const boxRound = (cells, gw) => {
+  const box = [Infinity, Infinity, -Infinity, -Infinity];
+  for (const c of cells) {
+    const [x, y] = [c % gw, Math.floor(c / gw)];
+    [box[0], box[1], box[2], box[3]] = [Math.min(box[0], x), Math.min(box[1], y), Math.max(box[2], x), Math.max(box[3], y)];
+  }
+  return box;
+};
+const roomOf = ([x0, y0, x1, y1]) => Math.max(0, x1 - x0 + 1) * Math.max(0, y1 - y0 + 1);
+// The share two boxes have in common of the room they take together.
+const shared = (a, b) => {
+  const both = roomOf([Math.max(a[0], b[0]), Math.max(a[1], b[1]), Math.min(a[2], b[2]), Math.min(a[3], b[3])]);
+  return both / (roomOf(a) + roomOf(b) - both);
+};
+// Cells in groups that touch.
+function touching(cells, gw) {
+  const left = new Set(cells);
+  const groups = [];
+  for (const first of left) {
+    left.delete(first);
+    const group = [first];
+    for (const c of group) {
+      for (const dy of [-gw, 0, gw]) for (const dx of [-1, 0, 1]) if ((c % gw) + dx >= 0 && (c % gw) + dx < gw && left.delete(c + dy + dx)) group.push(c + dy + dx);
+    }
+    groups.push(group);
+  }
+  return groups;
+}
 
 // The changes from each copy to the next. analyze.js hands every copy to take()
 // as ffmpeg gives it, its brightness by cells and then its two colors at half
-// that size. The cells kept of a step, and its energy, are those of `area` alone,
-// a part of the picture in shares of its sides, where one is given; its sums along
-// the columns and the rows are of all that changed.
+// that size. A step's energy and news are those of `area` alone, a part of the
+// picture in shares of its sides, where one is given; its sums along the columns
+// and the rows are of all that changed.
+//
+// The news of a copy is what it brings that was not there before. A caret that
+// blinks and a wheel that turns bring looks their places had in the seconds before,
+// and are none. What was never there is, and so is a change after which the place
+// rests: a wheel that stops, or gives way to a tick. A number that counts is let
+// through (counts()). So whatever else is left out of a wait was on show before.
 class Changes {
   constructor(area = null) {
-    Object.assign(this, { area, steps: [], held: null });
+    Object.assign(this, { area, steps: [] });
   }
 
-  take(frame, gw, gh) {
-    if (!this.held) {
-      Object.assign(this, { gw, gh, held: Uint8Array.from(frame), firm: Uint8Array.from(frame), inside: this.cellsOf(gw, gh), far: new Uint8Array(gw * gh) });
-      this.steps.push({ energy: 0, count: 0, cells: null });
-      return;
-    }
-    const { held, firm, inside, far } = this;
-    const size = gw * gh;
-    const half = gw >> 1;
-    const [u, v] = [size, size + half * (gh >> 1)];
-    far.fill(0);
-    for (let y = 0, i = 0; y < gh >> 1; y++) {
-      for (let x = 0; x < half; x++, i++) {
-        const by = Math.max(Math.abs(frame[u + i] - held[u + i]), Math.abs(frame[v + i] - held[v + i]));
-        if (by <= COLOR) continue;
-        held[u + i] = frame[u + i];
-        held[v + i] = frame[v + i];
-        for (const at of [2 * y * gw + 2 * x, (2 * y + 1) * gw + 2 * x]) far[at] = far[at + 1] = Math.min(255, CHANGED + by - COLOR);
-      }
-    }
-    const cols = new Float32Array(gw);
-    const rows = new Float32Array(gh);
-    let energy = 0;
-    let count = 0;
-    let touched = 0;
-    for (let y = 0, i = 0; y < gh; y++) {
-      for (let x = 0; x < gw; x++, i++) {
-        const now = Math.abs(frame[i] - held[i]);
-        const since = Math.abs(frame[i] - firm[i]);
-        if (now > TOUCHED) held[i] = frame[i];
-        if (since > CHANGED) firm[i] = frame[i];
-        const by = Math.max(far[i], since > CHANGED ? since : now > TOUCHED ? Math.min(CHANGED, now) : 0);
-        far[i] = by;
-        if (!by) continue;
-        if (by > CHANGED) {
-          cols[x] += by - TOUCHED;
-          rows[y] += by - TOUCHED;
-        }
-        if (inside && !inside[i]) {
-          far[i] = 0;
-          continue;
-        }
-        energy += by;
-        touched++;
-        if (by > CHANGED) count++;
-      }
-    }
-    // The cells touched and by how much, or where they are many those that changed,
-    // or where these are many too, as in a scene that moves, none of them.
-    const few = size / 16;
-    const least = touched <= few ? 1 : count <= few ? CHANGED + 1 : 256;
-    const cells = new Uint16Array(least === 1 ? touched : least === 256 ? 0 : count);
-    for (let i = 0, k = 0; k < cells.length; i++) if (far[i] >= least) cells[k++] = i;
-    this.steps.push({ energy, count, cells, by: Uint8Array.from(cells, (i) => far[i]), cols, rows });
+  begin(copy, gw, gh, fps) {
+    const cells = gw * gh;
+    const round = Math.round(ROUND * fps);
+    // The copies of the seconds before one and after it, each with what changed in
+    // it and by how much.
+    const ring = Array.from({ length: 2 * round + 2 }, () => ({ copy: new Uint8Array(copy.length), by: new Uint8Array(copy.length), found: [], many: false }));
+    Object.assign(this, { gw, gh, cells, round, ring, firm: Uint8Array.from(copy), last: new Int32Array(copy.length), most: Math.max(MOST_CELLS, MOST * cells), inside: this.insideOf(gw, gh) });
   }
 
-  cellsOf(gw, gh) {
+  insideOf(gw, gh) {
     if (!this.area) return null;
     const { x, y, w, h } = this.area;
     const out = new Uint8Array(gw * gh);
@@ -88,88 +91,157 @@ class Changes {
     return out;
   }
 
+  at(k) {
+    return this.ring[k % this.ring.length];
+  }
+
+  // The cells one value of a copy is of: its own, or the four of a color.
+  cellsOf(i) {
+    const { gw, cells } = this;
+    if (i < cells) return [i];
+    const color = (i - cells) % (cells / 4);
+    const first = 2 * Math.floor(color / (gw / 2)) * gw + 2 * (color % (gw / 2));
+    return [first, first + 1, first + gw, first + gw + 1];
+  }
+
+  take(copy, gw, gh, fps) {
+    if (!this.steps.length) this.begin(copy, gw, gh, fps);
+    const { cells, round, firm, last, inside } = this;
+    const k = this.steps.length;
+    const here = this.at(k);
+    here.copy.set(copy);
+    for (const { i } of here.found) here.by[i] = 0;
+    here.found = [];
+    const cols = new Float32Array(gw);
+    const rows = new Float32Array(gh);
+    const changed = [];
+    let energy = 0;
+    let count = 0;
+    for (let i = 0; i < copy.length; i++) {
+      const by = Math.abs(copy[i] - firm[i]);
+      if (by <= (i < cells ? CHANGED : COLOR)) continue;
+      const of = this.cellsOf(i);
+      for (const c of of) {
+        cols[c % gw] += by;
+        rows[Math.floor(c / gw)] += by;
+      }
+      if (inside && !of.some((c) => inside[c])) continue;
+      changed.push(i);
+      energy += by * of.length;
+      count += of.length;
+    }
+    here.many = count > this.most;
+    for (const i of changed) {
+      if (!here.many) {
+        const by = Math.abs(copy[i] - firm[i]);
+        here.by[i] = by;
+        // How far it is from every look it had in the seconds before.
+        let far = by;
+        for (let q = Math.max(0, k - round); q <= last[i]; q++) far = Math.min(far, Math.abs(copy[i] - this.at(q).copy[i]));
+        here.found.push({ i, by, far });
+      }
+      firm[i] = copy[i];
+      last[i] = k;
+    }
+    this.steps.push({ energy, cols, rows, news: 0 });
+    if (k >= round) this.steps[k - round].news = this.newsOf(k - round, false);
+  }
+
+  // How much the copy brings that is new, over what counts as a change. `late` has
+  // the recording end within the seconds after it.
+  newsOf(k, late) {
+    const { found, many } = this.at(k);
+    if (many) return Infinity;
+    const { cells, last } = this;
+    const at = new Map();
+    for (const { i, by, far } of found) {
+      const news = Math.max(0, (!late && last[i] === k ? by : far) - CHANGED);
+      for (const c of this.cellsOf(i)) {
+        const one = at.get(c) || at.set(c, { by: 0, color: 0, news: 0 }).get(c);
+        one.by = Math.max(one.by, by);
+        one.news = Math.max(one.news, news);
+        if (i >= cells) one.color = Math.max(one.color, by);
+      }
+    }
+    return touching(at.keys(), this.gw).reduce((sum, group) => {
+      const news = group.reduce((all, c) => all + at.get(c).news, 0);
+      return news && !this.counts(k, group, at, late) ? sum + news : sum;
+    }, 0);
+  }
+
+  // Whether the cell changed in one of these copies, or a color over it.
+  changedIn(c, from, to) {
+    const { gw, cells } = this;
+    const color = cells + (gw / 2) * Math.floor(c / gw / 2) + Math.floor((c % gw) / 2);
+    for (let q = from; q <= to; q++) {
+      const { by } = this.at(q);
+      if (by[c] || by[color] || by[color + cells / 4]) return true;
+    }
+    return false;
+  }
+
+  // Whether the cells of a group are of a number that counts: most of them changed
+  // in the seconds before too, and what changes there then and in those after, as
+  // far as the screen is the same, lies in one place. A letter typed where a caret
+  // blinked does not.
+  counts(k, group, at, late) {
+    if (group.some((c) => at.get(c).color > HUE)) return false;
+    const { gw, gh, round, steps } = this;
+    const side = Math.max(gw, gh) / 256;
+    const from = Math.max(1, k - round);
+    let to = Math.min(steps.length - 1, k + round);
+    for (let q = k + 1; q <= to; q++) if (this.at(q).many) [to, late] = [q - 1, true];
+    let box = boxRound(group, gw);
+    let before = [];
+    let after = [];
+    for (let room = 0; room !== roomOf(box); ) {
+      room = roomOf(box);
+      const [x0, y0, x1, y1] = box;
+      if (x1 - x0 + 1 > WIDE * side || y1 - y0 + 1 > HIGH * side) return false;
+      const near = [];
+      for (let y = Math.max(0, y0 - 1); y <= Math.min(gh - 1, y1 + 1); y++) for (let x = Math.max(0, x0 - NEAR); x <= Math.min(gw - 1, x1 + NEAR); x++) near.push(y * gw + x);
+      before = near.filter((c) => this.changedIn(c, from, k - 1));
+      after = near.filter((c) => this.changedIn(c, k + 1, to));
+      box = boxRound([...group, ...before, ...after], gw);
+    }
+    if (!before.length || !(after.length || late)) return false;
+    if (box[2] - box[0] + 1 > FLAT * (box[3] - box[1] + 1) + 2) return false;
+    if (after.length && shared(boxRound(before, gw), boxRound(after, gw)) < SAME) return false;
+    const again = new Set(before);
+    const by = (cells) => cells.reduce((sum, c) => sum + at.get(c).by, 0);
+    return by(group.filter((c) => again.has(c))) >= by(group) / 2;
+  }
+
   // The steps of a part, each with its time.
   within(times, { from, to }) {
-    return this.steps.map((s, i) => ({ ...s, t: times[i] })).filter((s, i) => i && s.t > from + 1e-6 && s.t < to + 1e-6);
+    const { steps, round } = this;
+    for (let k = Math.max(0, steps.length - round); k < steps.length; k++) steps[k].news = this.newsOf(k, true);
+    return steps.map((s, i) => ({ ...s, t: times[i] })).filter((s, i) => i && s.t > from + 1e-6 && s.t < to + 1e-6);
   }
 }
 
-// The stretches in which the recording waits: nothing changes, or no more than
-// small things that go round in their places, as a caret that blinks, a wheel
-// that turns, a clock or a counter. A cell goes round while it is touched again
-// and again, no two times further apart than AGAIN, for LONG in all. The first of
-// its changes there brought the thing and the last one is what it leaves, so those
-// two are no wait, and neither is one that changes once and stays, as what is
-// typed or ticked does.
-const AGAIN = 1.5;
-const LONG = 1.5;
-// The most of a picture's cells that change at once in a wait.
-const SMALL = 0.01;
-const SMALL_CELLS = 40;
-// A counter carries over to the cells beside it, up to BESIDE away, and goes on
-// where it was, for SETTLED before and after; a caret goes along with what is typed.
-const BESIDE = 3;
-const SETTLED = 1;
-// A cell or two of noise come up now and then in a phone's recording: what
-// happens within a second has to be this much in all.
+// The stretches in which the recording waits: no copy brings anything new. A cell or
+// two of noise come up now and then in a phone's recording, so what comes within
+// a second has to be ENOUGH in all. A picture that stands for less than a copy's
+// time is in none of them: `flashes` has the seconds of those that fill the screen.
 const LATELY = 1;
-const ENOUGH = 6;
+const ENOUGH = 10;
 // A wait ends a little before the copy that shows what ends it, which can have
 // begun right after the copy before.
 const BEFORE = 0.2;
 const WAIT_LEAST = 1;
-function waitsIn(steps, { from, to }, { gw, gh, fps }) {
-  // How each cell was touched, in rows of one touch after another: the steps a
-  // row goes from and to, and the first and last that changed the cell.
-  const rows = new Map();
-  for (const [k, s] of steps.entries()) {
-    for (const [n, i] of s.cells.entries()) {
-      const list = rows.get(i) || rows.set(i, []).get(i);
-      let row = list[list.length - 1];
-      if (!row || s.t - steps[row.to].t > AGAIN) list.push((row = { from: k, to: k, first: -1, last: -1 }));
-      row.to = k;
-      if (s.by[n] <= CHANGED) continue;
-      if (row.first < 0) row.first = k;
-      row.last = k;
-    }
-  }
-  const seen = new Map();
-  const rowAt = (i, k) => {
-    const list = rows.get(i);
-    let n = seen.get(i) || 0;
-    while (list[n].to < k) n++;
-    seen.set(i, n);
-    return list[n];
-  };
-  const most = Math.max(SMALL_CELLS, SMALL * gw * gh);
-  // How much a step brings, takes away or moves, over what counts as a change.
-  const happens = (s, k) => {
-    if (s.count > most) return Infinity;
-    const alone = [];
-    const round = [];
-    for (const [n, i] of s.cells.entries()) {
-      const row = rowAt(i, k);
-      const goes = steps[row.to].t - steps[row.from].t >= LONG;
-      const ends = (k === row.first && s.t - from > AGAIN) || (k === row.last && to - s.t > AGAIN);
-      if (!goes || ends) {
-        if (s.by[n] > CHANGED) alone.push([i, s.by[n]]);
-      } else if (s.t - steps[row.from].t >= SETTLED && steps[row.to].t - s.t >= SETTLED) round.push(i);
-    }
-    const beside = (a, b) => Math.abs((a % gw) - (b % gw)) <= BESIDE && Math.abs(Math.floor(a / gw) - Math.floor(b / gw)) <= BESIDE;
-    return alone.reduce((sum, [i, by]) => (round.some((other) => beside(i, other)) ? sum : sum + by - CHANGED), 0);
-  };
+function waitsIn(steps, { from, to }, { fps, flashes = [] }) {
   const out = [];
-  let begin = from;
   const before = 1 / fps + BEFORE;
+  let begin = from;
+  let lately = [];
   const ended = (t) => {
     if (t - begin >= WAIT_LEAST) out.push({ from: begin, to: t });
   };
-  let lately = [];
-  for (const [k, s] of steps.entries()) {
-    const much = s.count ? happens(s, k) : 0;
-    if (!much) continue;
-    lately = [...lately.filter((one) => s.t - one.t <= LATELY), { t: s.t, much }];
-    if (lately.reduce((sum, one) => sum + one.much, 0) < ENOUGH) continue;
+  const news = [...steps.filter((s) => s.news), ...flashes.filter((t) => t > from && t < to).map((t) => ({ t, news: Infinity }))].sort((a, b) => a.t - b.t);
+  for (const s of news) {
+    lately = [...lately.filter((one) => s.t - one.t <= LATELY), s];
+    if (lately.reduce((sum, one) => sum + one.news, 0) < ENOUGH) continue;
     ended(lately[0].t - before);
     begin = s.t;
     lately = [];

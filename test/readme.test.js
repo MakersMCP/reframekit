@@ -324,7 +324,11 @@ test("a video whose length nothing states, one whose sound goes on after its pic
   assert.deepEqual([made(longer).files[0].seconds, made(longer, { plan: true }).gif.lasts], [2.96, 2]);
   // From a second of its picture on, and up to one its sound alone reaches.
   assert.deepEqual([made(longer, { from: 0.5 }).files[0].seconds, made(longer, { from: 0.5, plan: true }).gif.lasts], [2.48, 1.5]);
-  assert.deepEqual([made(longer, { from: 1, to: 4 }).files[0].seconds, made(longer, { from: 1, to: 4, plan: true }).gif.lasts], [1.96, 1]);
+  const reaching = made(longer, { from: 1, to: 4, plan: true });
+  assert.deepEqual([made(longer, { from: 1, to: 4 }).files[0].seconds, reaching.gif.lasts], [1.96, 1]);
+  // That the picture ends before the file does is told, of a part that reaches past it too.
+  for (const { notes } of [made(longer, { plan: true }), reaching]) assert.match(notes.join(" "), /The last frame of sound-longer\.mp4 is at 1\.96 s, though the file states 5\.\d\d s: there is no picture after it\./);
+  assert.doesNotMatch(made(piped, { from: 0.5, plan: true }).notes.join(" "), /The last frame of/);
   // A GIF made elsewhere, to make it smaller.
   const gif = path.join(dir, "older.gif");
   ffmpeg(["-i", plain, "-vf", "fps=10", gif]);
@@ -376,8 +380,11 @@ test("a recording that holds less than it states is told of by what it holds, an
   assert.ok(gif.whole > 5.5 && gif.whole < 6.3, String(gif.whole));
   assert.ok(Math.abs(f.seconds - gif.lasts) <= 1, `${f.seconds} and ${gif.lasts}`);
   assert.ok(gif.stills.length === 1 && Math.abs(gif.stills[0].to - gif.whole) < 0.01, JSON.stringify(gif.stills));
-  assert.match(notes.join(" "), /The last frame of cut\.mkv is at \d\.\d\d s, though the file states 10\.\d\d s, so the GIF ends there\./);
+  assert.match(notes.join(" "), /The last frame of cut\.mkv is at \d\.\d\d s, though the file states 10\.\d\d s: there is no picture after it\./);
   assert.match(text(), /The last frame of cut\.mkv/);
+  // So is a part of it that reaches past that, and none that ends before.
+  const says = /The last frame of cut\.mkv is at \d\.\d\d s, though the file states 10\.\d\d s: there is no picture after it\./;
+  for (const [more, found] of [[{ from: 1 }, true], [{ from: 1, to: 9 }, true], [{ from: 1, to: 4 }, false]]) assert.equal(says.test(made(cut, { ...more, plan: true }).notes.join(" ")), found, JSON.stringify(more));
   // The whole one says nothing of the kind.
   assert.deepEqual(made(whole, { plan: true }).notes, []);
 });
@@ -387,6 +394,14 @@ test("the GIF's clock and the video's agree on both sides of what is left out", 
   assert.deepEqual([1, 2.96, 3, 4, 5, 5.5, 6, 6.5, 8].map((t) => Math.round(100 * on(t)) / 100), [0, 1.96, 2, 2, 2, 2.5, 3, 3, 4.5]);
   // The picture that stands at 2 s is the first one behind the gap, as the one at 3 s of the video is left out.
   assert.deepEqual([0, 1.96, 2, 2.5, 3, 4.5].map((s) => Math.round(100 * back(s)) / 100), [1, 2.96, 5, 5.5, 6.5, 8]);
+});
+
+test("the seconds sheet.png gives are those of the video's frames its pictures show, behind thirty stretches left out at five frames a second too", () => {
+  const film = paintedVideo(path.join(dir, "many.mp4"), { rate: "10", n: 400, paint: numbered });
+  const skip = range(0, 30).map((k) => `${(1 + 1.2 * k).toFixed(2)}-${(1.37 + 1.2 * k).toFixed(2)}`).join(",");
+  const { gif, file } = made(film, { fps: 5, skip }, "thirty");
+  const shown = new Set(numbersShown(file, 20));
+  assert.ok(gif.moments.length > 15 && gif.moments.every((t) => Math.abs(10 * t - Math.round(10 * t)) < 0.02 && shown.has(Math.round(10 * t))), `${gif.moments} of ${[...shown]}`);
 });
 
 test("sheet.png and look.png of a finished GIF show its own pictures, in their colors", () => {
@@ -425,4 +440,47 @@ test("FORMATS.md says how to change the GIF, and that another part goes into a f
   };
   assert.match(text({ out: "mine" }, "mine"), /A GIF of another part goes into a folder of its own, another "out"\./);
   assert.doesNotMatch(text({}, "reframekit-gif-twoshots-0s-1s"), /another "out"/);
+});
+
+test("a GIF that ends where another screen begins shows none of it and names what is in it alone, by the video's own seconds", () => {
+  const fill = (y, x, r, w, h, v) => { for (let q = r; q < r + h; q++) y.fill(v, q * 320 + x, q * 320 + x + w); };
+  // The first ends at 67.7 s, a minute in all once the wait from 20 to 30 s is a
+  // second long: a box that goes on to the right at its top left. On the second,
+  // which waits too, one goes on at its bottom right.
+  const film = paintedVideo(path.join(dir, "two-screens.mp4"), { rate: "10", n: 850, paint: (i, y) => {
+    const s = Math.floor(i / 10);
+    y.fill(i < 677 ? 60 : 180);
+    if (i < 677) fill(y, 10 + 2 * (s < 20 ? s : s < 30 ? 20 : s - 9), 20, 24, 24, 200);
+    else if (s >= 79 || s < 71) fill(y, 200 + 6 * (s % 10), 100, 24, 24, 40);
+  } });
+  const waits = ({ gif }) => gif.stills.map((w) => [Math.round(w.from), Math.round(w.to)]);
+  const plan = made(film, { waits: 1, plan: true });
+  assert.deepEqual(waits(plan), [[20, 30], [71, 79]]);
+  const minute = made(film, { waits: 1 });
+  assert.deepEqual(waits(minute), [[20, 30]]);
+  assert.deepEqual([minute.gif.ends.at, minute.gif.ends.before], [67.6, 67.7]);
+  assert.match(minute.text(), /It ends at 67\.60 s of the video, where another screen begins at 67\.70 s:/);
+  assert.deepEqual(minute.gif.changes, [8, 18, 144, 28]);
+  // At 20 frames a second a place stands before the frame it shows.
+  const short = paintedVideo(path.join(dir, "ends-between.mp4"), { rate: "25", n: 350, paint: (i, y) => {
+    y.fill(i < 228 ? 60 : 180);
+    fill(y, 10 + 4 * Math.floor(i / 10), 20, 24, 24, 120);
+  } });
+  const ten = made(short, { seconds: 10, fps: 20 });
+  assert.equal(ten.gif.ends.at, 9.12);
+  const shown = shownBy(ten.file, { delay: 5, width: 320, height: 180 }).map((px) => px[3 * (170 * 320 + 5)]);
+  assert.ok(shown.length > 180 && Math.max(...shown) < 70, `${shown.length} pictures, up to ${Math.max(...shown)}`);
+  assert.ok(ten.gif.changes[3] < 60, `the box of what changes in it: ${ten.gif.changes}`);
+});
+
+test("the pictures of sheet.png are of what the GIF shows, whatever happens in a stretch that --skip leaves out", () => {
+  // A box goes on each half second. From 10 to 30 s the whole screen changes with it.
+  const film = paintedVideo(path.join(dir, "busy-middle.mp4"), { rate: "10", n: 400, paint: (i, y) => {
+    const s = Math.floor(i / 5);
+    const busy = i >= 100 && i < 300;
+    y.fill(busy ? 60 + 60 * (s % 3) : 60);
+    for (let r = 20; r < 44; r++) y.fill(230, r * 320 + 10 + 3 * s, r * 320 + 34 + 3 * s);
+  } });
+  const { gif } = made(film, { skip: "10-30" });
+  assert.ok(gif.moments.length > 15, JSON.stringify(gif.moments));
 });
