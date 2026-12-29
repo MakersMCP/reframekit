@@ -548,6 +548,31 @@ test("a sound whose loudness range measures 0 LU is set by one gain change like 
   }
 });
 
+// Where loudnorm works dynamically it leaves what follows digital silence as
+// loud as it comes and raises it by half a dB a second from there: a quiet talk
+// that began 4 seconds into a recording came out 10 LU too quiet.
+test("quiet sound with sharp peaks that begins 4 seconds into a recording comes out at -14 LUFS too, as loud in its first seconds as in its last", () => {
+  const file = path.join(dir, "late-clicks.mkv");
+  const film = ["-f", "lavfi", "-i", "testsrc2=s=320x180:r=25:d=16"];
+  const hiss = ["-itsoffset", "4", "-f", "lavfi", "-i", "anoisesrc=d=12:c=pink:r=48000:a=0.03", "-itsoffset", "4", "-f", "lavfi", "-i", "aevalsrc='if(lt(mod(t,2),0.003),0.35,0)':s=48000:d=12"];
+  ffmpeg([...film, ...hiss, "-filter_complex", "[1][2]amix=inputs=2:normalize=0,aformat=channel_layouts=stereo[a]", "-map", "0:v", "-map", "[a]", ...ENCODE, ...SOUND, file]);
+  const out = outDir("late-clicks");
+  const run = cli([file, "--for", "180x320", "--out", out, "--json"]);
+  assert.equal(run.status, 0, run.stderr);
+  const f = JSON.parse(run.stdout).files[0];
+  assert.equal(f.normalization, "dynamic");
+  assert.ok(Math.abs(f.lufs + 14) <= 0.5, `${f.lufs} LUFS`);
+  assert.ok(f.truePeak <= -1, `true peak ${f.truePeak}`);
+  const part = (from, to) => {
+    const cut = path.join(dir, `late-clicks-${from}.wav`);
+    ffmpeg(["-i", path.join(out, "180x320.mp4"), "-vn", "-af", `atrim=${from}:${to}`, "-c:a", "pcm_s16le", cut]);
+    return loudness(cut).integrated;
+  };
+  const [first, last] = [part(4.5, 7.5), part(12.5, 15.5)];
+  // loudnorm goes on raising it until its meter's 3 seconds are full.
+  assert.ok(Math.abs(first - last) <= 2.5, `${first} LUFS in its first seconds, ${last} in its last`);
+});
+
 test("sound that measures louder than 0 LUFS, as a square wave at full scale does, is set to -14 LUFS like any other", () => {
   const file = path.join(dir, "square-wave.mov");
   const wave = "if(lt(mod(t*440\\,1)\\,0.5)\\,0.99\\,-0.99)";

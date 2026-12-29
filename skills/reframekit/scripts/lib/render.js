@@ -614,41 +614,33 @@ async function loudnessOf(file, work, what = path.basename(file), info = { file,
 // What loudnorm's second pass is given for sound that measured
 // `measured`, held under `ceiling` dBTP and asked for `aim` LUFS: the
 // target (`target`, `ceiling`, `lra`, the range it keeps), and the
-// measurement, `i`, `tp`, `thresh`, after the sound is turned down by
-// `down` dB. loudnorm takes a measured loudness and gate of 0 at most, so
-// sound measured louder, as a square wave at full scale is, is turned
-// down first to -1 LUFS, and its measurement with it. It takes a loudness range
-// of 0 LU, as a hum's, a tone's or one short sound's is, for one nobody
-// measured, and then sets the sound dynamically, which left a tone late in a
-// recording 8 LU too quiet: `range` is 0.1 LU at least. null for sound too quiet
-// to set, under -70 LUFS.
+// measurement, `i`, `tp`, `thresh`, `range`, once the sound is raised by
+// `gain` dB (turned down by one under 0). null for sound too quiet to set,
+// under -70 LUFS.
+//
+// `why` is why loudnorm sets a sound dynamically rather than with one gain, as
+// its own code decides, 4.4 and 9 alike: "peaks" when one gain would put the
+// true peak over the ceiling, "wide" when the loudness range is wider than the
+// most it keeps, which is 20 LU here, else null. Such a sound comes to loudnorm
+// raised to its target already: what follows digital silence loudnorm leaves as
+// loud as it comes, to raise it by half a dB a second from there, so a quiet
+// talk that began 4 seconds into a recording came out 20 LU too quiet and was
+// not up to its target 40 seconds on.
+//
+// For the rest loudnorm takes a loudness and a gate under 0 alone, so sound
+// measured louder, as a square wave at full scale is, is turned down first to
+// -1 LUFS; and it takes a range of 0 LU, as a hum's, a tone's or one short
+// sound's is, for one nobody measured, so `range` is 0.1 LU at least.
 function loudnormInput(measured, ceiling, aim) {
   if (!measured || !Number.isFinite(measured.i) || !(measured.i > -70)) return null;
-  const down = Math.max(0, measured.i > 0 ? measured.i + 1 : 0, measured.thresh > 0 ? measured.thresh + 1 : 0);
-  return {
-    down,
-    target: Math.round(aim * 10) / 10,
-    ceiling: Number(ceiling.toFixed(1)),
-    lra: Math.min(20, Math.max(7, Math.ceil(measured.lra + 1))),
-    i: Math.round((measured.i - down) * 100) / 100,
-    tp: Number.isFinite(measured.tp) ? Math.round((measured.tp - down) * 100) / 100 : -99,
-    thresh: Math.round((measured.thresh - down) * 100) / 100,
-    range: Math.max(0.1, measured.lra),
-  };
-}
-
-// Why loudnorm sets a sound dynamically rather than with one gain, from
-// what it is given (loudnormInput()), as ffmpeg's loudnorm decides, 4.4
-// and 8 alike: "peaks" when one gain would put the true peak over the
-// ceiling, "wide" when the range is wider than the most it keeps, which is
-// 20 LU here; null for another reason, as a loudness measured at 0 LUFS
-// exactly, or none.
-function dynamicWhy(measured, ceiling, aim) {
-  const n = loudnormInput(measured, ceiling, aim);
-  if (!n) return null;
-  if (n.tp + (n.target - n.i) > n.ceiling) return "peaks";
-  if (measured.lra > n.lra) return "wide";
-  return null;
+  const hundredth = (x) => Math.round(x * 100) / 100;
+  const target = Math.round(aim * 10) / 10;
+  const top = Number(ceiling.toFixed(1));
+  const lra = Math.min(20, Math.max(7, Math.ceil(measured.lra + 1)));
+  const toTarget = target - measured.i;
+  const why = Number.isFinite(measured.tp) && hundredth(measured.tp + toTarget) > top ? "peaks" : measured.lra > lra ? "wide" : null;
+  const gain = hundredth(why ? toTarget : -Math.max(0, ...[measured.i, measured.thresh].map((x) => (x >= 0 ? x + 1 : 0))));
+  return { why, gain, target, ceiling: top, lra, range: Math.max(0.1, measured.lra), i: hundredth(measured.i + gain), tp: Number.isFinite(measured.tp) ? hundredth(measured.tp + gain) : -99, thresh: hundredth(measured.thresh + gain) };
 }
 
 // The sound's filter graph, ending in [a], or null. `ceiling` is the true
@@ -666,7 +658,7 @@ function audioGraph(job, ctx, measured, ceiling = -2, aim = ctx.lufs) {
   chain.push("aresample=first_pts=0", "aformat=channel_layouts=stereo");
   const n = loudnormInput(measured, ceiling, aim);
   if (n) {
-    if (n.down > 0) chain.push(`volume=${(-n.down).toFixed(2)}dB`);
+    if (n.gain) chain.push(`volume=${n.gain.toFixed(2)}dB`);
     chain.push(`loudnorm=I=${n.target}:TP=${ceiling.toFixed(1)}:LRA=${n.lra}:measured_I=${n.i}:measured_TP=${n.tp}:measured_LRA=${n.range}:measured_thresh=${n.thresh}:offset=${Number.isFinite(measured.offset) ? measured.offset : 0}:linear=true:print_format=json`);
   }
   // The AAC encoder starts with 1024 samples of its own (priming), which
@@ -768,12 +760,13 @@ async function encodeSound(job, ctx) {
     const r = await mustRun(["-nostats", "-loglevel", "info", ...openSound(info), "-filter_complex", graph, ...encoded, name], `Setting the sound of ${job.file}`, { cwd: work, wrote: path.join(work, name) });
     // loudnorm says how it went at the end of what it printed, in a pass
     // that has it: sound too quiet to set goes without it (audioGraph()).
-    const m = loudnormInput(job.measured, ceiling, aim) && /"normalization_type"\s*:\s*"(\w+)"/.exec(saidBy("loudnorm", r.stderr));
+    const n = loudnormInput(job.measured, ceiling, aim);
+    const m = n && /"normalization_type"\s*:\s*"(\w+)"/.exec(saidBy("loudnorm", r.stderr));
     const normalization = m ? m[1] : null;
     const loudness = await loudnessOf(path.join(work, name), work, job.file);
     const t = { name, normalization, loudness, ceiling, aim, tries: attempt };
     tries.push(t);
-    if (normalization === "dynamic") t.why = dynamicWhy(job.measured, ceiling, aim);
+    if (normalization === "dynamic") t.why = n.why;
     if (!loud || loudness.truePeak === null || loudness.integrated === null) break;
     if (loudness.truePeak > -1 && ceiling > -9) {
       const next = Math.max(-9, ceiling - (loudness.truePeak + 1) - 0.3);
@@ -1032,4 +1025,4 @@ function jobsFor(places, ctx, before = 0) {
   return jobs;
 }
 
-module.exports = { outputRate, rateText, rateValue, rateFor, byRate, trimFor, fitSize, nudgeOf, roomForLast, shownTimes, cropCommands, fineCrops, padExpression, videoGraph, audioGraph, loudnormInput, dynamicWhy, measureLoudness, loudnessOf, encodeSound, sizeLimit, encodeJob, jobsFor, windowOf, bytesText };
+module.exports = { outputRate, rateText, rateValue, rateFor, byRate, trimFor, fitSize, nudgeOf, roomForLast, shownTimes, cropCommands, fineCrops, padExpression, videoGraph, audioGraph, loudnormInput, measureLoudness, loudnessOf, encodeSound, sizeLimit, encodeJob, jobsFor, windowOf, bytesText };

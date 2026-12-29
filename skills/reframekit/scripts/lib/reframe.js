@@ -1109,7 +1109,7 @@ async function reframed(video, options) {
     }
     const files = [];
     // Why loudnorm set each file's sound dynamically, when it did, and its
-    // first try, from what the run measured (render.js dynamicWhy()), for
+    // first try, from what the run measured (render.js loudnormInput()), for
     // FORMATS.md, with the loudness range measured: kept out of
     // formats.json.
     const loudnorm = {};

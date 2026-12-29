@@ -185,7 +185,7 @@ const paramsLine = (object) =>
 const runWith = (program) => `${program} --params-once <that file>`;
 
 // Why loudnorm worked dynamically on a sound, as the run found it
-// (render.js dynamicWhy()), in the words that follow "as it does on".
+// (render.js loudnormInput()), in the words that follow "as it does on".
 const DYNAMIC = {
   peaks: "sound whose sharp peaks stand far over its loudness",
   wide: "a sound whose loudness range measures more than 20 LU",
