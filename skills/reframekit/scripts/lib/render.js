@@ -208,10 +208,11 @@ const lastPlaceEnds = (ctx) => (Math.round((ctx.info.last + nudgeIn(ctx)) * rate
 // can end with the very frame that shows the finished page. That one gets its
 // place, though the file is a part of a place longer for it, but not where that
 // takes it over one of the lengths in `limits`. A part has its room already
-// (part.js zeroOf()).
-function roomForLast(ctx, limits = []) {
+// (part.js zeroOf()), but where the video runs faster than the files: they leave
+// frames out all through, and with `always` never the last one.
+function roomForLast(ctx, limits = [], always = false) {
   const { info } = ctx;
-  if (info.last === undefined || info.cut) return ctx;
+  if (info.last === undefined || (info.cut && !always)) return ctx;
   const needs = lastPlaceEnds(ctx);
   if (needs <= info.duration + 0.0005 || limits.some((most) => info.duration <= most + 0.0005 && needs > most + 0.0005)) return ctx;
   return { ...ctx, info: { ...info, duration: needs } };

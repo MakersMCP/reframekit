@@ -254,6 +254,15 @@ const ROUND = [[2, 0], [4, 1], [5, 3], [4, 5], [2, 6], [0, 5], [-1, 3], [0, 1]];
 const wheel = (t, cell, x, y) => { const [dx, dy] = ROUND[Math.round(10 * t) % 8]; cell(x + 1 + dx, y + dy, 2, 2, 200); };
 const LETTERS = "#.##.#..###.#.#...##.####..#.#..##.#...#.###..#.##..#...#.##.#.####.##..#..#.#.";
 const caret = (t, cell, x, y) => { if (Math.floor(2 * t + 1e-6) % 2 === 0) cell(x, y, 2, 6, 210); };
+const count = (cell, x, y, n) => {
+  [[1, 0, 3, 1], [0, 1, 1, 3], [4, 1, 1, 3], [1, 4, 3, 1], [0, 5, 1, 3], [4, 5, 1, 3], [1, 8, 3, 1]].forEach(([dx, dy, w, h], bit) => { if (DIGITS[n] & (1 << bit)) cell(x + dx, y + dy, w, h, 190); });
+};
+// The same in figures so small that a cell is the mean of a part of one.
+const small = (cell, x, y, n) => [...String(n)].forEach((one, k) => [53, 29, 71, 37, 17, 83].forEach((by, i) => cell(x + 2 * k + (i % 2), y + Math.floor(i / 2), 1, 1, 80 + ((one * by) % 110))));
+// How many of these seconds have come.
+const come = (times, t) => times.filter((at) => t >= at - 1e-6).length;
+// So many seconds after 2, each so long after the one before.
+const after = (...gaps) => gaps.reduce((times, gap) => [...times, times.at(-1) + gap], [2]);
 
 test("what comes on the screen and stays, or takes another place, is on show with --waits 1, however small it is and whatever goes round beside it", () => {
   const scenes = {
@@ -288,9 +297,34 @@ test("what comes on the screen and stays, or takes another place, is on show wit
       for (let k = 0; k < n; k++) cell(20 + 5 * k, 40, 3, 6, 200);
       caret(t, cell, 20 + 5 * n, 40);
     }],
+    // Small ones, and a caret that stands.
+    "a small letter a second": [12, (t) => come([2, 3, 4, 5, 6, 7, 8], t), (t, cell) => {
+      const n = come([2, 3, 4, 5, 6, 7, 8], t);
+      for (let k = 0; k < n; k++) cell(20 + k, 40, 1, 3, 150 + 20 * (k % 3));
+      cell(20 + n, 39, 1, 5, 210);
+    }],
+    "a soft knob that slides slowly": [10, (t) => Math.floor(1.7 * Math.max(0, Math.min(6, t - 2))), (t, cell) => {
+      const at = 40.5 + 1.7 * Math.max(0, Math.min(6, t - 2));
+      for (let x = 40; x < 62; x++) cell(x, 69, 1, 8, Math.round(60 + 160 * Math.max(0, Math.min(1, (x - at) / 3, (at + 8 - x) / 3))));
+    }],
     "a knob that moves a cell at a time": [10, (t) => Math.round(2 * Math.max(0, Math.min(6, t - 2))), (t, cell) => {
       cell(30, 72, 100, 2, 110);
       cell(40 + Math.round(2 * Math.max(0, Math.min(6, t - 2))), 69, 4, 8, 220);
+    }],
+    // What a button counts up, one press after the other.
+    ...Object.fromEntries([[0.8, 0.8, 0.8, 0.8, 0.8, 0.8, 0.8], [1.3, 1.3, 1.3, 1.3, 1.3], [2.1, 2.1, 2.1, 2.1, 2.1], [2.8, 2.8, 2.8, 2.8]].map((gaps) => [`a number pressed up each ${gaps[0]} s`, [4 + after(...gaps).at(-1), (t) => come(after(...gaps), t), (t, cell) => small(cell, 60, 60, come(after(...gaps), t)), gaps[0] > 2 ? [10, 5, 2.5] : [10, 5]]])),
+    "a number pressed up beside a wheel": [16, (t) => come(after(2.1, 2.1, 2.1, 2.1), t), (t, cell) => {
+      wheel(t, cell, 52, 60);
+      count(cell, 60, 60, come(after(2.1, 2.1, 2.1, 2.1), t));
+    }],
+    "three presses a second apart between two screens": [12, (t) => come([3.4, 4, 5, 6, 6.7], t), (t, cell) => {
+      if (t < 3.4 || t >= 6.7) cell(100, 20, 100, 60, 150);
+      small(cell, 60, 60, come([4, 5, 6], t));
+    }],
+    "a wheel that gives way to a tick for two seconds": [12, (t) => come([4, 6.1], t), (t, cell) => {
+      if (t < 4) return wheel(t, cell, 60, 60);
+      if (t < 6.1) [[60, 63], [62, 65], [64, 62], [66, 60]].forEach(([x, y]) => cell(x, y, 2, 2, 200));
+      return null;
     }],
     "a line that says something else each second": [10, (t) => Math.floor(t + 1e-6), (t, cell) => {
       const n = Math.floor(t + 1e-6);
@@ -301,7 +335,10 @@ test("what comes on the screen and stays, or takes another place, is on show wit
       color(100, 60, 8, 8, u, v);
     }],
   };
-  for (const [name, [seconds, state, paint]] of Object.entries(scenes)) for (const fps of [10, 5]) {
+  // As often as once a second, but at times of their own.
+  const own = after(0.8, 1.3, 1.1, 0.7, 1.2, 0.9, 1.3, 0.8);
+  scenes["a number pressed up at uneven times"] = [16, (t) => come(own, t), (t, cell) => count(cell, 60, 60, come(own, t)), [10]];
+  for (const [name, [seconds, state, paint, rates = [10, 5]]] of Object.entries(scenes)) for (const fps of rates) {
     const gone = passedOf(waitsOf(seconds, paint, fps).map(([from, to]) => ({ from, to })), 1, [], seconds);
     const at = range(0, 10 * seconds).map((k) => k / 10);
     const shown = new Set(at.filter((t) => !gone.some((p) => t >= p.from && t < p.to)).map(state));
@@ -310,9 +347,6 @@ test("what comes on the screen and stays, or takes another place, is on show wit
 });
 
 test("what goes round and a number that counts end no wait, but for the first round and the first step of theirs", () => {
-  const count = (cell, x, y, n) => {
-    [[1, 0, 3, 1], [0, 1, 1, 3], [4, 1, 1, 3], [1, 4, 3, 1], [0, 5, 1, 3], [4, 5, 1, 3], [1, 8, 3, 1]].forEach(([dx, dy, w, h], bit) => { if (DIGITS[n] & (1 << bit)) cell(x + dx, y + dy, w, h, 190); });
-  };
   for (const [name, paint, begins] of [
     ["nothing", () => {}, 0],
     ["a caret", (t, cell) => caret(t, cell, 40, 40), 0.5],
@@ -325,15 +359,54 @@ test("what goes round and a number that counts end no wait, but for the first ro
     const all = waits.reduce((sum, [from, to]) => sum + to - from, 0);
     assert.ok(waits.length && waits[0][0] <= begins + 0.11 && waits.at(-1)[1] === 9 && all >= 9 - begins - 1.2, `${name}: ${JSON.stringify(waits)}`);
   }
+  for (const [name, seconds, paint, wanted, rates = [10, 5]] of [
+    // Wider from ten on, and with another ten from twenty on. What stands behind the
+    // number moves by as much as one figure is wider than another.
+    ["seconds and their s", 24, (t, cell) => {
+      const n = Math.floor(t + 1e-6);
+      small(cell, 60, 60, n);
+      cell(60 + 2 * String(n).length, 60, 2, 3, 150 + 20 * (n % 2));
+    }, [[1, 24]]],
+    ["seconds from 290 on, whose three figures change at 300", 20, (t, cell) => small(cell, 60, 60, 290 + Math.floor(t + 1e-6)), [[1, 20]]],
+    // Of which the step at 6 cannot be seen.
+    ["seconds two of which look alike", 12, (t, cell) => small(cell, 60, 60, Math.floor(t + 1e-6) === 6 ? 5 : Math.floor(t + 1e-6) % 10), [[1, 12]]],
+    ["seconds that come a copy late every other time", 12, (t, cell) => small(cell, 60, 60, 10 + come(range(1, 12).map((n) => n + (n % 2) / 10), t)), [[1.1, 12]], [10]],
+    ["seconds on two pages, one after the other", 14, (t, cell) => {
+      if (t > 6.35) cell(100, 20, 100, 60, 150);
+      small(cell, t > 6.35 ? 30 : 60, 60, 10 + Math.floor(t + 1e-6));
+    }, [[1, 6.1], [7, 14]]],
+    ["seconds and a word that comes beside them right on a step", 12, (t, cell) => {
+      small(cell, 60, 60, 10 + Math.floor(t + 1e-6));
+      if (t > 5.95) cell(65, 60, 40, 3, 150);
+    }, [[1, 5.7], [6, 12]]],
+    // Under two lines that come at 5.4 and 13.2 s and move it down.
+    ["seconds beside a wheel under lines that come", 20, (t, cell) => {
+      const lines = come([5.4, 13.2], t);
+      for (let k = 0; k < lines; k++) cell(20, 20 + 8 * k, 60, 3, 150);
+      wheel(t, cell, 20, 20 + 8 * lines);
+      small(cell, 32, 20 + 8 * lines, 20 + Math.floor(t + 1e-6));
+    }, [[1, 4.4], [6.1, 12.2], [14, 20]], [10]],
+    // Two cells of which a coder draws anew by a few levels right before a step.
+    ["seconds drawn anew", 10, (t, cell) => {
+      const n = Math.floor(t + 1e-6);
+      count(cell, 60, 60, n);
+      if (t > 6.75) cell(60, 61, 1, 2, DIGITS[n] & 2 ? 199 : 69);
+    }, [[1, 10]]],
+    // Which is no number that runs from its first quick step on.
+    ["a number pressed up at 2, 4.2 and 4.6 s", 8, (t, cell) => small(cell, 60, 60, come([2, 4.2, 4.6], t)), [[0, 1.7], [2, 3.9], [4.6, 8]]],
+  ]) for (const fps of rates) near(waitsOf(seconds, paint, fps), wanted, `${name}, ${fps} copies a second`);
   // What comes up a little way off is not of the number, whose next steps are.
-  const beside = waitsOf(9, (t, cell) => {
-    cell(20, 30, 8, 10, 60 + 12 * Math.floor(1.25 * t + 1e-6));
-    if (t > 2.95) cell(32, 32, 9, 5, 190);
-  });
-  assert.deepEqual(beside, [[0.8, 2.7], [3, 9]]);
-  // What is wider or higher than a number, or no more than a line, can be anything.
-  const box = (w, h) => waitsOf(9, (t, cell) => cell(20, 30, w, h, 60 + 12 * Math.floor(1.25 * t + 1e-6)));
-  assert.deepEqual([box(20, 12), box(24, 10), box(14, 14), box(18, 2)], [[[0.8, 9]], [], [], []]);
+  const step = (t, cell, w, h, rate) => cell(20, 30, w, h, 60 + 12 * (Math.floor(rate * t + 1e-6) % 12));
+  for (const rate of [1, 2]) {
+    const beside = waitsOf(9, (t, cell) => {
+      step(t, cell, 8, 10, rate);
+      if (t > 3.35) cell(32, 32, 9, 5, 190);
+    });
+    assert.deepEqual(beside, [[1 / rate, 3.1], [3.4, 9]]);
+    // What is wider or higher than a number, or no more than a line, can be anything.
+    const box = (w, h) => waitsOf(8.5, (t, cell) => step(t, cell, w, h, rate));
+    assert.deepEqual([box(20, 12), box(24, 10), box(14, 14), box(18, 2)], [[[1 / rate, 8.5]], [], [], []]);
+  }
 });
 
 test("a cell or two of noise and a color drawn anew end no wait, pale signs and thin letters do", () => {

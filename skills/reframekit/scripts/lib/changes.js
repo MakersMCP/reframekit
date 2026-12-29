@@ -16,17 +16,23 @@ const MOST = 0.01;
 const MOST_CELLS = 40;
 // What a small change is, the seconds before it and after it tell.
 const ROUND = 2.5;
-// A number that counts, a clock's or a percentage, is a box of so many cells of a
-// copy 256 wide or high, no wider than FLAT times its height, in one place: what
-// changes there before and after lies in boxes that share SAME of their room. What
-// is next to it, up to NEAR away, belongs to it, and a field that takes another
-// color, by more than HUE, is no number.
+// A number that goes on by itself is a box of so many cells of a copy 256 wide or
+// high, no wider than FLAT times its height. What is next to it, up to NEAR away,
+// belongs to it, and a field that takes another color, by more than HUE, is no
+// number. Two boxes are in one place where they share SAME of their room.
 const WIDE = 20;
 const HIGH = 12;
 const FLAT = 2.5;
 const NEAR = 2;
 const SAME = 0.5;
 const HUE = 30;
+// It runs, as a percentage does, with a change there within SOON before and after
+// each, or it has a step a second, as a clock does: in the SPAN seconds before one
+// and after it at least BEATS whole seconds, and HITS of them with a step.
+const SOON = 0.6;
+const SPAN = 5;
+const BEATS = 4;
+const HITS = 0.75;
 
 // The box round some cells, as its first and last columns and rows.
 const boxRound = (cells, gw) => {
@@ -43,6 +49,9 @@ const shared = (a, b) => {
   const both = roomOf([Math.max(a[0], b[0]), Math.max(a[1], b[1]), Math.min(a[2], b[2]), Math.min(a[3], b[3])]);
   return both / (roomOf(a) + roomOf(b) - both);
 };
+// The share of the narrower one's columns the other has too: a number that goes
+// from 9 to 10 is wider from then on.
+const alongside = (a, b) => Math.max(0, Math.min(a[2], b[2]) - Math.max(a[0], b[0]) + 1) / (Math.min(a[2] - a[0], b[2] - b[0]) + 1);
 // Cells in groups that touch.
 function touching(cells, gw) {
   const left = new Set(cells);
@@ -67,8 +76,8 @@ function touching(cells, gw) {
 // The news of a copy is what it brings that was not there before. A caret that
 // blinks and a wheel that turns bring looks their places had in the seconds before,
 // and are none. What was never there is, and so is a change after which the place
-// rests: a wheel that stops, or gives way to a tick. A number that counts is let
-// through (counts()). So whatever else is left out of a wait was on show before.
+// rests: a wheel that stops, or gives way to a tick. A number that goes on by itself
+// is let through (goesOn()). So whatever else is left out of a wait was on show before.
 class Changes {
   constructor(area = null) {
     Object.assign(this, { area, steps: [] });
@@ -77,10 +86,11 @@ class Changes {
   begin(copy, gw, gh, fps) {
     const cells = gw * gh;
     const round = Math.round(ROUND * fps);
+    const span = Math.round(SPAN * fps);
     // The copies of the seconds before one and after it, each with what changed in
-    // it and by how much.
-    const ring = Array.from({ length: 2 * round + 2 }, () => ({ copy: new Uint8Array(copy.length), by: new Uint8Array(copy.length), found: [], many: false }));
-    Object.assign(this, { gw, gh, cells, round, ring, firm: Uint8Array.from(copy), last: new Int32Array(copy.length), most: Math.max(MOST_CELLS, MOST * cells), inside: this.insideOf(gw, gh) });
+    // it, by how much in every cell, and with what is new of that.
+    const ring = Array.from({ length: 2 * span + 2 }, () => ({ copy: new Uint8Array(copy.length), by: new Uint8Array(cells), found: [], many: false, news: null }));
+    Object.assign(this, { fps, gw, gh, cells, round, span, ring, firm: Uint8Array.from(copy), last: new Int32Array(copy.length), most: Math.max(MOST_CELLS, MOST * cells), inside: this.insideOf(gw, gh) });
   }
 
   insideOf(gw, gh) {
@@ -106,12 +116,12 @@ class Changes {
 
   take(copy, gw, gh, fps) {
     if (!this.steps.length) this.begin(copy, gw, gh, fps);
-    const { cells, round, firm, last, inside } = this;
+    const { cells, round, span, firm, last, inside } = this;
     const k = this.steps.length;
     const here = this.at(k);
     here.copy.set(copy);
-    for (const { i } of here.found) here.by[i] = 0;
-    here.found = [];
+    here.by.fill(0);
+    Object.assign(here, { found: [], news: null });
     const cols = new Float32Array(gw);
     const rows = new Float32Array(gh);
     const changed = [];
@@ -134,7 +144,7 @@ class Changes {
     for (const i of changed) {
       if (!here.many) {
         const by = Math.abs(copy[i] - firm[i]);
-        here.by[i] = by;
+        for (const c of this.cellsOf(i)) here.by[c] = Math.max(here.by[c], by);
         // How far it is from every look it had in the seconds before.
         let far = by;
         for (let q = Math.max(0, k - round); q <= last[i]; q++) far = Math.min(far, Math.abs(copy[i] - this.at(q).copy[i]));
@@ -144,17 +154,18 @@ class Changes {
       last[i] = k;
     }
     this.steps.push({ energy, cols, rows, news: 0 });
-    if (k >= round) this.steps[k - round].news = this.newsOf(k - round, false);
+    if (k >= round) this.settle(k - round, false);
+    if (k >= span) this.steps[k - span].news = this.newsOf(k - span, Infinity);
   }
 
-  // How much the copy brings that is new, over what counts as a change. `late` has
-  // the recording end within the seconds after it.
-  newsOf(k, late) {
-    const { found, many } = this.at(k);
-    if (many) return Infinity;
+  // What the copy brings that is new in each cell, over what counts as a change.
+  // `late` has the recording end within the seconds after it.
+  settle(k, late) {
+    const here = this.at(k);
+    if (here.many || here.news) return;
     const { cells, last } = this;
     const at = new Map();
-    for (const { i, by, far } of found) {
+    for (const { i, by, far } of here.found) {
       const news = Math.max(0, (!late && last[i] === k ? by : far) - CHANGED);
       for (const c of this.cellsOf(i)) {
         const one = at.get(c) || at.set(c, { by: 0, color: 0, news: 0 }).get(c);
@@ -163,59 +174,116 @@ class Changes {
         if (i >= cells) one.color = Math.max(one.color, by);
       }
     }
+    here.news = at;
+  }
+
+  // How much of it is no number that goes on. The recording ends before copy `end`.
+  newsOf(k, end) {
+    if (this.at(k).many) return Infinity;
+    this.settle(k, true);
+    const at = this.at(k).news;
     return touching(at.keys(), this.gw).reduce((sum, group) => {
       const news = group.reduce((all, c) => all + at.get(c).news, 0);
-      return news && !this.counts(k, group, at, late) ? sum + news : sum;
+      return news && !this.goesOn(k, group, at, end) ? sum + news : sum;
     }, 0);
   }
 
   // Whether the cell changed in one of these copies, or a color over it.
   changedIn(c, from, to) {
-    const { gw, cells } = this;
-    const color = cells + (gw / 2) * Math.floor(c / gw / 2) + Math.floor((c % gw) / 2);
-    for (let q = from; q <= to; q++) {
-      const { by } = this.at(q);
-      if (by[c] || by[color] || by[color + cells / 4]) return true;
-    }
+    for (let q = from; q <= to; q++) if (this.at(q).by[c]) return true;
     return false;
   }
 
-  // Whether the cells of a group are of a number that counts: most of them changed
-  // in the seconds before too, and what changes there then and in those after, as
-  // far as the screen is the same, lies in one place. A letter typed where a caret
-  // blinked does not.
-  counts(k, group, at, late) {
+  // Whether the cells of a group are of a number that goes on by itself. What a
+  // person does again and again in one place, as with a button that counts, comes
+  // slower than one that runs and keeps no beat.
+  goesOn(k, group, at, end) {
     if (group.some((c) => at.get(c).color > HUE)) return false;
-    const { gw, gh, round, steps } = this;
+    // As far as the screen is the same.
+    let [from, to] = [Math.max(0, k - this.span - 1), Math.min(end, k + this.span + 1)];
+    for (let q = k - 1; q > from; q--) if (this.at(q).many) from = q;
+    for (let q = k + 1; q < to; q++) if (this.at(q).many) to = q;
+    return this.runs(k, group, at, from, to) || this.ticks(k, group, at, from, to);
+  }
+
+  // The copies between `from` and `to` are those looked at.
+  runs(k, group, at, from, to) {
+    const soon = Math.round(SOON * this.fps);
+    const [first, last] = [Math.max(from + 1, k - this.round), Math.min(to - 1, k + this.round)];
+    const near = this.placeOf(group, (c) => this.changedIn(c, first, k - 1) || this.changedIn(c, k + 1, last));
+    // Its own cells, as a wheel may turn beside it.
+    if (!near || !group.some((c) => this.changedIn(c, Math.max(first, k - soon), k - 1))) return false;
+    if (last - k > soon && !group.some((c) => this.changedIn(c, k + 1, k + soon))) return false;
+    return this.stays(k, group, at, near, first, last, shared, 1 / 2);
+  }
+
+  ticks(k, group, at, from, to) {
+    const { fps } = this;
+    // With fewer copies a second no beat can be told.
+    if (fps < 5) return false;
+    // A copy is on the beat where it is whole seconds away, to a copy.
+    const off = (q) => Math.min(Math.abs(q - k) % fps, fps - (Math.abs(q - k) % fps)) > 1;
+    // Something else that comes in its place ends it, and a key frame's little does not.
+    const all = group.reduce((sum, c) => sum + at.get(c).by, 0);
+    const other = (q) => off(q) && group.reduce((sum, c) => sum + this.at(q).by[c], 0) > all / 4;
+    for (let q = k - 1; q > from; q--) if (other(q)) from = q;
+    for (let q = k + 1; q < to; q++) if (other(q)) to = q;
+    // A wheel beside it changes off the beat, and what comes on show there once.
+    const near = this.placeOf(group, (c) => {
+      let steps = 0;
+      for (let q = from + 1; q < to; q++) {
+        if (!this.at(q).by[c]) continue;
+        if (off(q)) return false;
+        steps++;
+      }
+      return steps > 1;
+    });
+    if (!near) return false;
+    let [beats, hits] = [0, 0];
+    for (let q = k - SPAN * fps; q <= k + SPAN * fps; q += fps) {
+      if (q === k || q - 1 <= from || q + 1 >= to) continue;
+      beats++;
+      if (near.some((c) => this.changedIn(c, q - 1, q + 1))) hits++;
+    }
+    // A digit that goes on once in ten steps is there with the one beside it.
+    return beats >= BEATS && hits >= HITS * beats && this.stays(k, group, at, near, from + 1, to - 1, alongside, 1 / 4);
+  }
+
+  // Whether what changes near a group's cells before and after is in one place, and
+  // so large a part of the group's change is of cells that changed before too. A
+  // letter typed where a caret blinked is neither.
+  stays(k, group, at, near, first, last, share, part) {
+    const { gw } = this;
+    const before = near.filter((c) => this.changedIn(c, first, k - 1));
+    const after = near.filter((c) => this.changedIn(c, k + 1, last));
+    if (before.length && after.length && share(boxRound(before, gw), boxRound(after, gw)) < SAME) return false;
+    const again = new Set(before);
+    const by = (cells) => cells.reduce((sum, c) => sum + at.get(c).by, 0);
+    return by(group.filter((c) => again.has(c))) >= part * by(group);
+  }
+
+  // The cells beside a group that are of its kind, and beside those: null where they
+  // are too many for a number.
+  placeOf(group, kind) {
+    const { gw, gh } = this;
     const side = Math.max(gw, gh) / 256;
-    const from = Math.max(1, k - round);
-    let to = Math.min(steps.length - 1, k + round);
-    for (let q = k + 1; q <= to; q++) if (this.at(q).many) [to, late] = [q - 1, true];
     let box = boxRound(group, gw);
-    let before = [];
-    let after = [];
+    let near = [];
     for (let room = 0; room !== roomOf(box); ) {
       room = roomOf(box);
       const [x0, y0, x1, y1] = box;
-      if (x1 - x0 + 1 > WIDE * side || y1 - y0 + 1 > HIGH * side) return false;
-      const near = [];
-      for (let y = Math.max(0, y0 - 1); y <= Math.min(gh - 1, y1 + 1); y++) for (let x = Math.max(0, x0 - NEAR); x <= Math.min(gw - 1, x1 + NEAR); x++) near.push(y * gw + x);
-      before = near.filter((c) => this.changedIn(c, from, k - 1));
-      after = near.filter((c) => this.changedIn(c, k + 1, to));
-      box = boxRound([...group, ...before, ...after], gw);
+      if (x1 - x0 + 1 > WIDE * side || y1 - y0 + 1 > HIGH * side) return null;
+      near = [];
+      for (let y = Math.max(0, y0 - 1); y <= Math.min(gh - 1, y1 + 1); y++) for (let x = Math.max(0, x0 - NEAR); x <= Math.min(gw - 1, x1 + NEAR); x++) if (kind(y * gw + x)) near.push(y * gw + x);
+      box = boxRound([...group, ...near], gw);
     }
-    if (!before.length || !(after.length || late)) return false;
-    if (box[2] - box[0] + 1 > FLAT * (box[3] - box[1] + 1) + 2) return false;
-    if (after.length && shared(boxRound(before, gw), boxRound(after, gw)) < SAME) return false;
-    const again = new Set(before);
-    const by = (cells) => cells.reduce((sum, c) => sum + at.get(c).by, 0);
-    return by(group.filter((c) => again.has(c))) >= by(group) / 2;
+    return box[2] - box[0] + 1 > FLAT * (box[3] - box[1] + 1) + 2 ? null : near;
   }
 
   // The steps of a part, each with its time.
   within(times, { from, to }) {
-    const { steps, round } = this;
-    for (let k = Math.max(0, steps.length - round); k < steps.length; k++) steps[k].news = this.newsOf(k, true);
+    const { steps, span } = this;
+    for (let k = Math.max(0, steps.length - span); k < steps.length; k++) steps[k].news = this.newsOf(k, steps.length);
     return steps.map((s, i) => ({ ...s, t: times[i] })).filter((s, i) => i && s.t > from + 1e-6 && s.t < to + 1e-6);
   }
 }
