@@ -245,17 +245,33 @@ function partShown(part, times, fps) {
   return { ...part, ...(last === null ? {} : { last }), ...(first === null ? {} : { shown: first }) };
 }
 
+// How many places of a file at `fps` the first frame of a part takes, not always a
+// whole number: as many as last the `till` seconds it is on show for, and more where
+// the next one, or any after it, would come to the border between two places. A
+// frame on a border goes to the one side or the other as ffmpeg's times are
+// rounded, and a file at half the video's rate then showed its frames 0, 2, 5, 6
+// and 8. `gap` is the time from the first frame to the next.
+function firstPlaces(till, gap, sourceFps, fps) {
+  // Frames at a steady rate come to so many spots within a place, evenly: to one
+  // where the file has the video's rate, two at half of it, twelve for 25 of 60.
+  const share = fps / sourceFps;
+  const spots = Math.abs(gap * sourceFps - 1) < 0.1 ? Array.from({ length: 48 }, (_, i) => i + 1).find((n) => Math.abs(share * n - Math.round(share * n)) < 0.01) || 0 : 0;
+  const apart = spots ? 1 / spots : gap * fps;
+  const places = Math.max(till * fps, 0.5 + Math.min(0.25, apart / 2));
+  if (!spots) return places;
+  // A tenth of a place from every frame, or midway where they are nearer together.
+  const off = Math.min(0.1, apart / 2);
+  const past = (places - 0.5) % apart;
+  return places + (past < off - 1e-6 ? off - past : past > apart - off + 1e-6 ? apart + off - past : 0);
+}
+
 // The second of the video the files' clock is 0 at, and the files' length.
 //
 // ffmpeg's fps filter puts each frame at the nearest place in the file, so a
 // frame that comes in the first half of a place after `from` would take the
 // place of the one on show there. Then the clock starts up to three quarters of
 // a place before `from`, for the picture and the sound alike, and the sound is
-// silent until `from`. Of a video that runs faster than the files the border
-// after the first place comes midway between two of its frames, at the video's
-// own beginning too: a frame on a border goes to the one side or the other as
-// ffmpeg's times are rounded, and a file at half the video's rate then showed its
-// frames 0, 2, 5, 6 and 8. In the same way the last frame before `to` gets its
+// silent until `from`. In the same way the last frame before `to` gets its
 // place, though the file is a part of a place longer for it, but not where that
 // takes it over one of the lengths in `limits`, nor where the video runs faster
 // than the files, which leave frames out all through.
@@ -264,8 +280,7 @@ function zeroOf(times, part, { sourceFps, fps, limits = [] }) {
   const lasts = to - from;
   if (!times || !times.length) return { zero: from, seconds: lasts };
   const { first, second, prior, last } = edgesOf(times, part, sourceFps);
-  const ahead = first === null ? 0 : Math.min(0.75, 0.5 + 0.5 * (second - first) * fps);
-  const zero = first === null || second === null ? from : Math.min(from, second - ahead / fps);
+  const zero = first === null || second === null ? from : second - firstPlaces(second - from, second - first, sourceFps, fps) / fps;
   const faster = prior !== null && last - prior < 0.75 / fps;
   const needs = last === null || faster ? 0 : (Math.round((last - zero) * fps) + 1) / fps;
   const seconds = needs > lasts + 0.0005 && !limits.some((most) => lasts <= most + 0.0005 && needs > most + 0.0005) ? needs : lasts;
@@ -301,9 +316,10 @@ function onFilesClock(ctx, limits = []) {
   shots[0].start = 0;
   return {
     ...ctx,
-    // `last` where no frame comes after the part's last one: that one has to be
-    // told to stand to the end (ffmpeg.js lastTill()).
-    info: { ...info, origin: (Number.isFinite(info.origin) ? info.origin : 0) + zero, duration: seconds, cut, last: last !== null && next === null && !cut.still ? at(last) : undefined },
+    // `last` where no frame comes after the part's last one, or the files run at
+    // another rate, where the fps filter can end a place before it: that one has to
+    // be told to stand to the end (ffmpeg.js lastTill()).
+    info: { ...info, origin: (Number.isFinite(info.origin) ? info.origin : 0) + zero, duration: seconds, cut, last: last !== null && (next === null || Math.abs(info.video.fps - fps) > 0.01) && !cut.still ? at(last) : undefined },
     shots,
     cover: Math.max(0, at(ctx.cover)),
     held: ctx.held && { from: at(ctx.held.from), to: Math.min(seconds, at(ctx.held.to)) },

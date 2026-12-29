@@ -674,12 +674,13 @@ function audioGraph(job, ctx, measured, ceiling = -2, aim = ctx.lufs) {
   // The sound also ends where the picture does, the priming counted, and in a
   // file for a place that asks for a sound track it goes on till there, silent
   // where the video's own ends first. So does one in which nothing is heard: a
-  // sound that begins after the file ends leaves no sample to encode.
+  // sound that begins after the file ends leaves no sample to encode. One that ends
+  // within the priming leaves none either, so each has one at least.
   const end = job.trim ? job.trim.end : info.duration;
   const nothing = Boolean(measured) && measured.i === -Infinity && measured.tp === -Infinity;
   // Timestamps are counted again from the samples, since loudnorm's
   // frames can leave gaps that would lengthen the track.
-  chain.push("aresample=48000", `atrim=start_sample=${PRIMING}`, "asetpts=N/SR/TB", ...(job.needsSound || nothing ? [`apad=whole_len=${soundEnd(end)}`] : []), `atrim=end_sample=${soundEnd(end)}`);
+  chain.push("aresample=48000", `atrim=start_sample=${PRIMING}`, "asetpts=N/SR/TB", `apad=whole_len=${job.needsSound || nothing ? soundEnd(end) : 1}`, `atrim=end_sample=${soundEnd(end)}`);
   if (job.trim) {
     const d = job.trim.atCut ? 0.15 : 0.5;
     chain.push(`afade=t=out:st=${Math.max(0, job.trim.end - d - PRIMING / 48000).toFixed(4)}:d=${d}`);

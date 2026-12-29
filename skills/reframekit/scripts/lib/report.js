@@ -409,7 +409,7 @@ function formatsMarkdown(r, { modeNotes = [], next = null, program = "reframekit
     const own = made.filter((f) => !f.sameAs && f.lufs !== null);
     // Every file was cut, and no more is known than that nothing is heard till there.
     const before = made.length > 0 && made.every((f) => f.trimmed);
-    if (!own.length) lines.push(`${before ? "Nothing is heard in the video before the files end, so they are silent." : "The sound is silent, so its level was left as it is."} The files carry it as AAC at 48 kHz.`);
+    if (!own.length) lines.push(`${before ? `Nothing is heard in the ${part ? "part" : "video"} before the files end, so they are silent.` : "The sound is silent, so its level was left as it is."} The files carry it as AAC at 48 kHz.`);
     else {
       const dyn = own.filter((f) => f.normalization === "dynamic");
       const over = own.filter((f) => f.truePeak !== null && f.truePeak > -1);
@@ -513,8 +513,9 @@ function limitNotes(r) {
 
 // options: { video, info, shots, shapes, cover, notes, mode, sheets, next
 // (nextParams()), program, rendered, before (those of them made before the
-// video changed), given }
-function planMarkdown({ video, info, picture = null, shots, shapes, cover, notes, mode, sheets, next, program = "reframekit", rendered = [], before = [], given = [], focus = null, look = [], rest = 0, followed = false }) {
+// video changed), given, posters (the places whose cover is a frame at a second of
+// the file, places.js), covered (whether a place has the picked one) }
+function planMarkdown({ video, info, picture = null, shots, shapes, cover, notes, mode, sheets, next, program = "reframekit", rendered = [], before = [], given = [], focus = null, look = [], rest = 0, followed = false, posters = [], covered = true }) {
   const lines = [];
   const files = sheets.pages.map((s) => s.file);
   lines.push(`# The plan for ${md(video)}`, "");
@@ -522,7 +523,8 @@ function planMarkdown({ video, info, picture = null, shots, shapes, cover, notes
   const frames = sheets.many ? "one of its frames" : shots.some((s) => s.end - s.start < 1.2) ? "one to three of its frames (one for a shot under 1.2 s)" : "three of its frames";
   lines.push(`Look at ${names(files)}: ${sheets.note ? `${sheets.drawn} of the shots` : "every shot"}, with each shape's window drawn on ${frames}. ${goBy(focus, shots.length, given, Object.keys(shapes).length)}, so check that each one holds what matters.${followed && !focus ? " followed.png shows what focus followed for them." : ""}${sheets.note ? ` ${sheets.note}` : ""}`, "");
   if (mode === "fit") lines.push("With --mode fit the windows are not used: every file keeps the picture's shape, as large as each place's frame allows. crop.json says so with its top mode, and renders that way with --crop; set that mode to windows to render the windows instead.", "");
-  lines.push(`The covers will be the frame at ${secs(cover)}.`, "");
+  const poster = posters.length ? [`The ${posters.length > 1 ? "covers" : "cover"} of ${names(posters.map((place) => `${place.name}.mp4`))} will be the frame at ${posters[0].poster} seconds of the file, which App Store Connect shows until you choose another.`] : [];
+  lines.push([...(covered || !poster.length ? [`The covers will be the frame at ${secs(cover)}.`] : []), ...poster].join(" "), "");
   lines.push(...focusSection(focus), ...lookSection(look, shots, picture, focus, rest));
   if (rendered.length) lines.push(`The files of an earlier render are still in this folder (${names(rendered.map(md))}). They were made before this plan; rendering it replaces those of the places it renders.${before.length ? ` ${names(before.map(md))} ${before.length === 1 ? "was" : "were"} made before ${md(video)} changed.` : ""}`, "");
   if (notes.length) {

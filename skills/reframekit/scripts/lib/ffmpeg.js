@@ -742,9 +742,10 @@ function probe(file, name = file, held = null, given = false) {
     alone: streams.every((s) => s === v || s.codec_type === "attachment" || Boolean(s.disposition && s.disposition.attached_pic)),
     // How many sound tracks the file has; only the first is used.
     audioTracks: streams.filter((s) => s.codec_type === "audio").length,
-    // Every one of them, and whether a player has it on by itself, which an MP4
-    // says of each: check.js holds a file to them where its place names how many.
-    sounds: streams.filter((s) => s.codec_type === "audio").map((s) => ({ ...soundOf(s), on: !(s.disposition && s.disposition.default === 0) })),
+    // Every one of them, and whether a player has it on by itself, which an MP4 or
+    // a MOV says of each and no other file: check.js holds a file to them where its
+    // place names how many.
+    sounds: streams.filter((s) => s.codec_type === "audio").map((s) => ({ ...soundOf(s), on: !(/mp4|mov/.test(format.format_name) && s.disposition && s.disposition.default === 0) })),
     formatName: format.format_name || "",
     bitRate: Number(format.bit_rate) || 0,
     startTime: Number(format.start_time) || 0,
@@ -954,15 +955,16 @@ const colorIn = (color) => (color.rgb ? "" : `:in_color_matrix=${color.matrix}:i
 // sheet would be the next key frame's. Its times can also jump, as where
 // two recordings were joined, which ffmpeg closes when it copies such a
 // file but not with -copyts: a jump back, or one ahead of more than ten
-// seconds (a shorter one ahead it keeps, as a gap). So a run reads such a
-// video from a copy in its work folder, an MP4 of its picture and its
-// first sound track as they are, made once as ffmpeg copies a file: the
-// gap between the starts of the picture and the sound is kept, a jump is
-// closed, and the MP4's index finds every frame. Sound an MP4 cannot hold
-// as it is, such as a Blu-ray's PCM, is turned into ALAC, which loses
-// nothing. JPEGs one after another in a file of their own, with or without
-// the head of a multipart answer before each, are read so too: ffmpeg cannot
-// seek in them at all, so the sheet had no frame of them.
+// seconds (a shorter one ahead it keeps, as a gap). So a run reads such
+// a video from a copy in its work folder, an MP4 of its picture and its
+// first sound track as they are, a track that holds nothing left out,
+// made once as ffmpeg copies a file: the gap between the starts of the
+// picture and the sound is kept, a jump is closed, and the MP4's index
+// finds every frame. Sound an MP4 cannot hold as it is, such as a
+// Blu-ray's PCM, is turned into ALAC, which loses nothing. JPEGs one
+// after another in a file of their own, with or without the head of a
+// multipart answer before each, are read so too: ffmpeg cannot seek in
+// them at all, so the sheet had no frame of them.
 const UNINDEXED = new Set(["mpegts", "mpeg", "jpeg_pipe", "mpjpeg"]);
 const unindexed = (info) => String(info.formatName || "").split(",").some((name) => UNINDEXED.has(name));
 
@@ -972,13 +974,14 @@ const unindexed = (info) => String(info.formatName || "").split(",").some((name)
 async function readableCopy(info, work, name = info.file) {
   fs.mkdirSync(path.join(wayIn(work), "read"), { recursive: true });
   const copy = path.join("read", "video.mp4");
-  const maps = ["-map", `0:${info.video.index}`, ...(info.audio ? ["-map", `0:${info.audio.index}`] : [])];
+  const sounds = Boolean(info.audio) && (await soundThere(info, name));
+  const maps = ["-map", `0:${info.video.index}`, ...(sounds ? ["-map", `0:${info.audio.index}`] : [])];
   const args = (sound) => ["-v", "error", "-fflags", "+genpts", ...opening(info), ...maps, "-c:v", "copy", "-c:a", sound, "-max_muxing_queue_size", "65536", "-f", "mp4", "-y", copy];
   const what = `Copying ${name} to read it`;
   try {
     await mustRun(args("copy"), what, { cwd: work, wrote: path.join(work, copy) });
   } catch (err) {
-    if (!info.audio || err.signal || err.refused) throw err;
+    if (!sounds || err.signal || err.refused) throw err;
     await mustRun(args("alac"), what, { cwd: work, wrote: path.join(work, copy) });
   }
   // The copy is the run's own file: one ffprobe cannot read is named so,
@@ -1207,18 +1210,25 @@ async function packetsFrom(info, maps, { begin, end = null, what }, take) {
 // Whether the video's first sound track holds anything. A recorder can state one
 // and write nothing into it, as where no sound came to it while it ran, and what
 // reads such a track has nothing to put out, which ffmpeg ends as a failure. It
-// is asked for the first packet. A look that fails tells nothing, and the video
-// is taken as it states.
+// is asked for the first packet. One of an MPEG-TS that names no rate is empty, or
+// its sound comes later than where ffmpeg looks for the rate as it opens a file: no
+// packet of it can be copied out, so ffprobe counts them. A look that fails tells
+// nothing, and the video is taken as it states.
 async function soundThere(info, name = info.file) {
+  const { index, sampleRate } = info.audio;
+  const [tool, args, any] = sampleRate > 0
+    ? ["ffmpeg", ["-hide_banner", "-nostdin", "-v", "error", "-nostats", ...opening(info), "-map", `0:${index}`, "-c", "copy", ...ANY_SOUND, "-frames:a", "1", "-f", "framecrc", "-"], /^0,/m]
+    : ["ffprobe", ["-v", "error", "-select_streams", String(index), "-count_packets", "-show_entries", "stream=nb_read_packets", "-of", "csv=p=0", ...opening(info)], /[1-9]/];
   let said = "";
-  const r = await run(["-hide_banner", "-nostdin", "-v", "error", "-nostats", ...opening(info), "-map", `0:${info.audio.index}`, "-c", "copy", ...ANY_SOUND, "-frames:a", "1", "-f", "framecrc", "-"], {
+  const r = await run(args, {
+    ...(tool === "ffprobe" ? { tool: ffprobePath() } : {}),
     held: info.held,
     onStdout: (chunk) => {
       said += chunk.toString("latin1");
     },
   });
-  if (stops(r.signal)) throw Object.assign(new Error(`ffmpeg ${endedBy(r.signal, ` while it looked for the sound of ${name}`)}`), { stopped: r.signal });
-  return Boolean(r.signal) || r.code !== 0 || /^0,/m.test(said);
+  if (stops(r.signal)) throw Object.assign(new Error(`${tool} ${endedBy(r.signal, ` while it looked for the sound of ${name}`)}`), { stopped: r.signal });
+  return Boolean(r.signal) || r.code !== 0 || any.test(said);
 }
 
 // Whether the video's sound has anything in the part a run is of: the sound of

@@ -844,6 +844,12 @@ test("a picture under a longer sound in a WebM or a Matroska file is refused as 
   assert.equal(briefPicture(scores(), info), null);
   assert.deepEqual(briefPicture(scores(0), info), { frames: 1, seconds: 0.04 });
   assert.equal(briefPicture(scores(0, 0.04, 0.08, 0.12, 0.16, 0.2), info), null);
+  // Without a sound the small copies tell a recording broken off after its
+  // first frame, of which ffmpeg 8 gives none and 9.1 one, from a screen that
+  // never changed, whose one frame has copies to the end.
+  const silent = { duration: 2, video: { fps: 30 } };
+  for (const copied of [0, 1 / 12]) assert.deepEqual(briefPicture(scores(0), silent, copied), { frames: 1, seconds: 1 / 30 });
+  assert.equal(briefPicture(scores(0), silent, 23 / 12), null);
   const cover = path.join(dir, "cover-tagged.png");
   ffmpeg(["-f", "lavfi", "-i", "color=c=0x802020:s=320x180", "-frames:v", "1", cover]);
   const talk = path.join(dir, "talk-tagged.m4a");

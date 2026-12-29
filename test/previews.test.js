@@ -48,7 +48,8 @@ test("a preview asked for or recorded a frame short of 15 seconds has them, and 
   // An editor's cut to 15 s at 59.94 frames a second is 899 of them, 14.998 s.
   const cut = paintedVideo(path.join(dir, "hair.mp4"), { rate: "60000/1001", n: 899, paint: numbered });
   const { out, files, notes } = rendered(cut, "appstore-mac,320x180", { mode: "pad" });
-  assert.deepEqual(files.map((file) => [file.pass, file.seconds]), [[true, 15.015], [true, 14.998]]);
+  assert.deepEqual(files.map((file) => [file.pass, file.seconds > 15]), [[true, true], [true, false]]);
+  assert.equal(files[0].seconds, 15.015);
   const shown = numbersOf(path.join(out, "appstore-mac.mp4"));
   assert.deepEqual([shown.length, shown[0], shown[448], shown[449]], [450, 0, 896, 898]);
   assert.ok(!notes.some((note) => /at least/.test(note)), notes.join("\n"));
@@ -66,6 +67,19 @@ test("a preview asked for or recorded a frame short of 15 seconds has them, and 
   assert.ok(ofSeconds.includes("--seconds asked for 12 s and App Store (iPhone) takes 15 s at least, so appstore-iphone.mp4 fails its length: ask for more."), ofSeconds.join("\n"));
 });
 
+test("a part a little short of 15 seconds whose file has them, as its last frame gets its whole place, is not said to fail its length", () => {
+  const film = paintedVideo(path.join(dir, "sixteen.mp4"), { rate: "30", n: 480, paint: numbered });
+  const said = "The part lasts 14.92 s and App Store (Mac) takes 15 s at least, so appstore-mac.mp4 fails its length: give a longer part.";
+  for (const [to, seconds, notes] of [[14.94, 15, []], [14.92, 14.933, [said]]]) {
+    const out = outDir(`sixteen-to-${to}`);
+    const { files, notes: told } = rendered(film, "appstore-mac", { to, mode: "pad", out });
+    // ffmpeg 4.4.2 rounds a length another way than later ones, a millisecond apart.
+    assert.ok(Math.abs(files[0].seconds - seconds) < 0.0015, `${files[0].seconds} s for a part to ${to} s`);
+    assert.equal(files[0].pass, !notes.length, told.join("\n"));
+    for (const all of [told, planned(film, "appstore-mac", { to, out: `${out}-plan` }).notes]) assert.deepEqual(all.filter((note) => /at least/.test(note)), notes);
+  }
+});
+
 test("a file that ends before the video's sound begins is silent and says so, beside others that have the sound", () => {
   // The sound comes 3.5 s after the picture, as a take whose microphone was
   // opened late has it, and a file of 3 s holds none of it.
@@ -79,6 +93,17 @@ test("a file that ends before the video's sound begins is silent and says so, be
     assert.ok(sound.kind === "audio" && Math.abs(sound.seconds - picture.seconds) < 0.05, name);
     assert.ok(notes.includes("Nothing is heard in the video before 180x390.mp4 ends, at 3.00 s, so it is silent. If sound comes later, --from and --to take a part that has it."), notes.join("\n"));
   }
+  // A part after the video's sound is silent, though the video is not.
+  const talk = path.join(dir, "talk.mp4");
+  ffmpeg(["-f", "lavfi", "-i", "testsrc2=s=292x632:r=10:d=8", "-f", "lavfi", "-i", "sine=f=330:r=48000:d=1,apad=whole_dur=8", "-map", "0:v", "-map", "1:a", ...ENCODE, ...SOUND, talk]);
+  const later = rendered(talk, "180x390", { from: 3, seconds: 3 });
+  assert.ok(later.notes.includes("Nothing is heard in the part before 180x390.mp4 ends, at 6.00 s, so it is silent. If sound comes later, --from and --to take a part that has it."), later.notes.join("\n"));
+  assert.ok(later.text().includes("\nNothing is heard in the part before the files end, so they are silent."), later.text());
+  // One that holds sound for less than the encoder's own first samples has its file.
+  const click = path.join(dir, "click.mkv");
+  ffmpeg(["-f", "lavfi", "-i", "testsrc2=s=292x632:r=10:d=3", "-f", "lavfi", "-i", "sine=f=330:r=48000:d=0.015", "-map", "0:v", "-map", "1:a", ...ENCODE, "-c:a", "pcm_s16le", click]);
+  const { notes: ofClick } = rendered(click, "180x390");
+  assert.ok(ofClick.includes("The sound is silent, so its level was left as it is."), ofClick.join("\n"));
   const film = path.join(dir, "late-long.mp4");
   ffmpeg(["-f", "lavfi", "-i", "testsrc2=s=292x632:r=10:d=34", "-itsoffset", "31", "-f", "lavfi", "-i", "sine=f=330:r=48000:d=3", "-map", "0:v", "-map", "1:a", ...ENCODE, ...SOUND, film]);
   const { files, notes, text } = rendered(film, "appstore-iphone,180x390");
@@ -132,9 +157,9 @@ test("sound whose packets are not marked as key ones is there all the same, in t
 });
 
 test("a phone's screen between black bars is the picture, upright in a wide film or lying in an upright one, and what else stands small on black is not", () => {
-  const inside = (name, [w, h], [width, height]) => {
+  const inside = (name, [w, h], [width, height], at = "(ow-iw)/2:(oh-ih)/2") => {
     const film = path.join(dir, `${name}.mp4`);
-    ffmpeg(["-f", "lavfi", "-i", `testsrc2=s=${w}x${h}:r=10:d=2`, "-vf", `pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2:black`, ...ENCODE, film]);
+    ffmpeg(["-f", "lavfi", "-i", `testsrc2=s=${w}x${h}:r=10:d=2`, "-vf", `pad=${width}:${height}:${at}:black`, ...ENCODE, film]);
     return planned(film, "appstore-iphone");
   };
   const upright = inside("bars-upright", [332, 720], [1280, 720]);
@@ -145,6 +170,12 @@ test("a phone's screen between black bars is the picture, upright in a wide film
   // A title that stands in the middle of a dark film is no phone's screen.
   assert.deepEqual(inside("title", [720, 160], [1280, 720]).picture, [0, 0, 1280, 720]);
   assert.deepEqual(inside("strip", [1280, 160], [1280, 720]).picture, [0, 0, 1280, 720]);
+  // Nor is a logo above the middle, a subtitle, or lines at the left of an upright
+  // film: a phone's screen runs from side to side, dark as its first rows may be.
+  assert.deepEqual(inside("logo", [320, 320], [1280, 720], "480:134").picture, [0, 0, 1280, 720]);
+  assert.deepEqual(inside("subtitle", [340, 48], [1280, 720], "470:600").picture, [0, 0, 1280, 720]);
+  assert.deepEqual(inside("lines", [420, 300], [720, 1280], "48:490").picture, [0, 0, 720, 1280]);
+  assert.deepEqual(inside("dark-rows", [332, 680], [1280, 720], "474:30").picture, [474, 0, 332, 720]);
 });
 
 test("the cover of a preview is the frame App Store Connect shows, at 5 seconds of the file, unless another is asked for", () => {
@@ -156,6 +187,23 @@ test("the cover of a preview is the frame App Store Connect shows, at 5 seconds 
   const asked = rendered(film, "appstore-iphone", { from: 1, to: 17, cover: 9 });
   assert.equal(asked.files[0].coverAt, 9);
   assert.ok(!asked.text().includes("its frame at 5 seconds"), asked.text());
+  // The plan names the frame its render will take.
+  const coming = (places, more = {}) => rendered(film, places, { plan: true, ...more }).text().split("\n").find((line) => /^The covers? /.test(line));
+  const its = "The cover of appstore-iphone.mp4 will be the frame at 5 seconds of the file, which App Store Connect shows until you choose another.";
+  assert.equal(coming("appstore-iphone"), its);
+  assert.match(coming("appstore-iphone,180x390"), /^The covers will be the frame at [\d.]+ s\. The cover of appstore-iphone\.mp4 will be /);
+  assert.equal(coming("appstore-iphone,180x390", { cover: 9 }), "The covers will be the frame at 9.00 s.");
+  assert.equal(coming("appstore-iphone,appstore-ipad"), "The covers of appstore-iphone.mp4 and appstore-ipad.mp4 will be the frame at 5 seconds of the file, which App Store Connect shows until you choose another.");
+});
+
+test("a preview kept from an earlier run in the folder still says which frame its cover is", () => {
+  const film = phone(path.join(dir, "kept.mp4"), { seconds: 6, rate: 10, width: 640, height: 360 });
+  const { out, files } = rendered(film, "appstore-mac", { mode: "pad" });
+  assert.deepEqual([files[0].coverAt, files[0].poster], [5, 5]);
+  const again = runParams({ video: film, for: "320x180", json: true, out });
+  assert.equal(again.status, 0, again.stderr);
+  const kept = JSON.parse(fs.readFileSync(path.join(out, "formats.json"), "utf8")).files.find((file) => file.file === "appstore-mac.mp4");
+  assert.deepEqual([kept.earlier, kept.coverAt, kept.poster], [true, 5, 5]);
 });
 
 test("a preview that would leave out the edges of the picture says how much, as an app has its bars there, and one that shows all of it does not", () => {
@@ -170,6 +218,23 @@ test("a preview that would leave out the edges of the picture says how much, as 
   assert.deepEqual(edges(292, 632, "appstore-iphone"), []);
   // The other places cut as ever and say nothing of it.
   assert.deepEqual(edges(640, 400, "youtube,tiktok"), []);
+  // A run with crop.json or focus takes no --mode: its windows are set in crop.json.
+  const film = phone(path.join(dir, "shots.mp4"), { seconds: 4, rate: 10, width: 640, height: 400 });
+  const { out } = rendered(film, "appstore-mac", { plan: true, cuts: "3" });
+  const crop = path.join(out, "crop.json");
+  const cropped = "appstore-mac.mp4 leaves out 10% of the picture's height at its edges, where an app has its bars and buttons: look there on the sheet. A window whose mode is pad in crop.json shows the whole picture.";
+  const said = (more) => planned(film, "appstore-mac", more).notes.filter((note) => /leaves out/.test(note));
+  assert.deepEqual(said({ crop }), [cropped]);
+  assert.match(said({ focus: "1 320,200 200x120" })[0], /A window whose mode is pad in crop\.json shows the whole picture\.$/);
+  // A shot that begins after the file has ended leaves nothing of it out.
+  const plan = JSON.parse(fs.readFileSync(crop, "utf8"));
+  assert.equal(plan.shots.length, 2);
+  for (const win of Object.values(plan.shots[0].windows)) win.mode = "pad";
+  const late = path.join(dir, "late-crop.json");
+  fs.writeFileSync(late, JSON.stringify(plan));
+  assert.deepEqual(said({ crop: late, seconds: 2 }), []);
+  assert.deepEqual(said({ crop: late }), [cropped]);
+  assert.deepEqual(said({ crop: late, seconds: 1, from: 2.5 }), [cropped]);
 });
 
 test("which device a recording is of is said where its shape tells it, and left open where it does not", () => {
@@ -196,6 +261,15 @@ test("a check reads every sound track, and how many frames come in the fastest s
   const tracks = failing(film);
   assert.equal(tracks.status, 1);
   assert.ok(tracks.rows.includes("channels: fail, 2 tracks, of 1 and 6 channels"), tracks.rows.join("\n"));
+  // An MP4 says which of its tracks a player has on; no other file does.
+  assert.ok(tracks.rows.includes("sound tracks on: warn, track 2 is switched off"), tracks.rows.join("\n"));
+  const stream = path.join(dir, "tracks.ts");
+  ffmpeg(["-i", film, "-map", "0:v", "-map", "0:a:0", "-t", "2", "-c", "copy", stream]);
+  assert.deepEqual(failing(stream).rows.filter((row) => /switched off/.test(row)), []);
+  // A track that holds nothing is found behind one that does.
+  const hollow = path.join(dir, "hollow.mp4");
+  ffmpeg(["-i", film, "-f", "lavfi", "-i", "anullsrc=r=48000:cl=mono,atrim=end_sample=0", "-map", "0:v", "-map", "0:a:0", "-map", "1:a", "-c:v", "copy", "-c:a", "aac", "-movflags", "+empty_moov+frag_keyframe", hollow]);
+  assert.ok(failing(hollow).rows.includes("sound: fail, a sound track that holds nothing"), failing(hollow).rows.join("\n"));
   // Two seconds at 60 frames a second and the rest at 10, 16 on average, as a
   // recording of a screen that seldom changes comes out of an editor.
   const varied = (name, keep) => {
@@ -206,6 +280,11 @@ test("a check reads every sound track, and how many frames come in the fastest s
   const fast = failing(varied("fast.mp4", "lt(t,2)+not(mod(n,6))"));
   assert.equal(fast.status, 1);
   assert.ok(fast.rows.some((row) => /^frame rate: fail, 16\.\d+ fps on average, 60 frames in its fastest second$/.test(row)), fast.rows.join("\n"));
+  // A second at 60 in one that runs at 30, as where two recordings are joined: its
+  // average is over the rate ffprobe gives it, so it is no uneven one.
+  const joined = failing(varied("joined.mp4", "between(t,5,5.99)+not(mod(n,2))"));
+  assert.equal(joined.status, 1);
+  assert.ok(joined.rows.some((row) => /^frame rate: fail, .*60 frames in its fastest second$/.test(row)), joined.rows.join("\n"));
   // At 30 in its fastest second it varies, and is within the limit.
   const calm = failing(varied("calm.mp4", "lt(t,2)*not(mod(n,2))+gte(t,2)*not(mod(n,6))"));
   assert.equal(calm.status, 0, calm.rows.join("\n"));

@@ -1620,12 +1620,13 @@ cp.spawn = function (...args) {
   const held = (args, out, free, at = 1) => spawnSync("sh", ["-c", 'ulimit -n 256 && exec "$@"', "sh", process.execPath, "--require", hold, CLI, ...args, "--out", out], { encoding: "utf8", env: { ...process.env, HOLD_FREE: String(free), HOLD_AT: String(at) } });
   const listing = (folder) => fs.readdirSync(folder, { recursive: true }).sort();
   // An MPEG-TS is read from a copy in .work/read in the hidden folder: its
-  // first run makes the copy, its second lists the copy's times. Node 24's
+  // first run looks whether its sound track holds anything, its second makes
+  // the copy, its third lists the copy's times. Node 24's
   // rmSync took a file descriptor for each level of folders, so it could
   // not remove .work with read in it, the copy too, with the one held.
   const ts = path.join(dir, "descriptors.ts");
   ffmpeg(["-i", fixture("twoShots"), "-c", "copy", "-f", "mpegts", ts]);
-  const runs = [["render", [fixture("twoShots"), "--for", "180x320"], 1], ["plan", [fixture("twoShots"), "--for", "180x320", "--plan"], 1], ["ts-copy", [ts, "--for", "180x320", "--plan"], 1], ["ts-times", [ts, "--for", "180x320", "--plan"], 2, "ffprobe"]];
+  const runs = [["render", [fixture("twoShots"), "--for", "180x320"], 1], ["plan", [fixture("twoShots"), "--for", "180x320", "--plan"], 1], ["ts-sound", [ts, "--for", "180x320", "--plan"], 1], ["ts-copy", [ts, "--for", "180x320", "--plan"], 2], ["ts-times", [ts, "--for", "180x320", "--plan"], 3, "ffprobe"]];
   for (const free of [0, 1, 2]) {
     for (const [mode, args, at, tool = "ffmpeg"] of runs) {
       const out = outDir(`descriptors-part-way-${free}-${mode}`);

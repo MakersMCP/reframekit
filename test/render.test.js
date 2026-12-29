@@ -1228,7 +1228,7 @@ test("a video of 50 fields a second comes out as whole frames, with no comb wher
       assert.ok(left < 1, `${ext}, ${way}: ${left} pixels a row differ from the row above`);
       if (ext === "ts" || ext === "mkv") continue;
       const checked = cli(["check", file, "--json"], { env });
-      assert.match(checked.stdout, /"progressive"[^}]*"tt"/, `${ext}, ${way}: the check says so`);
+      assert.match(checked.stdout, /"progressive"[^}]*"interlaced \(tt\)"/, `${ext}, ${way}: the check says so`);
     }
   }
 });
@@ -1245,7 +1245,7 @@ test("a video whose two fields are pictures of their own has no comb either, and
     assert.equal(run.status, 0, `${ext}: ${run.stderr}`);
     const left = comb(path.join(out, "160x96.mp4"), 160, 96);
     assert.ok(left < 0.1, `${ext}: ${left} pixels a row differ from the row above`);
-    assert.match(cli(["check", file, "--json"]).stdout, /"progressive"[^}]*"(tt|bb|tb|bt)"/, `${ext}: the check says so`);
+    assert.match(cli(["check", file, "--json"]).stdout, /"progressive"[^}]*"interlaced \((tt|bb|tb|bt)\)"/, `${ext}: the check says so`);
   }
 });
 

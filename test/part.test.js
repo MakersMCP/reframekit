@@ -13,7 +13,7 @@ const test = require("node:test");
 const { askedPart, partWanted, partIn, partName, partWords, clockTime, onFilesClock, cropOfPart } = require("../skills/reframekit/scripts/lib/part");
 const { windowPath } = require("../skills/reframekit/scripts/lib/plan");
 const { defaultOut } = require("../skills/reframekit/scripts/lib/folder");
-const { fixture, paintedVideo, recording, numbersOf, ffmpeg, probe, cli, outDir, runParams, knows, dir } = require("./helpers");
+const { fixture, paintedVideo, recording, numbered, numbersOf, ffmpeg, probe, cli, outDir, runParams, knows, dir } = require("./helpers");
 
 // Twenty four seconds at 30 frames a second in four shots, cut at 6, 12 and
 // 18 s. Each frame has its number along the top, in ten cells of two shades,
@@ -595,6 +595,48 @@ test("a point of focus given for a moment before the part counts where its shot 
 });
 
 // ─── the one place where the clocks meet ───────────────────────────────────
+
+// Whether the files of a part leave frames out, or show some twice, as evenly as
+// their rate allows: in every stretch of so many frames as many steps, but for one.
+const isEven = (steps) => Array.from({ length: 12 }, (_, i) => i + 1).every((wide) => {
+  const sums = Array.from({ length: steps.length - wide + 1 }, (_, i) => steps.slice(i, i + wide).reduce((a, b) => a + b, 0));
+  return Math.max(...sums) - Math.min(...sums) <= 1;
+});
+
+test("a part's files go through its frames in even steps at any rate, from the frame on show where it begins, and to its last one where they run at the video's rate or a little under it", () => {
+  // 75 frames a second, as a screen of 75 Hz is recorded, come out at 30.
+  for (const [rate, n, part, fps, ends] of [["75", 180, { to: 2 }], ["75", 180, { from: 0.71, to: 2.2 }], ["60", 150, { to: 2 }, 24], ["24", 72, { from: 0.5, to: 2.4 }, 30, 57], ["30", 90, { from: 1.001, to: 2.6 }, 24, 77], ["25", 60, { to: 1.52 }, 24, 37]]) {
+    const film = paintedVideo(path.join(dir, `steps-${rate}.mp4`), { rate, n, paint: numbered });
+    const out = outDir(`steps-${rate}-${Object.values(part).join("-")}-${fps || "own"}`);
+    said(runParams({ video: film, for: "320x180", mode: "pad", out, ...part, ...(fps ? { fps } : {}) }));
+    const shown = numbersOf(path.join(out, "320x180.mp4"));
+    const what = `${rate} frames a second, ${JSON.stringify(part)}, ${fps || "own"}: ${shown.join(" ")}`;
+    assert.equal(shown[0], Math.floor(((part.from || 0) + 0.001) * rate), what);
+    // The last place can hold its frame a little longer.
+    assert.ok(isEven(shown.slice(1, -1).map((number, i) => number - shown[i])), what);
+    if (ends) assert.equal(shown[shown.length - 1], ends, what);
+  }
+});
+
+test("no frame of a part comes near the border between two places of a file, wherever the part begins, and one that begins with a frame at the files' own rate is taken as it is", () => {
+  const rates = [24, 25, 30, 48, 50, 60, 75, 100, 120];
+  for (const rate of rates) {
+    const times = Float64Array.from({ length: 5 * rate }, (_, i) => i / rate);
+    for (const fps of rates.filter((one) => one <= 60)) {
+      for (let k = 0; k < 60; k++) {
+        const from = Math.round(1000 * (1 + k / 90)) / 1000;
+        const ctx = { info: { origin: 0, duration: 5, video: { fps: rate }, part: { from, to: from + 2 } }, shots: [{ n: 1, start: from, end: from + 2, windows: {} }], cover: from, times, fps: { num: fps, den: 1 } };
+        const zero = onFilesClock(ctx).info.origin;
+        const what = `${rate} to ${fps}, from ${from}: ${zero}`;
+        assert.ok(zero <= from + 1e-9 && zero >= from - 0.75 / fps - 1e-9, what);
+        // Places after the border, of every frame that comes after the first.
+        const near = Math.min(...Array.from(times).filter((t) => t > from + 0.0015 && t < from + 2).map((t) => Math.abs(((t - zero) * fps) % 1 - 0.5)));
+        assert.ok(near > 0.01, `${what}, ${near} of a place`);
+        if (rate === fps && k % 90 === 0) assert.ok(Math.abs(zero - from) < 1e-9, what);
+      }
+    }
+  }
+});
 
 test("the files' clock: every time rendering is given counts from where the files begin, and a run of a whole video is given what it was", () => {
   const shots = [{ n: 1, start: 10, end: 14, fade: 0, windows: { "9:16": { mode: "follow", w: 100, h: 180, path: [[10, 1, 0], [12, 5, 0]] } } }, { n: 2, start: 14, end: 15, fade: 0.4, windows: { "9:16": { mode: "pad" } } }];

@@ -459,9 +459,11 @@ function barsOf(crop, { width, height, maxLuma, gw, gh }) {
   const h = rows ? even(height - top - bottom) : height;
   // Less than three tenths of a side is a title on black or a corner in light,
   // and no picture, but where it fills the other side in the shape of a phone's
-  // screen: one of 9:19.5 upright in a 16:9 film is 0.26 of its width.
+  // screen: one of 9:19.5 upright in a 16:9 film is 0.26 of its width. A logo above
+  // the middle has bars on two sides alone too, and fills neither side.
   const slim = cols ? h / w : w / h;
-  const phone = rows !== cols && slim > 1.9 && slim < 2.45;
+  const fills = cols ? y2 - y1 >= 0.9 * height : x2 - x1 >= 0.9 * width;
+  const phone = rows !== cols && fills && slim > 1.9 && slim < 2.45;
   const least = phone ? 0.2 : 0.3;
   if (w < least * width || h < least * height) return null;
   return { x, y, w, h };
@@ -490,13 +492,14 @@ function cutShort({ scores, counted, piped, times, cropLast }) {
 // muxer than ffmpeg's states no length for its picture. What scdet scored
 // tells it: { frames, seconds } of the picture, or null for one that is
 // longer, or that has no frame at all. ffmpeg 8 fails such a reading, as
-// its fps filters get no frame, and 4.4 reads a frame or none. Without a
-// sound only a reading that gave nothing (`none`) is told so, as of a video
-// cut short after its first frames: one frame can be all there is of a
-// recording of a screen that never changed.
-function briefPicture(scd, info, none = false) {
+// its fps filters get no frame, and 4.4 and 9.1 read a frame or none. Without
+// a sound it is told so only where the small copies end as early, after
+// `copied` seconds, as in a video cut short after its first frames: one frame
+// can be all there is of a recording of a screen that never changed, and has
+// copies to the end.
+function briefPicture(scd, info, copied = 0) {
   // A part can lie where one frame stands, as in a recording of a screen.
-  if (info.part || !(info.audio || none) || !(info.duration > 0.2) || !scd.length) return null;
+  if (info.part || !(info.audio || copied < info.duration / 2) || !(info.duration > 0.2) || !scd.length) return null;
   const frame = info.video.fps > 0 ? 1 / info.video.fps : 0.04;
   const seconds = scd.length ? scd.t[scd.length - 1] - scd.t[0] + frame : 0;
   return seconds < 0.2 ? { frames: scd.length, seconds } : null;
@@ -706,14 +709,14 @@ async function analyze(file, info, { work, log = () => {}, name = path.basename(
     .join("\n");
   // A brief picture (briefPicture()) is refused with what it is, in place
   // of what ffmpeg 8 says of the outputs its fps filters left empty.
-  const brief = (scd, none) => {
-    const b = briefPicture(scd, info, none);
+  const brief = (scd, copied) => {
+    const b = briefPicture(scd, info, copied);
     return b ? Object.assign(new Error(`${name} holds a brief picture under a longer sound`), { brief: b }) : null;
   };
   if (r.code !== 0) {
     if (!r.signal && ownLines(said).some((line) => /Nothing was written into output file/.test(line)) && !refusal(said)) {
       const scored = scoresOf(path.join(work, "scd.txt"));
-      const b = brief(scored, true);
+      const b = brief(scored, 0);
       if (b) throw b;
       // ffmpeg 8 fails as well on a picture of no frame it could decode.
       if (!scored.length) throw new Error(`${name} has no frame ffmpeg could decode`);
@@ -747,7 +750,7 @@ async function analyze(file, info, { work, log = () => {}, name = path.basename(
   // square.
   const picture = barsOf(crop, { width: W, height: H, maxLuma, gw, gh });
   for (const told of ["grid.txt", "scd.txt", "crop.txt"]) fs.rmSync(path.join(wayIn(work), told), { force: true });
-  const short = brief(scd, !frames.length);
+  const short = brief(scd, frames.length / fps);
   if (short) throw short;
   if (!frames.length) throw new Error(`${name} has no frame ffmpeg could decode`);
   const { cuts: hard, flashes } = detectCuts(scd, frames);
