@@ -517,8 +517,10 @@ function countedFrames(stderr) {
 
 // The pass. Returns the cuts, the bars and, for every gray copy, its time
 // and its column and row sums of motion and of detail. `shown` names the
-// output folder, where the notes go, in an error.
-async function analyze(file, info, { work, log = () => {}, name = path.basename(file), shown = work }) {
+// output folder, where the notes go, in an error. `onCopy` gets every small copy
+// as ffmpeg gives it, its brightness by cells and then its two colors at half that
+// size, with the grid's width and height, and has to keep what it needs of it.
+async function analyze(file, info, { work, log = () => {}, name = path.basename(file), shown = work, onCopy = null }) {
   const v = info.video;
   const W = v.displayWidth;
   const H = v.displayHeight;
@@ -589,6 +591,7 @@ async function analyze(file, info, { work, log = () => {}, name = path.basename(
   const hist = new Uint32Array(256);
   const diff = new Uint8Array(cells);
   const take = (frame) => {
+    if (onCopy) onCopy(frame, gw, gh);
     const g = frame.subarray(0, cells);
     const at = slot();
     // Detail: how much each cell differs from its right and lower

@@ -4,7 +4,7 @@
 //
 // A GIF as wide and as smooth as its size in bytes takes. What a recording
 // weighs as a GIF is told by nothing but drawing it: a second of typing takes a
-// thousandth of what a second of a changing page does. So it is drawn small
+// hundredth of what a second of a changing page does. So it is drawn small
 // first, with all its frames, and that drawing gives the step to begin with and
 // what each moment weighs. The GIF itself is held to its size while it is drawn,
 // by how far the edges of its letters may be off, and is drawn again only where
@@ -92,23 +92,33 @@ function stepAt(steps, unit, room) {
 const TRUST = 0.12;
 // The loss moves by SLOW a second at most, and not at all while the whole would
 // come within SPARE of the size, as near its end a little more or less of it is
-// much of what is left.
+// much of what is left; `held` keeps it where it begins.
 const SLOW = 3;
 const SPARE = 0.01;
+// How far back "lately" goes, as a part of all: noise a lower loss lets in shows
+// there first, and costs far more than byLoss() says.
+const LATELY = 0.1;
 class Purse {
-  constructor({ room, guess, share, lossy, delay }) {
+  constructor({ room, guess, share, lossy, delay, held = false }) {
     Object.assign(this, { room, guess, share, lossy });
-    this.slow = (SLOW * delay) / 100;
+    this.slow = held ? 0 : (SLOW * delay) / 100;
     this.spent = 0;
     // The bytes so far as they would be at the usual loss, and the part of all
-    // that they are.
+    // that they are; the same of what came lately.
     this.usual = 0;
     this.done = 0;
+    this.late = { usual: guess * TRUST, done: TRUST };
   }
 
   // What the whole comes to at the usual loss, by now.
   get whole() {
     return (this.guess * TRUST + this.usual) / (TRUST + this.done);
+  }
+
+  // The same by what was drawn alone, for a drawing that begins from it: a guess
+  // that was wrong has no say in the next one.
+  get seen() {
+    return this.done > 0.15 ? this.usual / this.done : this.whole;
   }
 
   // What it comes to if the rest is drawn at `lossy`.
@@ -118,12 +128,18 @@ class Purse {
 
   took(bytes, until) {
     this.spent += bytes;
-    this.usual += bytes / byLoss(this.lossy);
-    this.done = Math.min(1, this.share(until));
-    const left = this.whole * (1 - this.done);
+    const usual = bytes / byLoss(this.lossy);
+    this.usual += usual;
+    const done = Math.min(1, this.share(until));
+    const fades = Math.exp((this.done - done) / LATELY);
+    this.late = { usual: this.late.usual * fades + usual, done: this.late.done * fades + done - this.done };
+    this.done = done;
+    const left = this.whole * (1 - done);
     if (left > 0 && Math.abs(this.ends(this.lossy) - this.room) > SPARE * this.room) {
-      const wanted = lossFor((this.room - this.spent) / left);
-      this.lossy += Math.max(-this.slow, Math.min(this.slow, wanted - this.lossy));
+      const by = (whole) => lossFor((this.room - this.spent) / (whole * (1 - done))) - this.lossy;
+      let wanted = by(this.whole);
+      if (wanted < 0) wanted = Math.min(0, Math.max(wanted, by(this.late.usual / this.late.done)));
+      this.lossy += Math.max(-this.slow, Math.min(this.slow, wanted));
     }
     return this.lossy;
   }
@@ -139,7 +155,7 @@ const HEAD = 13 + 768 + 19 + 1;
 // The part drawn once at a width and a rate: { images, bytes, lossy, whole,
 // list }, `list` the bytes by the second they fall in at, as [t, bytes at the
 // usual loss]; or { over } or { under } as soon as its size is sure to be missed.
-async function draw({ frames, width, height, delay, table, lossy, purse = null, most = Infinity, larger = false, log = () => {} }) {
+async function draw({ frames, width, height, delay, table, lossy, purse = null, most = Infinity, larger = false, lowest = false, log = () => {} }) {
   const coder = new Coder({ width, height, table, lossy, soft: true, wait: Math.round(50 / delay) });
   const ground = new Ground(width, height);
   const images = [];
@@ -163,7 +179,7 @@ async function draw({ frames, width, height, delay, table, lossy, purse = null, 
     if (!purse) return true;
     coder.loss(purse.took(took, (n * delay) / 100));
     if (purse.done >= told / 4 && told < 4) log(`  ${25 * told++}%`);
-    if (bytes > most || (purse.done > 0.25 && purse.ends(MOST_LOSS) + HEAD > most)) missed = "over";
+    if (bytes > most || (!lowest && purse.done > 0.25 && purse.ends(MOST_LOSS) + HEAD > most)) missed = "over";
     else if (larger && purse.done > 0.3 && purse.done < 0.7 && purse.ends(LEAST_LOSS) < 0.8 * most) missed = "under";
     return !missed;
   };
@@ -173,7 +189,7 @@ async function draw({ frames, width, height, delay, table, lossy, purse = null, 
     return go;
   });
   if (!missed) one(last, null);
-  return { width, height, delay, images, bytes, list, frames: n, whole: purse ? purse.whole : 0, lossy: coder.lossy, ...(missed ? { missed } : {}) };
+  return { width, height, delay, images, bytes, list, frames: n, whole: purse ? purse.whole : 0, seen: purse ? purse.seen : 0, lossy: coder.lossy, ...(missed ? { missed } : {}) };
 }
 
 // The share of a drawing's bytes that falls before each second.
@@ -195,15 +211,95 @@ function sharesOf(list) {
 
 // ─── the search ────────────────────────────────────────────────────────────
 
+const TRIES = 6;
+// The part of the size a drawing is begun for: a small drawing tells a little
+// less than a large one weighs, and one that missed by a little would miss again.
+const AIM = 0.95;
+const AGAIN = 0.96;
+// A GIF that fits is good from GOOD of the size on. Below that one between it and
+// the smallest that was too large is drawn, unless those two are NEARBY.
+const GOOD = 0.9;
+const NEARBY = 1.15;
+// How much more a GIF weighs where weighs() says twice as much, as a power of
+// two: 1 on most recordings, else what two drawings of this one showed. One that
+// left room is no word on a step more than GROWS times as large.
+const POWER = [0.5, 3];
+const GROWS = 3;
+// Where the loss begins once a drawing was too large, at least: noise takes far
+// more at a low one than byLoss() says.
+const CAREFUL = 12;
+
+// Which step is drawn next, by what the ones before it came to. `steps` are those
+// of stepsFor(), `most` the bytes a GIF may have, `room` what is left of them for
+// its pictures, and `unit` what weighs() has to be taken times to begin with.
+class Search {
+  constructor({ steps, most, room, unit }) {
+    // The largest that fitted and the smallest that did not, as { load, whole },
+    // `load` what weighs() has for its step, and the last one. `law` tells what
+    // another load comes to, by one of them.
+    Object.assign(this, { steps, most, room, load: (room * AIM) / unit, law: { load: 1, whole: unit, power: 1 }, tries: [], fits: null, over: null, last: null, spared: null, best: 0 });
+  }
+
+  // The step to draw, with the loss to begin with and what it should come to, or
+  // null where none is left to try.
+  next() {
+    const { steps, tries, spared } = this;
+    if (this.ended) return null;
+    const drawn = (one) => tries.some((t) => t.width === one.width && t.delay === one.delay);
+    const step = tries.length < TRIES ? stepAt(steps, 1, this.load) : null;
+    if (step && !drawn(step)) return this.begin(step);
+    if (this.best) return null;
+    // Nothing fits yet, and nothing is refused for a size nobody tried: the one
+    // given up for the room it left is drawn to its end, else the lowest there is,
+    // at last with all the loss there is.
+    this.spared = null;
+    if (spared) return this.begin(spared);
+    const lowest = stepAt(steps, 1, 0);
+    if (!drawn(lowest)) return this.begin(lowest);
+    return this.now.held ? null : (this.now = { ...this.begin(lowest), lossy: MOST_LOSS, held: true });
+  }
+
+  begin({ width, delay, lowest = false }) {
+    const { steps, law, tries } = this;
+    const guess = law.whole * (weighs(width, delay) / law.load) ** law.power;
+    const top = width === widthOf(steps[0].most, steps[0].most) && delay === steps[0].delay;
+    this.now = { width, delay, lowest, top, guess, lossy: Math.max(this.over ? CAREFUL : 0, lossFor(this.room / guess)), larger: !top && tries.length < 2 && !this.fits };
+    return this.now;
+  }
+
+  // What it came to: `bytes`, `whole` what all of it comes to at the usual loss,
+  // and `missed` where it was given up. Answers whether it fits.
+  took({ bytes, whole, missed = null }) {
+    const { now, room, most, tries } = this;
+    const large = missed === "over" || bytes > most;
+    tries.push({ width: now.width, delay: now.delay, guess: Math.round(now.guess), bytes, whole: Math.round(whole), missed, over: large, from: now.lossy });
+    const fit = !large && !missed;
+    if (fit) this.best = Math.max(this.best, bytes);
+    if (missed === "under") this.spared = now;
+    // One given up as too large is over its size with all the loss there is.
+    const here = { load: weighs(now.width, now.delay), whole: missed === "over" ? Math.max(whole, most / byLoss(MOST_LOSS)) : whole };
+    if (large) this.over = here;
+    else this.fits = here;
+    const { fits, over, last } = this;
+    this.ended = this.best > 0 && (now.top || this.best > GOOD * most || tries.length >= TRIES || Boolean(over && over.load < NEARBY * fits.load));
+    // The next one by the two that say the most: those round the size, or the last.
+    const other = fits && over ? (large ? fits : over) : last;
+    const apart = other ? Math.log(here.load / other.load) : 0;
+    const power = Math.abs(apart) > 0.05 ? Math.max(POWER[0], Math.min(POWER[1], Math.log(here.whole / other.whole) / apart)) : 1;
+    this.last = here;
+    this.law = { ...here, power };
+    this.load = here.load * Math.min(GROWS, ((AGAIN * room) / here.whole) ** (1 / power));
+    if (over) this.load = Math.min(this.load, over.load / 1.03);
+    if (fits && over) this.load = Math.max(Math.min(this.load, over.load ** 0.75 * fits.load ** 0.25), over.load ** 0.25 * fits.load ** 0.75);
+    return fit;
+  }
+}
+
 const NEAR = 1360;
 const NEAR_FRAMES = 60;
 const SMALL = 640;
 const SMALL_TALL = 360;
 const COLORS = 255;
-const TRIES = 6;
-// The part of the size each drawing is begun for: a small drawing tells a little
-// less than a large one weighs, and one that missed by a little would miss again.
-const AIMS = [0.95, 0.96, 0.96, 0.9];
 
 // `frames({ width, height, delay }, each)` reads the part at that size, a frame
 // for every `delay` hundredths of a second, and gives each frame's red, green and
@@ -250,35 +346,28 @@ async function fitGif({ width, height, seconds, most, fastest = FASTEST, frames,
   // A hundred megabytes each, which the drawings need no more.
   nearer = null;
   all = null;
-  let unit = tried.list.reduce((sum, [, b]) => sum + b, 0) / weighs(small, slow);
   let list = tried.list;
+  const search = new Search({ steps, most, room, unit: list.reduce((sum, [, b]) => sum + b, 0) / weighs(small, slow) });
 
   let best = null;
-  const tries = [];
-  for (let round = 1; round <= TRIES; round++) {
-    const step = stepAt(steps, unit, room * AIMS[Math.min(round, AIMS.length) - 1]);
-    const guess = unit * weighs(step.width, step.delay);
-    const top = step.width === widthOf(own, own) && step.delay === steps[0].delay;
-    const lossy = lossFor(room / guess);
-    log(`Drawing the GIF at ${step.width}x${highOf(step.width)}, ${rateText(step.delay)} frames a second${round > 1 ? ", as the one before " + (tries[tries.length - 1].missed === "over" || tries[tries.length - 1].bytes > most ? "came out too large" : "left room") : ""}`);
-    const purse = new Purse({ room, guess, share: sharesOf(list), lossy, delay: step.delay });
-    const made = await draw({ frames, width: step.width, height: highOf(step.width), delay: step.delay, table, lossy, purse, most, larger: !top && round < 3, log });
-    tries.push({ width: step.width, delay: step.delay, guess: Math.round(guess), bytes: made.bytes, whole: Math.round(made.whole), missed: made.missed || null, done: purse.done, from: lossy, to: made.lossy });
-    if (!made.missed && made.bytes <= most) {
-      if (!best || made.bytes > best.bytes) best = made;
-      if (top || made.bytes > 0.9 * most || round >= 3) break;
-    } else if (step.lowest) break;
+  for (let step; (step = search.next()); ) {
+    const { width: wide, delay, lossy, guess, larger, lowest, held } = step;
+    const was = search.tries[search.tries.length - 1];
+    log(`Drawing the GIF at ${wide}x${highOf(wide)}, ${rateText(delay)} frames a second${was ? `, as the one before ${was.over ? "came out too large" : "left room"}` : ""}`);
+    const purse = new Purse({ room, guess, share: sharesOf(list), lossy, delay, held });
+    const made = await draw({ frames, width: wide, height: highOf(wide), delay, table, lossy, purse, most, larger, lowest, log });
+    if (search.took({ bytes: made.bytes, whole: made.seen, missed: made.missed }) && (!best || made.bytes > best.bytes)) best = made;
     // What this drawing showed: all it weighs, and where, the rest of one that
     // was given up as the drawing before it had it.
-    unit = made.whole / weighs(step.width, step.delay);
-    const until = (made.frames * step.delay) / 100;
+    const until = (made.frames * delay) / 100;
     const rest = made.missed ? list.filter(([t]) => t >= until) : [];
     const left = rest.reduce((sum, [, b]) => sum + b, 0);
-    const scale = left > 0 ? (made.whole * Math.max(0, 1 - purse.done)) / left : 0;
+    const scale = left > 0 ? (made.seen * Math.max(0, 1 - purse.done)) / left : 0;
     list = [...made.list, ...rest.map(([t, b]) => [t, b * scale])];
-    if (best && made.missed) break;
   }
-  return best ? { ...best, table, tries, tried: { width: small, delay: slow, bytes: tried.bytes } } : { missed: true, tries, lowest: { width: tries[tries.length - 1].width, height: highOf(tries[tries.length - 1].width), delay: tries[tries.length - 1].delay } };
+  const { tries } = search;
+  const { width: least, delay } = tries[tries.length - 1];
+  return best ? { ...best, table, tries, tried: { width: small, delay: slow, bytes: tried.bytes } } : { missed: true, tries, lowest: { width: least, height: highOf(least), delay } };
 }
 
 // ─── the file ──────────────────────────────────────────────────────────────
@@ -350,7 +439,7 @@ function gifInfo(at) {
     let stands = 0;
     for (;;) {
       const mark = take(1);
-      if (!mark) return out;
+      if (!mark) return out.images ? { ...out, unclosed: true } : out;
       if (mark[0] === 0x3b) return { ...out, seconds: Math.round(out.seconds * 100) / 100, whole: true };
       if (mark[0] === 0x21) {
         const kind = take(1);
@@ -376,4 +465,4 @@ function gifInfo(at) {
   }
 }
 
-module.exports = { fitGif, gifFile, gifInfo, stepsFor, stepAt, weighs, byLoss, lossFor, Purse, sharesOf, draw, rateText, FASTEST, SLOWEST, REST };
+module.exports = { fitGif, gifFile, gifInfo, stepsFor, stepAt, weighs, byLoss, lossFor, Purse, Search, sharesOf, draw, rateText, FASTEST, SLOWEST, REST };

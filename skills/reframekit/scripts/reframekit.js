@@ -84,8 +84,10 @@ Options:
                      video's pixels, its left and top edge and then its
                      size, such as '700,60 2080x1580' (default: all of it)
   --waits <time>     of a GIF: the most seconds a wait in the recording
-                     stays, where nothing or next to nothing changes, 0.3
-                     to 30 (default: all of them)
+                     stays, where nothing changes but a caret, a spinner or
+                     a counter, 0.3 to 30 (default: all of them)
+  --skip <times>     of a GIF: stretches of the video to leave out, such as
+                     19-22.5 or 1:05-1:20,1:31-1:34
   --out <dir>        where to save (default: ./reframekit-<video name>, or
                      ./reframekit-gif-<video name> for a GIF, with the
                      part's times, as -12m30s-13m15s). A folder of an
@@ -148,7 +150,7 @@ Needs Node 22 or newer and ffmpeg 4.4 or newer in a build made with
 
 // Each option by its flag's name without the two dashes, as the parameters
 // of --params name it too (see lib/params.js).
-const VALUED_NAMES = ["for", "mode", "pad", "brand", "crop", "cuts", "steps", "close", "steady", "look", "from", "to", "seconds", "lufs", "fps", "cover", "mb", "area", "waits", "out", "captions"];
+const VALUED_NAMES = ["for", "mode", "pad", "brand", "crop", "cuts", "steps", "close", "steady", "look", "from", "to", "seconds", "lufs", "fps", "cover", "mb", "area", "waits", "skip", "out", "captions"];
 const SWITCH_NAMES = ["plan", "json", "dry-run", "no-trim"];
 const VALUED = new Set(VALUED_NAMES.map((n) => `--${n}`));
 const SWITCHES = new Set(SWITCH_NAMES.map((n) => `--${n}`));
@@ -196,7 +198,7 @@ function parseTime(name, value) {
 const { UNPRINTABLE, escaped, terminal } = require("./lib/text");
 const { toJson } = require("./lib/json");
 const { readFocus, readClose, readSteady, readLook, asGiven, focusWords, pageWords, howWords, names } = require("./lib/focus");
-const { gifOptions } = require("./lib/readme");
+const { refuseForGif, gifOptions } = require("./lib/readme");
 
 // What a character of UNPRINTABLE is, in the words makersmcp says it in.
 const kindOf = (c) => (/[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/.test(c) ? "a bidi control" : /[\u{e0000}-\u{e007f}]/u.test(c) ? "a tag character" : /\p{Cs}/u.test(c) ? "a lone half of a surrogate pair" : "a line break or a control character");
@@ -521,6 +523,7 @@ function build(r) {
   if (rest.length !== 1) throw new Error(`Give one video, for example: ${example("reframekit film.mp4 --for tiktok,square", '{"video": "film.mp4", "for": "tiktok,square"}')}`);
   if ("captions" in raw) throw new Error(`--captions is a check option, for example: ${example("reframekit check reframekit-film --captions captions.ass", '{"command": "check", "target": "reframekit-film", "captions": "captions.ass"}')}`);
   const options = { ...flags, command: "reframe", video: rest[0], places: parsePlaces(raw.for === undefined ? "all" : raw.for), mode: "follow" };
+  refuseForGif(options.places, raw);
   if (raw.mode !== undefined) {
     options.mode = raw.mode.toLowerCase();
     if (!MODES.includes(options.mode)) throw new Error(`--mode takes ${MODES.join(", ")}`);
@@ -661,6 +664,7 @@ function dryRunPlan(options) {
       mb: options.mb,
       area: options.area ? [options.area.x, options.area.y, options.area.w, options.area.h] : null,
       waits: options.waits ?? null,
+      skip: options.skip || null,
       ...range,
       seconds: options.seconds ?? null,
       trim: options.trim,
@@ -711,7 +715,7 @@ function dryRunText(d) {
   } else if (d.mb) {
     const { areaText } = require("./lib/gifreport");
     lines.push(`reframekit would ${d.command === "plan" ? "plan a GIF" : "make a GIF"} of ${d.video} in ${d.out} (${d.command === "plan" ? "" : "readme.gif, "}sheet.png, look.png, formats.json and FORMATS.md):`);
-    lines.push(`  ${d.area ? `${areaText(d.area)} of its picture` : "its whole picture"}, at most ${d.mb} MB${d.fps ? ` and ${d.fps} frames a second` : ""}, ${d.seconds ? `at most ${d.seconds} s` : d.trim ? "cut to a minute" : "up to 3 minutes"}${d.waits ? `, waits longer than ${d.waits} s cut to that` : ""}`);
+    lines.push(`  ${d.area ? `${areaText(d.area)} of its picture` : "its whole picture"}, at most ${d.mb} MB${d.fps ? ` and ${d.fps} frames a second` : ""}, ${d.seconds && (d.seconds < 60 || !d.trim) ? `at most ${d.seconds} s` : d.trim ? "cut to a minute" : "up to 3 minutes"}${d.waits ? `, waits longer than ${d.waits} s cut to that` : ""}${d.skip ? `, without ${d.skip.map((s) => `${s.from} s to ${s.to} s`).join(" and ")}` : ""}`);
     if (d.from !== undefined) lines.push(`  ${d.to === null ? `the part from ${timeWords(d.from)} on` : partWords(d)}`);
   } else {
     const looks = d.look || (d.mode === "follow" && !d.crop) ? ", look.png" : "";

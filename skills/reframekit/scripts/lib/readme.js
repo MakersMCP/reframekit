@@ -11,11 +11,11 @@
 
 const fs = require("node:fs");
 const path = require("node:path");
-const { mustRun, openPicture, probe, onShow, STANDS } = require("./ffmpeg");
+const { mustRun, openPicture, probe, onShow, mediaEnd, STANDS } = require("./ffmpeg");
 const { trimFor, frameGraph, roomForLast } = require("./render");
 const { spanOf, onFilesClock, backAt } = require("./part");
 const { fitGif, gifFile, gifInfo, rateText, FASTEST, SLOWEST } = require("./gifsize");
-const { changesOf, waitsIn, boxOf, momentsOf } = require("./changes");
+const { Changes, waitsIn, boxOf, momentsOf } = require("./changes");
 const { momentsLayout, drawMoments, framesAt, drawLooks, sheetTitle } = require("./sheet");
 const { pagesFor, pagesAsJson } = require("./focus");
 const { wayIn, sure, NEW, finishStage, turn, printOf } = require("./folder");
@@ -35,10 +35,11 @@ const r6 = (x) => Math.round(x * 1e6) / 1e6;
 const MB = 5;
 const MB_LEAST = 0.5;
 const MB_MOST = 10;
-// The seconds a GIF is cut to, from a minute on, as its last picture stands for
-// one more; and the most one can have.
-const LENGTH = { max: 59, cut: 60 };
-const LONGEST = 180;
+// The seconds a GIF is cut to where it would be longer than a minute, as its last
+// picture stands for one more, a little over it, as a film of a minute can last
+// 60.06 s; and the most one can have.
+const LENGTH = { max: 59, cut: 61 };
+const { LONGEST } = words;
 const FPS_LEAST = 5;
 const FPS_MOST = 50;
 
@@ -76,9 +77,33 @@ function readMb(value) {
 const WAITS_LEAST = 0.3;
 const WAITS_MOST = 30;
 
+// The stretches of the video to leave out, "19-22.5,1:05-1:20", in their order and
+// those that touch as one.
+const SKIPS = 40;
+function readSkip(value, parseTime) {
+  const list = value.split(",").map((one) => {
+    const m = /^([^-]+)-([^-]+)$/.exec(one.trim());
+    if (!m) throw new Error(`--skip takes stretches of the video to leave out, each from a second to another, such as 19-22.5 or 1:05-1:20,1:31-1:34, not ${cut(one.trim() || value)}`);
+    const [from, to] = [parseTime("--skip", m[1].trim()), parseTime("--skip", m[2].trim())];
+    if (!(to > from)) throw new Error(`--skip takes a stretch from a second to a later one, not ${cut(one.trim())}`);
+    return { from, to };
+  });
+  if (list.length > SKIPS) throw new Error(`--skip takes up to ${SKIPS} stretches, not ${list.length}`);
+  return joined(list);
+}
+const joined = (list) => {
+  const out = [];
+  for (const one of [...list].sort((a, b) => a.from - b.from)) {
+    const last = out[out.length - 1];
+    if (last && one.from <= last.to + 1e-6) last.to = Math.max(last.to, one.to);
+    else out.push({ from: one.from, to: one.to });
+  }
+  return out;
+};
+
 // Reads the options of a GIF's run from the raw values, those of --for readme
-// alone, and refuses what a GIF has no use for. `parseTime` is reframekit.js's.
-const OWN = ["mb", "area", "waits"];
+// alone. `parseTime` is reframekit.js's.
+const OWN = ["mb", "area", "waits", "skip"];
 const NONE = {
   mode: "it keeps the picture's own shape, or that of the part --area gives",
   pad: "it keeps the picture's own shape, or that of the part --area gives",
@@ -92,6 +117,12 @@ const NONE = {
   lufs: "it has no sound",
   cover: "it has no cover: a page shows its first picture until it plays",
 };
+// What a GIF has no use for is refused before any of it is read.
+function refuseForGif(places, raw) {
+  if (!places.some((p) => p.gif)) return;
+  if (places.length > 1) throw new Error("--for readme makes a GIF in a run of its own: give the other places a run of theirs");
+  for (const [key, why] of Object.entries(NONE)) if (raw[key] !== undefined) throw new Error(`${key === "focus" ? "focus" : `--${key}`} is not for the GIF --for readme makes: ${why}`);
+}
 function gifOptions(options, raw, parseTime) {
   const gif = options.places.some((p) => p.gif);
   const given = (key) => raw[key] !== undefined;
@@ -100,11 +131,11 @@ function gifOptions(options, raw, parseTime) {
     if (own.length) throw new Error(`--${own[0]} is for a GIF, which --for readme makes`);
     return;
   }
-  if (options.places.length > 1) throw new Error("--for readme makes a GIF in a run of its own: give the other places a run of theirs");
-  for (const [key, why] of Object.entries(NONE)) if (given(key)) throw new Error(`${key === "focus" ? "focus" : `--${key}`} is not for the GIF --for readme makes: ${why}`);
   if (options.fps !== undefined && !(options.fps >= FPS_LEAST && options.fps <= FPS_MOST)) throw new Error(`--fps takes ${FPS_LEAST} to ${FPS_MOST} for a GIF, the most frames a second it may have`);
+  if (options.seconds > LONGEST) throw new Error(`--seconds takes at most ${LONGEST} for a GIF`);
   options.mb = given("mb") ? readMb(raw.mb) : MB;
   if (given("area")) options.area = readArea(raw.area);
+  if (given("skip")) options.skip = readSkip(raw.skip, parseTime);
   if (given("waits")) {
     options.waits = parseTime("--waits", raw.waits);
     if (!(options.waits >= WAITS_LEAST && options.waits <= WAITS_MOST)) throw new Error(`--waits takes the seconds a still stretch may last, ${WAITS_LEAST} to ${WAITS_MOST}, not ${cut(String(raw.waits))}`);
@@ -113,26 +144,59 @@ function gifOptions(options, raw, parseTime) {
 
 // ─── how long it is ────────────────────────────────────────────────────────
 
+// What of a stretch is outside of those in `gaps`, which are in their order.
+function outside({ from, to }, gaps) {
+  const out = [];
+  let at = from;
+  for (const g of gaps) {
+    if (g.to <= at || g.from >= to) continue;
+    if (g.from > at) out.push({ from: at, to: g.from });
+    at = g.to;
+  }
+  if (at < to) out.push({ from: at, to });
+  return out;
+}
+
 // The stretches a GIF leaves out where the recording waits longer than `most`:
-// all of a wait but its first seconds.
-const passedOf = (waits, most) => (most === undefined ? [] : waits.filter((w) => w.to - w.from > most + 0.05).map((w) => ({ from: r3(w.from + most), to: r3(w.to) })));
+// all of a wait but its first seconds, of what is not skipped anyway.
+function passedOf(waits, most, skipped = []) {
+  if (most === undefined) return [];
+  return waits.flatMap((w) => {
+    let stays = most;
+    return outside(w, skipped).flatMap(({ from, to }) => {
+      const at = from + stays;
+      stays = Math.max(0, at - to);
+      return to - at > 0.05 ? [{ from: r3(at), to: r3(to) }] : [];
+    });
+  });
+}
 
 // The GIF's own clock, which stands still where the recording is passed over:
 // on() gives the GIF's second for one of the video, back() the video's.
 function clockOf(passed, from) {
   const on = (t) => passed.reduce((left, p) => left - Math.max(0, Math.min(t, p.to) - p.from), t) - from;
-  const back = (s) => passed.reduce((t, p) => (t > p.from + 1e-6 ? t + p.to - p.from : t), s + from);
+  const back = (s) => passed.reduce((t, p) => (t >= p.from - 1e-6 ? t + p.to - p.from : t), s + from);
   return { on, back };
 }
 
 // Where the picture ends, which a longer sound can follow.
 function pictureTill(info, data, span) {
   const v = info.video;
+  if (info.part && Number.isFinite(info.part.ends) && info.part.ends > span.from && info.part.ends < span.to - 0.05) return info.part.ends;
   if (info.last !== undefined || (info.part && info.part.last !== undefined)) return span.to;
   const origin = Number.isFinite(info.origin) ? info.origin : 0;
   const own = v.duration > 0 ? v.startTime + v.duration - origin : !info.part && Number.isFinite(data.lastFrameTime) ? data.lastFrameTime + 1 / (v.fps > 0 ? v.fps : 30) : Infinity;
-  const till = Math.min(own, (info.part && info.part.ends) ?? Infinity);
-  return till < span.to - 0.05 ? till : span.to;
+  return own < span.to - 0.05 ? own : span.to;
+}
+
+// Where the last frame ends, well before `till`, or null: a file can state more
+// than it holds, as one cut off in its download does.
+const SHORT = 0.5;
+async function framesEnd(info, data, span, till, name) {
+  const last = data.lastFrameTime;
+  if (info.last !== undefined || (info.part && info.part.last !== undefined) || !(till - last > SHORT)) return null;
+  const ends = await mediaEnd({ ...info, audio: null, part: { from: span.from, to: till, last } }, name, null);
+  return ends !== null && ends < till - SHORT && ends > span.from ? ends : null;
 }
 
 // How long a frame stands at least, in hundredths of a second: as the rate asked
@@ -228,6 +292,45 @@ async function picturesOf(places, { w, h, delay, work }) {
   return out;
 }
 
+// How much there is to see in a small picture: its edges, a strong one counting
+// for no more than a line of letters does, and the noise of a flat ground for
+// nothing.
+const EDGE_LEAST = 6;
+const EDGE_MOST = 48;
+function fullness(px, w, h) {
+  let sum = 0;
+  let above = new Float32Array(w);
+  for (let y = 0; y < h; y++) {
+    const row = new Float32Array(w);
+    for (let x = 0; x < w; x++) {
+      const i = 3 * (y * w + x);
+      row[x] = 0.299 * px[i] + 0.587 * px[i + 1] + 0.114 * px[i + 2];
+      for (const d of [x ? Math.abs(row[x] - row[x - 1]) : 0, y ? Math.abs(row[x] - above[x]) : 0]) if (d >= EDGE_LEAST) sum += Math.min(EDGE_MOST, d);
+    }
+    above = row;
+  }
+  return sum;
+}
+
+// Where most of a GIF's bytes go, when that is a small part of its time: the
+// shortest stretch that holds HEAVY of them, in places, or null. Its first picture
+// is a whole one whatever moves. A GIF was held to its size from HELD of it on.
+const HELD = 0.85;
+const HEAVY = 0.6;
+const BRIEF = 0.25;
+function heavyOf(images) {
+  const sizes = images.map((m, k) => (k ? m.data.length : 0));
+  const all = images.reduce((sum, m) => sum + m.data.length, 0);
+  let [held, a, best] = [0, 1, null];
+  for (let z = 1; z < images.length; z++) {
+    held += sizes[z];
+    while (held - sizes[a] >= HEAVY * all) held -= sizes[a++];
+    const [from, to] = [images[a].from, images[z].from + 1];
+    if (held >= HEAVY * all && (!best || to - from < best.to - best.from)) best = { from, to, share: held / all };
+  }
+  return best && best.to - best.from <= BRIEF * images[images.length - 1].until ? best : null;
+}
+
 // ─── the run ───────────────────────────────────────────────────────────────
 
 // A plan or a render, from where reframe.js has read what the video is, picked
@@ -244,37 +347,61 @@ async function makeGif({ video, options, info, stage, folder, dir, source, notes
   const next = words.nextParams({ ...from, options });
   const most = options.mb * 1e6;
   log(`Reading ${name} (${v.displayWidth}x${v.displayHeight}, ${words.partText(info, span)})`);
-  const data = await read(info, work, dir);
   const area = areaIn(options.area, v);
+  const seen = new Changes(area && { x: area.x / v.displayWidth, y: area.y / v.displayHeight, w: area.w / v.displayWidth, h: area.h / v.displayHeight });
+  const data = await read(info, work, dir, (copy, gw, gh) => seen.take(copy, gw, gh));
   if (data.picture && !area) notes.push(`Black bars were found around the picture, so the GIF shows the ${data.picture.w}x${data.picture.h} inside them.`);
   const picture = area || data.picture || { x: 0, y: 0, w: v.displayWidth, h: v.displayHeight };
   if (!times && (v.variable || v.fps < 1 / STANDS || info.last !== undefined)) times = await ifListed("times");
 
   // What it shows, and for how long.
-  const till = pictureTill(info, data, span);
+  const stated = pictureTill(info, data, span);
+  const short = await framesEnd(info, data, span, stated, name);
+  if (short !== null) notes.push(`The last frame of ${name} is at ${words.secs(data.lastFrameTime)}, though the file states ${words.secs(stated)}, so the GIF ends there.`);
+  const till = short ?? stated;
   const shown = { from: span.from, to: till };
-  const changes = changesOf(data.frames, shown);
-  const waits = waitsIn(changes, shown);
-  const passed = passedOf(waits, options.waits);
-  const clock = clockOf(passed, span.from);
+  const changes = seen.within(data.frames.map((f) => f.t), shown);
+  const waits = waitsIn(changes, shown, data);
+  const skipped = (options.skip || []).map((s) => ({ from: Math.max(s.from, span.from), to: Math.min(s.to, till) }));
+  const past = skipped.findIndex((s) => !(s.to > s.from));
+  if (past >= 0) throw new Error(`--skip leaves out ${words.secs(options.skip[past].from)} to ${words.secs(options.skip[past].to)}, which is not in ${info.part ? "the part" : "the video"}: that goes from ${words.secs(span.from)} to ${words.secs(till)}`);
   const delay = fastestOf(v, options.fps);
   // It has no windows, which the look pages ask of a shot.
   const shots = shotsIn(data).map((s) => ({ ...s, windows: {} }));
-  const whole = clock.on(till);
-  const trim = trimFor({ limits: { seconds: LENGTH } }, { duration: whole, shots: shots.map((s) => ({ start: clock.on(s.start) })), seconds: options.seconds, trim: options.trim !== false, fps: 100 / delay, videoFps: v.fps });
-  if (!trim && whole > LONGEST) throw new Error(`The GIF would last ${whole.toFixed(2)} s, and --no-trim keeps one of up to ${LONGEST} s: give a shorter part with --from and --to`);
-  const lasts = trim ? trim.end : whole;
-  const ends = trim && { ...trim, end: r3(clock.back(trim.end)), ...(trim.before === undefined ? {} : { before: r3(clock.back(trim.before)) }) };
-  const stills = waits.map((w) => ({ from: r3(w.from), to: r3(Math.min(w.to, ends ? ends.end : w.to)) })).filter((w) => w.to - w.from >= words.TOLD);
-  const box = boxOf(data.frames, { from: span.from, to: ends ? ends.end : till }, v);
+  // How long the GIF is with waits of `most` seconds at most, and where in the
+  // video it ends.
+  const lengthWith = (most) => {
+    const passed = passedOf(waits, most, skipped);
+    const gone = joined([...passed, ...skipped]);
+    const clock = clockOf(gone, span.from);
+    const whole = clock.on(till);
+    const trim = trimFor({ limits: { seconds: LENGTH } }, { duration: whole, shots: shots.map((s) => ({ start: clock.on(s.start) })), seconds: options.seconds, trim: options.trim !== false, fps: 100 / delay, videoFps: v.fps });
+    return { passed, gone, clock, whole, trim, lasts: trim ? trim.end : whole, at: r3(trim ? clock.back(trim.end) : till) };
+  };
+  const { passed, gone, clock, whole, trim, lasts, at } = lengthWith(options.waits);
+  if (!(whole >= 0.2)) throw new Error(`--skip leaves nothing of ${info.part ? "the part" : "the video"}, which goes from ${words.secs(span.from)} to ${words.secs(till)}`);
+  if (!options.plan && lasts > LONGEST) throw new Error(`The GIF would last ${whole.toFixed(2)} s, and --no-trim keeps one of up to ${LONGEST} s: give a shorter part with --from and --to`);
+  const ends = trim && { ...trim, end: at, ...(trim.before === undefined ? {} : { before: r3(clock.back(trim.before)) }) };
+  // A plan names every wait of the part, which is chosen by them.
+  const until = ends && !options.plan ? ends.end : till;
+  const stills = waits.flatMap((w) => outside(w, skipped)).map((w) => ({ from: r3(w.from), to: r3(Math.min(w.to, until)) })).filter((w) => w.to - w.from >= words.TOLD);
+  const less = options.waits === undefined && stills.length ? lengthWith(words.ONE) : null;
+  const all = data.picture || { x: 0, y: 0, w: v.displayWidth, h: v.displayHeight };
+  const changed = boxOf(changes, { from: span.from, to: ends ? ends.end : till }, v, all);
+  const box = changed && changed.w * changed.h < all.w * all.h ? changed : null;
   const list = (p) => [p.x, p.y, p.w, p.h];
   const gif = {
     mb: options.mb,
     shows: list(picture),
-    changes: box && list(box),
+    // The part of the picture nearly all that changes lies in: all of it where
+    // that is most of it, and null where nothing changes.
+    changes: changed && list(changed),
     waits: options.waits ?? null,
     stills,
-    passed: passed.map((p) => ({ from: p.from, to: p.to })).filter((p) => !ends || p.from < ends.end),
+    // What it would be with waits of a second at most.
+    ...(less ? { withoutWaits: { lasts: r3(less.lasts), at: less.at } } : {}),
+    passed: passed.filter((p) => !ends || p.from < ends.end),
+    ...(skipped.length ? { skipped: skipped.map((s) => ({ from: r3(s.from), to: r3(s.to) })) } : {}),
     // Of the plan's part, before a cut to the length a GIF has at most.
     whole: r3(whole),
     lasts: r3(lasts),
@@ -306,7 +433,7 @@ async function makeGif({ video, options, info, stage, folder, dir, source, notes
     files.push(...earlierGif(place, folder, kept));
   } else {
     const limits = [options.seconds, ...(options.trim !== false ? [LENGTH.max] : [])].filter((s) => s > 0);
-    const frames = framesOf({ info, name, picture, times, work, ends, passed, limits });
+    const frames = framesOf({ info, name, picture, times, work, ends, passed: gone, limits });
     const made = await fitGif({ width: picture.w, height: picture.h, seconds: lasts, most, fastest: delay, frames, log });
     if (made.missed) throw new Error(`${name} makes no GIF of ${options.mb} MB: ${words.secs(lasts)} of it weigh more even at ${made.lowest.width}x${made.lowest.height} and ${rateText(made.lowest.delay)} frames a second. Give a shorter part with --from and --to, a smaller part of its picture with --area, or a larger --mb`);
     fs.writeFileSync(path.join(wayIn(work), GIF), gifFile(made), NEW);
@@ -317,19 +444,25 @@ async function makeGif({ video, options, info, stage, folder, dir, source, notes
     log("Drawing sheet.png and look.png");
     const last = made.frames - 1;
     const on = (t) => Math.max(0, Math.min(last, Math.round((clock.on(t) * 100) / made.delay)));
-    const inside = changes.filter((s) => !passed.some((p) => s.t >= p.from && s.t < p.to) && (!ends || s.t < ends.end));
+    const inside = changes.filter((s) => !gone.some((p) => s.t >= p.from && s.t < p.to) && (!ends || s.t < ends.end));
     const places = [...new Set([...momentsOf(inside, { from: span.from, to: ends ? ends.end : till }).map(on), last])].sort((a, b) => a - b);
     const layout = momentsLayout(places.length, made.width, made.height);
     const small = await picturesOf(places, { w: layout.w, h: layout.h, delay: made.delay, work });
     const ofVideo = (k) => clock.back((k * made.delay) / 100);
+    const heavy = back.bytes > HELD * most && heavyOf(made.images);
+    if (heavy) gif.heavy = { from: r3(ofVideo(heavy.from)), to: r3(ofVideo(heavy.to)), share: Math.round(100 * heavy.share) / 100 };
     const page = drawMoments({ file: "sheet.png", title: title([made.width, made.height], says.seconds, "GIF"), words: "PICTURES OF THE GIF, EACH WITH ITS SECOND THERE AND THE VIDEO'S.", moments: places.map((k) => ({ label: `${((k * made.delay) / 100).toFixed(1)} S (${ofVideo(k).toFixed(1)})`, pixels: small.get(k) || null })), layout });
     put(page.file, page.png);
-    // The one that stands longest, as large as a README has it.
-    const longest = made.images.reduce((a, b) => (b.until - b.from > a.until - a.from ? b : a));
-    const wide = words.wideInReadme(made);
-    const high = Math.max(1, Math.round((wide * made.height) / made.width));
-    const one = await picturesOf([longest.from], { w: wide, h: high, delay: made.delay, work });
-    if (!looks.length) put("look.png", words.asShown(one.get(longest.from), wide, high));
+    // The fullest of them, as large as a README has it: letters are read there.
+    if (!looks.length) {
+      const full = places.map((k) => (small.has(k) ? fullness(small.get(k), layout.w, layout.h) : -1));
+      const fullest = places[full.lastIndexOf(Math.max(...full))];
+      const wide = words.wideInReadme(made);
+      const high = Math.max(1, Math.round((wide * made.height) / made.width));
+      const one = await picturesOf([fullest], { w: wide, h: high, delay: made.delay, work });
+      put("look.png", words.asShown(one.get(fullest), wide, high));
+      gif.fullest = r3((fullest * made.delay) / 100);
+    }
     fs.renameSync(path.join(wayIn(work), GIF), path.join(wayIn(stage.stage), GIF));
     files.push({
       place: place.name,
@@ -387,4 +520,4 @@ function earlierGif(place, folder, kept) {
   return [{ place: place.name, label: place.label, file: GIF, ...(says ? { width: says.width, height: says.height, seconds: says.seconds } : {}), bytes, pass: !checks.some((c) => c.status === "fail"), checks, earlier: true }];
 }
 
-module.exports = { gifOptions, readArea, areaIn, readMb, passedOf, clockOf, fastestOf, framesOf, makeGif, GIF, LONGEST };
+module.exports = { refuseForGif, gifOptions, readSkip, heavyOf, readArea, areaIn, readMb, passedOf, clockOf, fastestOf, framesOf, makeGif, GIF, LONGEST };

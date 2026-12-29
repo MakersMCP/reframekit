@@ -735,8 +735,8 @@ async function reframed(video, options) {
     return new Error(`${holds} under ${info.duration.toFixed(2)} s of sound, not a video to reframe: hold its picture as long as the sound first, as ffmpeg's tpad filter does`);
   };
   // The reading of the picture, with a brief one refused in those words.
-  const read = (info, work, dir) =>
-    analyze(info.file, info, { work, log, name: path.basename(video), shown: dir }).catch((err) => {
+  const read = (info, work, dir, onCopy) =>
+    analyze(info.file, info, { work, log, name: path.basename(video), shown: dir, onCopy }).catch((err) => {
       throw err.brief ? briefRefusal(err.brief.frames, err.brief.seconds, info) : err;
     });
   usable(found);

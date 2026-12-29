@@ -48,6 +48,7 @@ function nextParams({ video, out = null, options }) {
   const next = { video, for: "readme", mb: options.mb };
   for (const key of ["from", "to", "waits", "seconds", "fps"]) if (options[key] !== undefined && options[key] !== null) next[key] = options[key];
   if (options.area) next.area = areaText([options.area.x, options.area.y, options.area.w, options.area.h]);
+  if (options.skip) next.skip = options.skip.map((s) => `${s.from}-${s.to}`).join(",");
   if (options.trim === false) next["no-trim"] = true;
   if (out) next.out = out;
   return next;
@@ -58,9 +59,28 @@ function nextParams({ video, out = null, options }) {
 const TOLD = 2;
 const ONE = 1;
 const WAITS = 12;
-// A GIF this near the size it may have was held to it.
-const FULL = 0.85;
+// The seconds a GIF can last at most.
+const LONGEST = 180;
 const sum = (list, of) => list.reduce((all, one) => all + of(one), 0);
+
+// What --waits 1 would make of the GIF: shorter by so much, and where it is cut
+// to a length, more of the video in it.
+const CLEAR = 0.05;
+function withoutWaits({ lasts, ends, withoutWaits: less }) {
+  const shorter = lasts - less.lasts > CLEAR ? `${secs(lasts - less.lasts)} shorter` : "";
+  if (ends && less.at > ends.at + CLEAR) return `, and the GIF then reaches ${secs(less.at)} of the video${shorter ? ` and is ${shorter}` : ""}`;
+  return shorter && ` and makes the GIF ${shorter}`;
+}
+
+// Whether a README shows the part `box` of a picture clearly larger than it
+// shows all of it, `wide` pixels of it: one it does not shrink is no larger for
+// being alone. A phone's screen stays whole.
+const LARGER = 1.25;
+function viewIsLarger([, , w, h], [, , bw, bh], wide = w) {
+  if (isTall({ width: w, height: h })) return false;
+  const shown = Math.min(wide, README_WIDE) / w;
+  return wideInReadme({ width: bw, height: bh }) / bw >= LARGER * shown;
+}
 
 // What a run found of the recording, one sentence to a line.
 function facts(r) {
@@ -68,22 +88,32 @@ function facts(r) {
   const lines = [];
   const made = r.files.find((f) => !f.earlier);
   const [, , w, h] = gif.shows;
+  const { width, height } = r.source;
   // How long it is, and where it was cut.
   if (gif.ends) {
     const why = gif.ends.why === "asked" ? `--seconds asks for ${gif.ends.limit} s at most` : "a GIF for a README lasts a minute at most";
-    const at = gif.ends.atCut ? `where the picture changes${typeof gif.ends.before === "number" ? ` at ${secs(gif.ends.before)}` : ""}` : "with no change of the picture to end at before";
-    lines.push(`${r.plan ? "It will end" : "It ends"} at ${secs(gif.ends.at)} of the video, ${at}: ${why}, and all of it would be ${secs(gif.whole)}. Give the part to show with --from and --to.`);
-  }
+    const at = gif.ends.atCut ? `, where another screen begins${typeof gif.ends.before === "number" ? ` at ${secs(gif.ends.before)}` : ""}` : "";
+    lines.push(`${r.plan ? "It will end" : "It ends"} at ${secs(gif.ends.at)} of the video${at}: ${why}${at ? "" : ", no other screen begins shortly before"}, and all of it would be ${secs(gif.whole)}. Give the part to show with --from and --to.`);
+  } else if (gif.lasts > LONGEST) lines.push(`That is longer than the ${LONGEST} s --no-trim keeps: give a shorter part with --from and --to.`);
+  if (gif.skipped) lines.push(`${r.plan ? "It will leave out" : "It leaves out"} ${names(gif.skipped.map((s) => `${secs(s.from)} to ${secs(s.to)}`))} of the video, as --skip asks.`);
+  const list = gif.stills.slice(0, WAITS).map((s) => `${secs(s.from)} to ${secs(s.to)}`);
+  if (gif.stills.length > WAITS) list.push(`${gif.stills.length - WAITS} more`);
+  const waits = list.length ? `The recording waits from ${names(list)}: nothing changes there, or no more than a caret, a spinner or a counter. ` : "";
   const left = sum(gif.passed, (p) => p.to - p.from);
-  if (gif.waits !== null) lines.push(left > 0 ? `${secs(left)} in which the recording waits ${r.plan ? "will be" : "are"} left out: ${gif.waits} s of each wait stay.` : `It has no wait longer than the ${gif.waits} s of --waits.`);
-  else if (gif.stills.length) {
-    const spared = sum(gif.stills, (s) => s.to - s.from - ONE);
-    const list = gif.stills.slice(0, WAITS).map((s) => `${secs(s.from)} to ${secs(s.to)}`);
-    if (gif.stills.length > WAITS) list.push(`${gif.stills.length - WAITS} more`);
-    lines.push(`The recording waits, with nothing or next to nothing changing, from ${names(list)}. --waits ${ONE} leaves ${ONE} s of each and makes the GIF ${secs(spared)} shorter${made && made.bytes > FULL * r.gif.mb * 1e6 ? ", so the rest gets more of its size" : ""}.`);
+  const out = r.plan ? "will be left out" : "are left out";
+  if (gif.waits === null) {
+    if (waits) lines.push(`${waits}--waits ${ONE} leaves ${ONE} s of every wait${withoutWaits(gif)}.`);
+  } else if (left > 0) lines.push(`${waits}${secs(left)} ${waits ? "of that" : "in which the recording waits"} ${out}: each wait keeps ${gif.waits} s.`);
+  else lines.push(`${waits}It has no wait longer than the ${gif.waits} s of --waits.`);
+  if (gif.heavy) {
+    const { from, to, share } = gif.heavy;
+    const skip = [...(gif.skipped || []), { from: Math.floor(10 * from) / 10, to: Math.ceil(10 * to) / 10 }].map((s) => `${s.from}-${s.to}`).join(",");
+    lines.push(`${Math.round(100 * share)}% of its size is in ${secs(from)} to ${secs(to)} of the video. Where that shows nothing that matters, as lines that scroll by, --skip ${skip} leaves it out, and the rest gets its size.`);
   }
   // Which part of the picture.
-  if (gif.changes && !r.asked) lines.push(`Nearly all that changes is in ${areaText(gif.changes)} of the picture's ${w}x${h}. Give that, or what belongs to it, as --area for a larger view of it.`);
+  const all = gif.changes && String(gif.changes) === String(r.source.picture);
+  if (gif.changes && !r.asked && !all && viewIsLarger(gif.shows, gif.changes, made && made.width)) lines.push(`Nearly all that changes is in ${areaText(gif.changes)} of the video's ${width}x${height}. Give that, or what belongs to it, as --area for a larger view of it.`);
+  if (r.plan && all) lines.push("What changes is spread over most of the picture, so look.png has no frame round it.");
   if (r.plan && w > 1.5 * README_WIDE && !isTall({ width: w, height: h })) lines.push(`A README shows it about ${README_WIDE} pixels wide, ${Math.round((100 * README_WIDE) / w)}% of its size in the video.`);
   return lines;
 }
@@ -105,11 +135,11 @@ function markdown(r, { next, program = "reframekit", removed = [] } = {}) {
     lines.push(`# A GIF of ${md(r.video)} for a README: the plan`, "", `${of}. Nothing was made for this plan.`, "");
     lines.push(`- sheet.png shows ${r.gif.moments.length} moments of the video, each with its second there. Choose the part by it: --from and --to.`);
     lines.push(`- ${names(pages)} ${pages.length > 1 ? "show" : "shows"} the picture with a ruler in the video's pixels. Choose the part of it by that, if not all of it: --area "left,top WIDTHxHEIGHT".`);
-    lines.push("", "## What it has", "", `- It will last ${secs(r.gif.lasts)}.`);
+    lines.push("", "## What it has", "", `- It will last ${secs(r.gif.lasts)} and stand on its last picture for a second.`);
   } else {
     lines.push(`# A GIF of ${md(r.video)} for a README`, "", `${GIF}: ${oneLine(made, r.gif.mb)}. From ${md(r.video)}, ${of}.`, "");
     lines.push("Put it beside README.md, and this line into README.md with what it shows in place of Demo:", "", "```markdown", pasted(made), "```", "");
-    lines.push(`Look at sheet.png, which has pictures of the GIF itself, each with its second there and the video's${pages.length ? "" : `, and at look.png, the one that stands longest as large as a README has it on an ordinary screen: its letters have to be read there`}.`);
+    lines.push(`Look at sheet.png, which has pictures of the GIF itself, each with its second there and the video's${pages.length ? "" : `, and at look.png, the one at ${r.gif.fullest.toFixed(1)} s, the fullest of them, as large as a README has it on an ordinary screen: its letters have to be read there`}.`);
     lines.push("", "## What it has", "");
     if (r.asked) lines.push(`- The part ${areaText(r.gif.shows)} of the picture.`);
     lines.push("- It goes round without end, and its last picture stands a second before it begins again.");
@@ -125,7 +155,7 @@ function markdown(r, { next, program = "reframekit", removed = [] } = {}) {
   }
   if (r.notes.length) lines.push("", "## Notes", "", ...r.notes.map((n) => `- ${md(n)}`));
   lines.push("", r.plan ? "## Next" : "## Change it", "");
-  if (!r.plan) lines.push('- Letters too small: a smaller part of the picture, "area". Too few frames a second: a shorter part, "from" and "to", its waits left out, "waits": 1, or more "mb".');
+  if (!r.plan) lines.push('- Letters too small: a smaller part of the picture, "area". Too few frames a second: a shorter part, "from" and "to", or more "mb".' + (next.out ? ' A GIF of another part goes into a folder of its own, another "out".' : ""));
   lines.push(`- ${r.plan ? "Then make it" : "Then make it again"}, from the folder this ${r.plan ? "plan" : "run"} was started in: write the parameters below, with what you chose, to a new file and run ${codeSpan(runWith(program))}, which reads that file and removes it before it starts.`, "", "```json", paramsLine(next), "```");
   return lines.join("\n") + "\n";
 }
@@ -151,4 +181,4 @@ function summaryLines({ formats, asked, dir, next, program, removed }, readable)
   return lines;
 }
 
-module.exports = { GIF, TOLD, secs, areaText, partText, wideInReadme, pasted, lookWords, asShown, nextParams, markdown, summaryLines, sources: sourcesOf };
+module.exports = { GIF, TOLD, ONE, LONGEST, secs, areaText, partText, wideInReadme, pasted, lookWords, asShown, nextParams, markdown, summaryLines, sources: sourcesOf };

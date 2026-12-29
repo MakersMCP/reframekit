@@ -85,15 +85,17 @@ For "make a GIF of this for my README" or "a GIF of the 20 seconds from 0:55, un
 {"video": "recording.mov", "for": "readme", "from": "0:55", "to": "1:20", "mb": 3, "plan": true}
 ```
 
-   Leave `from` and `to` out for all of the video, and `mb` where the user names no size: it is 5 then, and 10 at most, the largest picture GitHub takes in an issue, a pull request or a comment. Open `sheet.png`, moments of the part, each with its second, and `look.png` (and `look-2.png` and on), its picture with a ruler in the video's pixels and a dashed frame round what changes. The run names the stretches in which the recording waits.
+   Leave `from` and `to` out for all of the video, and `mb` where the user names no size: it is 5 then, and 10 at most, the largest picture GitHub takes in an issue, a pull request or a comment. Open `sheet.png`, moments of the part, each with its second, and `look.png` (and `look-2.png` and on), its picture with a ruler in the video's pixels, and a dashed frame round what changes where that is a part of it. The run names the stretches in which the recording waits.
 2. Choose what it shows. A README is about 850 pixels wide, so a whole desktop window with its side panels ends up with letters too small to read. Where something has to be read, or the window holds panels the demo is not about, give `area`, its left and top edge on the ruler and then its size, as in `"area": "700,60 2080x1580"`: the part the demo happens in, with everything in it that is clicked or that changes and matters, and with its edges beside a button or a panel, never through one. A phone's screen, or the window of an app that is the demo itself, stays whole, its side menu too: leave `area` out.
 3. Make it: the same parameters without `plan`, with `area` where you chose one. It takes about half a minute to two minutes and prints how far it is. Never run it again in the hope of a better size, only to change what it shows.
-4. Look at `sheet.png`, which now has pictures of the GIF itself, and at `look.png`, the one that stands longest, as large as a README has it: its letters have to be read there. Where they are too small, take a smaller `area`, a shorter part or more `mb`.
+4. Look at `sheet.png`, which now has pictures of the GIF itself, and at `look.png`, the fullest of them, as large as a README has it: its letters have to be read there. Where they are too small, take a smaller `area`, a shorter part or more `mb`.
 5. Give the user `readme.gif` with the line for README.md that `FORMATS.md` has, and tell them its width, its frames a second, its size in MB and what was left out of the picture or the time. A phone's GIF is twice as wide as it should stand there, so its line is an `<img>` with a width.
 
-- `"waits": 1` leaves one second of every wait, as of a build that runs or a page that loads, and all the rest at its own speed. Give it when the user wants the GIF short, or when waits take a good part of it, and say so: the demo then looks quicker than it was.
-- It ends at about a minute, at a change of screen where one is near, and with `"no-trim": true` at three. `fps` is the most frames a second it may have, 25 unless given.
+- `"waits": 1` leaves one second of every wait, a stretch in which nothing changes but a caret, a spinner or a number that counts, and all the rest at its own speed. Give it when the user wants the GIF short, or when waits take a good part of it, and say so: the demo then looks quicker than it was. It makes the GIF no sharper, as a wait weighs next to nothing.
+- `"skip": "19-22.5"` leaves out a stretch of the video by its seconds there, and `"1:05-1:20,1:31-1:34"` two. Lines that scroll by, as those a build prints, are no wait and can weigh more than all the rest: the run names a short stretch that takes most of the size. Look at it on `sheet.png` first, leave out only what the demo does not need, and say so.
+- It ends at about a minute, at a change of screen where one is near. With `"no-trim": true` it lasts as long as the part, which may be up to three. `fps` is the most frames a second it may have, 25 unless given.
 - It has no sound, no cover and no window that moves, so `mode`, `pad`, `brand`, `crop`, `cuts`, `steps`, `focus`, `close`, `steady`, `lufs` and `cover` are refused with it.
+- The video can be a GIF too; ask for the recording it was made from first, which gives a better one.
 - It has 256 colors in all. A screen does well with them; a film or a camera's picture shows bands in skies and shadows and weighs far more, so give it few seconds.
 
 ## Use the result
@@ -126,7 +128,7 @@ Each change below is a new parameters file, written with your own file tool and 
 - "outside the picture", "looks like shares of the picture" or "in the black bars" of a point: read it again from the ruler of a look page.
 - A shot padded that should be cropped, as a talking head next to a busy shelf: set its `mode` to `follow` in `crop.json`.
 - "the picture goes from padded to cropped or back": where two shots fade into each other and only one of them is padded, what fades there jumps in size. Give both the same `mode` in `crop.json`.
-- "makes no GIF of 1 MB" and the like: even small and slow it weighs more. Give a shorter part, `"waits": 1`, a smaller `area` or more `mb`.
+- "makes no GIF of 1 MB" and the like: even small and slow it weighs more. Give a shorter part, a smaller `area` or more `mb`.
 - "reaches past the picture" of an `area`: read its edges off the ruler of a plan's `look.png` again.
 - "The video is in HDR": the files have it in ordinary color, calmer than on the phone's own screen. Where the user wants another look, ask for the video in SDR.
 - Two shots planned as one, because a soft dissolve was not found: split the shot in `crop.json`, or give every cut as `cuts`, which replaces the cuts found.

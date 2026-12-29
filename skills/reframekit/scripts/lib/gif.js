@@ -287,14 +287,13 @@ class Survey {
       e.g += n * g;
       e.b += n * b;
     }
-    let loose = [];
+    const loose = [];
     for (const e of cells.values()) {
       const [r, g, b] = [e.r / e.n, e.g / e.n, e.b / e.n];
       let near = Infinity;
       for (const o of fixed) near = Math.min(near, apart(r, g, b, o[0], o[1], o[2]));
       if (near > 9) loose.push({ w: Math.sqrt(e.n) * Math.min(1, near / 100), r, g, b });
     }
-    if (loose.length > 6000) loose = loose.sort((a, b) => b.w - a.w).slice(0, 6000);
     const table = [...fixed, ...spread(loose, most - fixed.length).map((q) => q.map((v) => Math.max(0, Math.min(255, Math.round(v)))))];
     // Those used most stand first: a picture of few colors takes shorter codes.
     const used = new Float64Array(table.length);
@@ -978,7 +977,11 @@ class Words {
         c = parent[c];
       }
       at += long;
-      if (at >= count) break;
+      if (at >= count) {
+        // A reader counts one more for this one too, and reads the end by it.
+        if (codes === 1 << size && size < 12) size++;
+        break;
+      }
       const c = codes++;
       value[c] = want[at];
       parent[c] = code;

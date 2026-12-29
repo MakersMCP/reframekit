@@ -630,7 +630,7 @@ test("SKILL.md and README name the members that take a number, the ones the para
   const { readObject } = require("../skills/reframekit/scripts/reframekit");
   // Each option that takes a value, given a number: read, or refused as
   // a member that takes a text.
-  const valued = ["for", "mode", "pad", "brand", "crop", "cuts", "steps", "close", "steady", "look", "from", "to", "seconds", "lufs", "fps", "cover", "out", "captions", "mb", "area", "waits"];
+  const valued = ["for", "mode", "pad", "brand", "crop", "cuts", "steps", "close", "steady", "look", "from", "to", "seconds", "lufs", "fps", "cover", "out", "captions", "mb", "area", "waits", "skip"];
   const numbers = valued.filter((member) => {
     try {
       readObject({ video: "a.mp4", [member]: 5 });

@@ -60,7 +60,9 @@ function gifRows(place, gif, info) {
     return rows;
   }
   add("container", "pass", "GIF", "GIF");
-  if (!gif.whole) add("file", "fail", "the whole file", `ends inside of a picture, after ${gif.images} whole ${gif.images === 1 ? "one" : "ones"}`);
+  if (gif.unclosed) add("file", "warn", "the whole file", `ends without its closing byte: the ${gif.images} ${gif.images === 1 ? "picture" : "pictures"} in it ${gif.images === 1 ? "is" : "are"} whole, and more may be missing`);
+  else if (!gif.images && gif.whole) add("file", "fail", "a picture at least", "none in it");
+  else if (!gif.whole) add("file", "fail", "the whole file", `ends inside of a picture, after ${gif.images} whole ${gif.images === 1 ? "one" : "ones"}`);
   add("size", "info", "", `${gif.width}x${gif.height}`);
   add("length", gif.seconds > GIF_SECONDS ? "warn" : "pass", "about a minute at most", secs(gif.seconds));
   add("repeats", gif.loops ? "warn" : "pass", "without end", gif.loops ? `it plays ${gif.loops === 1 ? "once" : `${gif.loops} times`} and stops` : "without end");

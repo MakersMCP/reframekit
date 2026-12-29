@@ -1,47 +1,22 @@
 "use strict";
 
 // --for readme: a GIF of the video for a README. Its frames read back by ffmpeg
-// and held to the video's, the size it may weigh, the waits and the part of the
-// picture, what a plan shows and leaves, what the program says, and what it
-// refuses.
+// and held to the video's, the part of the picture, what a plan shows and leaves,
+// how long it is, what the program says, and what it refuses. Its waits are in
+// waits.test.js, its size and colors in gif-picture.test.js.
 
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const { spawnSync } = require("node:child_process");
-const { dir, ffmpeg, cli, runParams, outDir, probe, paintedVideo, recording, numbered, fixture } = require("./helpers");
+const { dir, ffmpeg, knows, cli, runParams, outDir, probe, paintedVideo, numbered, fixture } = require("./helpers");
+const { run, made, refused, shownBy, numbersShown, range, lead, drawn } = require("./gifs");
 const { gifInfo } = require("../skills/reframekit/scripts/lib/gifsize");
+const { clockOf } = require("../skills/reframekit/scripts/lib/readme");
 
-const run = (video, more = {}, name = Object.entries(more).flat().join("-").replace(/\W+/g, "-") || "plain") => {
-  const out = more.out || outDir(`gif-${path.basename(video).replace(/\W/g, "-")}-${name}`);
-  const made = runParams({ video, for: "readme", json: true, out, ...more });
-  return { out, status: made.status, stderr: made.stderr, stdout: made.stdout };
-};
-const made = (video, more, name) => {
-  const r = run(video, more, name);
-  assert.equal(r.status, 0, r.stderr);
-  const formats = JSON.parse(r.stdout);
-  return { ...r, ...formats, file: path.join(r.out, "readme.gif"), text: () => fs.readFileSync(path.join(r.out, "FORMATS.md"), "utf8") };
-};
-const refused = (video, more, name) => {
-  const r = run(video, more, name);
-  assert.notEqual(r.status, 0, r.stdout);
-  return JSON.parse(r.stdout).error;
-};
-
-// The GIF's pictures as a browser shows them, one for each `delay` hundredths of
-// a second, `width` by `height` in red, green and blue.
-function shownBy(file, { delay, width, height }) {
-  const r = spawnSync("ffmpeg", ["-v", "error", "-i", file, "-vf", `fps=100/${delay}:start_time=0,scale=${width}:${height}:flags=area+accurate_rnd,format=rgb24`, "-f", "rawvideo", "-"], { maxBuffer: 1 << 29 });
-  if (r.status !== 0) throw new Error(String(r.stderr));
-  const size = 3 * width * height;
-  return Array.from({ length: Math.floor(r.stdout.length / size) }, (_, k) => r.stdout.subarray(k * size, (k + 1) * size));
-}
-// The number numbered() painted in each of them.
-const numbersShown = (file, delay) => shownBy(file, { delay, width: 320, height: 180 }).map((px) => Array.from({ length: 16 }, (_, b) => (px[3 * (90 * 320 + b * 20 + 10) + 1] > 120 ? 2 ** b : 0)).reduce((x, y) => x + y));
-const range = (from, to) => Array.from({ length: to - from }, (_, i) => from + i);
-const lead = (list, n) => list.slice(0, n);
+// Each packet of the picture as [its second, the byte it begins at].
+const packetTimes = (file) => spawnSync("ffprobe", ["-v", "error", "-select_streams", "v:0", "-show_entries", "packet=pts_time,pos", "-of", "csv=p=0", file], { encoding: "utf8" }).stdout.trim().split("\n").map((line) => line.split(",").map(Number));
 
 test("the GIF has the frames of the part asked for, each for its time, and rests on the last one", () => {
   const film = paintedVideo(path.join(dir, "counted.mp4"), { rate: "25", n: 100, paint: numbered });
@@ -75,46 +50,6 @@ test("what formats.json says of the GIF is what ffprobe and the file itself say"
   assert.equal(gifInfo(film), null);
 });
 
-// Stands still, in the middle of what moves: `still` frames of one number.
-const waiting = (file, { before = 50, still = 125, after = 75, paint = null }) => paintedVideo(file, { rate: "25", n: before + still + after, paint: (i, y, u, v) => { numbered(i < before ? i : i < before + still ? before : i - still + 1, y); if (paint) paint(i, y, u, v); } });
-
-test("a wait in the recording is told, and with --waits all but its first seconds are left out, while every frame round it stays in its order", () => {
-  const film = waiting(path.join(dir, "waits.mp4"), {});
-  const plain = made(film);
-  assert.equal(plain.gif.stills.length, 1);
-  const [still] = plain.gif.stills;
-  assert.ok(Math.abs(still.from - 2) < 0.11 && still.to > 6.5 && still.to < 7, JSON.stringify(still));
-  assert.match(plain.text(), /The recording waits, with nothing or next to nothing changing, from 2\.\d\d s to 6\.\d\d s\. --waits 1 leaves 1 s of each and makes the GIF 3\.\d\d s shorter\./);
-  assert.deepEqual(plain.gif.passed, []);
-  const short = made(film, { waits: 1 });
-  const [passed] = short.gif.passed;
-  assert.equal(short.gif.passed.length, 1);
-  assert.ok(Math.abs(passed.from - still.from - 1) < 0.01 && passed.to === still.to, JSON.stringify([passed, still]));
-  const gone = passed.to - passed.from;
-  assert.ok(Math.abs(short.gif.lasts - (10 - gone)) < 0.01, JSON.stringify(short.gif));
-  assert.ok(Math.abs(short.files[0].seconds - (plain.files[0].seconds - gone)) < 0.05);
-  // Every number once, in its order, and the one that waits about a second long.
-  const shown = numbersShown(short.file, 4);
-  assert.deepEqual([...new Set(shown)], range(0, 126));
-  const stands = shown.filter((n) => n === 50).length;
-  assert.ok(stands >= 28 && stands <= 40, String(stands));
-  for (const n of [...range(0, 50), ...range(51, 125)]) assert.equal(shown.filter((x) => x === n).length, 1, String(n));
-  assert.match(short.text(), new RegExp(`${gone.toFixed(2)} s in which the recording waits are left out: 1 s of each wait stay\\.`));
-  // One that waits for no longer than that has nothing left out.
-  const none = made(film, { waits: 6 });
-  assert.deepEqual([none.gif.passed, none.gif.lasts], [[], 10]);
-  assert.match(none.text(), /It has no wait longer than the 6 s of --waits\./);
-});
-
-test("a caret that blinks in one place is a wait, and letters typed are none", () => {
-  const cell = (y, x, row, on) => { for (let r = row; r < row + 10; r++) y.fill(on ? 220 : 40, r * 320 + x, r * 320 + x + 4); };
-  const caret = paintedVideo(path.join(dir, "caret.mp4"), { rate: "25", n: 200, paint: (i, y) => { y.fill(40); cell(y, 100, 80, Math.floor(i / 12) % 2); } });
-  const typed = paintedVideo(path.join(dir, "typed.mp4"), { rate: "25", n: 200, paint: (i, y) => { y.fill(40); for (let k = 0; k <= i / 8; k++) cell(y, 20 + 8 * k, 80, true); } });
-  const stills = (film) => JSON.parse(run(film, { plan: true }).stdout).gif.stills;
-  assert.deepEqual(stills(caret), [{ from: 0, to: 8 }]);
-  assert.deepEqual(stills(typed), []);
-});
-
 // Four blocks of their own brightness in the corners of x, y, w, h.
 const cornered = (x, y, w, h, W = 320) => (i, luma) => {
   luma.fill(40);
@@ -145,7 +80,8 @@ test("--area is the part of the picture the GIF shows, to the pixel, in the vide
   // A phone held upright: its file lies, and says by how much it is turned.
   const lying = paintedVideo(path.join(dir, "lying.mp4"), { rate: "25", n: 25, paint: cornered(0, 0, 320, 180) });
   const turned = path.join(dir, "turned.mov");
-  ffmpeg(["-display_rotation", "-90", "-i", lying, "-c", "copy", turned]);
+  // By the matrix, or by the tag an ffmpeg before 6 takes.
+  ffmpeg(knows("-display_rotation") ? ["-display_rotation", "-90", "-i", lying, "-c", "copy", turned] : ["-i", lying, "-c", "copy", "-metadata:s:v:0", "rotate=270", turned]);
   const up = made(turned);
   assert.deepEqual([up.files[0].width, up.files[0].height], [180, 320]);
   // Turned by a quarter to the right: the lower left corner is the upper left one.
@@ -153,76 +89,34 @@ test("--area is the part of the picture the GIF shows, to the pixel, in the vide
   assert.deepEqual(made(turned, { area: "20,40 100x200", plan: true }).gif.shows, [20, 40, 100, 200]);
 });
 
-test("a GIF weighs what was asked for at most, and nearly all of it where the video has more to show", () => {
-  // Every pixel another one in every frame, as no real recording has it.
-  let seed = 1;
-  const noise = (i, y) => { for (let k = 0; k < y.length; k++) y[k] = 60 + (((seed = Math.imul(seed, 1103515245) + 12345) >>> 16) & 127); };
-  const film = paintedVideo(path.join(dir, "noise.mp4"), { rate: "25", n: 100, paint: noise });
-  for (const mb of [1, 3]) {
-    const { files: [f] } = made(film, { mb });
-    assert.ok(f.bytes <= mb * 1e6 && f.bytes > 0.8 * mb * 1e6, `${mb} MB: ${f.bytes}`);
-    assert.ok(f.pass);
-  }
-  const long = paintedVideo(path.join(dir, "noise-long.mp4"), { width: 160, height: 90, rate: "10", n: 550, paint: noise });
-  const said = refused(long, { mb: 0.5 });
-  assert.match(said, /^noise-long\.mp4 makes no GIF of 0\.5 MB: 55\.00 s of it weigh more even at 160x90 and 5 frames a second\. Give a shorter part with --from and --to, a smaller part of its picture with --area, or a larger --mb$/);
-});
-
-// How far the GIF's pixels lie from the video's, in levels of the color that is
-// furthest off, at the pictures given: { flat, all }, the most of those on flat
-// ground, whose neighbors as far as three pixels off are within two levels, and
-// the most of all.
-function awayFrom(video, file, { delay, width, height }, at) {
-  const r = spawnSync("ffmpeg", ["-v", "error", "-i", video, "-vf", `fps=100/${delay},scale=${width}:${height}:flags=lanczos+accurate_rnd+full_chroma_int,format=rgb24`, "-f", "rawvideo", "-"], { maxBuffer: 1 << 29 });
-  const size = 3 * width * height;
-  const shown = shownBy(file, { delay, width, height });
-  return at.map((k) => {
-    const own = r.stdout.subarray(k * size, (k + 1) * size);
-    const out = { flat: 0, all: 0 };
-    for (let y = 3; y < height - 3; y++) for (let x = 3; x < width - 3; x++) {
-      const i = 3 * (y * width + x);
-      const far = Math.max(...[0, 1, 2].map((c) => Math.abs(own[i + c] - shown[k][i + c])));
-      out.all = Math.max(out.all, far);
-      if (far <= out.flat) continue;
-      const near = [-3, 3, -3 * width, 3 * width, -1, 1, -width, width].every((d) => [0, 1, 2].every((c) => Math.abs(own[i + 3 * d + c] - own[i + c]) <= 2));
-      if (near) out.flat = far;
-    }
-    return out;
-  });
-}
-
-test("flat colors come out as they are, and a box that moved leaves nothing behind", () => {
-  const patches = (i, y, u, v) => {
-    for (let r = 0; r < 180; r++) for (let x = 0; x < 320; x++) y[r * 320 + x] = 40 + 8 * (Math.floor(x / 40) + 8 * Math.floor(r / 60));
-    for (let r = 0; r < 90; r++) for (let x = 0; x < 160; x++) {
-      u[r * 160 + x] = 100 + 8 * (Math.floor(x / 20) % 7);
-      v[r * 160 + x] = 100 + 9 * ((Math.floor(x / 20) + 3 * Math.floor(r / 30)) % 7);
-    }
-    const at = Math.min(260, 4 * i);
-    for (let r = 70; r < 110; r++) y.fill(225, r * 320 + at, r * 320 + at + 40);
+test("the part in which things change is counted in the video's pixels, within its picture, and named where a view of it is larger", () => {
+  // A square that goes round in the middle of 320x180, and one in a corner of a
+  // picture with bars over and under it.
+  const box = (x, y, w, h, W, H, bars = 0) => (i, luma) => {
+    luma.fill(16);
+    luma.fill(90, bars * W, (H - bars) * W);
+    const at = [x + (i * 37) % (w - 10), y + (i * 23) % (h - 10)];
+    for (let r = at[1]; r < at[1] + 10; r++) luma.fill(230, r * W + at[0], r * W + at[0] + 10);
   };
-  const film = paintedVideo(path.join(dir, "patches.mp4"), { rate: "25", n: 100, paint: patches });
-  const { file } = made(film);
-  for (const { flat, all } of awayFrom(film, file, { delay: 4, width: 320, height: 180 }, [30, 60, 99])) assert.ok(flat <= 1 && all <= 24, `${flat} ${all}`);
-});
-
-test("a fade of grays has no tint, and ground that never rests is right soon after it", () => {
-  // Strips that fade from one gray into another, each a frame after the one to
-  // its right, while a pixel here and there changes a little all the time, as a
-  // coder's noise does. The color of the strip beside it is all but right then.
-  const strip = (i, x) => 225 - 2 * Math.min(20, Math.max(0, i - 27 + Math.floor(x / 40)));
-  const film = paintedVideo(path.join(dir, "fade.mp4"), { rate: "25", n: 75, paint: (i, y) => {
-    for (let r = 0; r < 180; r++) for (let x = 0; x < 320; x++) y[r * 320 + x] = strip(i, x);
-    for (let r = 0; r < 180; r += 4) for (const x of [2, 316]) y[r * 320 + x] += 6 + 5 * (i % 2);
-  } });
-  const { file } = made(film);
-  const shown = shownBy(file, { delay: 4, width: 320, height: 180 });
-  for (const [k, px] of shown.slice(0, 75).entries()) {
-    let tint = 0;
-    for (let p = 0; p < px.length; p += 3) tint = Math.max(tint, Math.max(px[p], px[p + 1], px[p + 2]) - Math.min(px[p], px[p + 1], px[p + 2]));
-    assert.ok(tint <= 2, `picture ${k} is off gray by ${tint}`);
-  }
-  for (const { flat } of awayFrom(film, file, { delay: 4, width: 320, height: 180 }, [62, 68, 74])) assert.ok(flat <= 1, `ground is off by ${flat}`);
+  const film = (name, W, H, paint) => paintedVideo(path.join(dir, name), { width: W, height: H, rate: "10", n: 30, paint });
+  const said = (r) => /Nearly all that changes is in [^.]*\.[^.]*\./.exec(r.text());
+  // A README shows a small recording as large as it is: a part of it is no larger.
+  const small = made(film("box-small.mp4", 640, 360, box(200, 120, 160, 100, 640, 360)));
+  const [x, y, w, h] = small.gif.changes;
+  assert.ok(x > 150 && x <= 200 && y > 80 && y <= 120 && x + w >= 352 && y + h >= 210 && w < 260 && h < 200, String(small.gif.changes));
+  assert.equal(said(small), null, small.text());
+  // One of 1920 pixels is shrunk there, and the part is not.
+  const large = made(film("box-large.mp4", 1920, 1080, box(600, 300, 500, 400, 1920, 1080)), { plan: true });
+  assert.match(String(said(large)), /^Nearly all that changes is in \d+,\d+ \d+x\d+ of the video's 1920x1080\. Give that, or what belongs to it, as --area for a larger view of it\.$/);
+  // Within the bars.
+  const barred = made(film("box-bars.mp4", 640, 480, box(20, 110, 600, 250, 640, 480, 106)), { plan: true });
+  assert.deepEqual(barred.gif.shows, [0, 106, 640, 268]);
+  assert.deepEqual(barred.gif.changes, barred.gif.shows, "all of the picture, and none of the bars");
+  assert.match(barred.text(), /- What changes is spread over most of the picture, so look\.png has no frame round it\./);
+  // A phone's screen stays whole.
+  const phone = made(film("box-phone.mp4", 720, 1440, box(100, 200, 500, 900, 720, 1440)), { plan: true });
+  assert.ok(phone.gif.changes[2] < 700, String(phone.gif.changes));
+  assert.equal(said(phone), null);
 });
 
 test("a plan shows the moments of the video and its picture with a ruler, makes no GIF, and leaves an earlier one where it is", () => {
@@ -282,6 +176,9 @@ test("what a GIF has no use for is refused in words, before the video is read", 
     [{ area: "0,0 20x400" }, "--area takes at least 32x32 pixels, not 20x400"],
     [{ waits: 0.1 }, "--waits takes the seconds a still stretch may last, 0.3 to 30, not 0.1"],
     [{ fps: 60 }, "--fps takes 5 to 50 for a GIF, the most frames a second it may have"],
+    [{ close: 0.5 }, "--close is not for the GIF --for readme makes: it has no windows that move: --area gives the part of the picture it shows"],
+    [{ steady: 2 }, "--steady is not for the GIF --for readme makes: it has no windows that move: --area gives the part of the picture it shows"],
+    [{ pad: "brand" }, "--pad is not for the GIF --for readme makes: it keeps the picture's own shape, or that of the part --area gives"],
   ]) assert.equal(words(more), said);
   // MB may stand behind the number.
   const film2 = fixture("twoShots");
@@ -314,6 +211,13 @@ test("check holds a GIF to GitHub's size and to what a demo needs, and says what
   const cut = check(other("cut.gif", (b) => b.subarray(0, Math.floor(b.length / 2))));
   assert.equal(cut.status, 1);
   assert.match(cut.rows[0][2][0], /^fail file: ends inside of a picture, after \d+ whole ones$/);
+  // One that lacks its last byte alone shows all of its pictures.
+  const open = check(other("open.gif", (b) => b.subarray(0, b.length - 1)));
+  assert.deepEqual([open.status, open.rows], [0, [["readme", true, ["warn file: ends without its closing byte: the 20 pictures in it are whole, and more may be missing"]]]]);
+  // And one with nothing between its head and its end shows none.
+  const first = bytes.indexOf(Buffer.from([0x21, 0xf9, 4]));
+  const empty = check(other("empty.gif", (b) => Buffer.concat([b.subarray(0, first), Buffer.from([0x3b])])));
+  assert.deepEqual([empty.status, empty.rows], [1, [["readme", false, ["fail file: none in it"]]]]);
   // One over GitHub's 10 MB: the bytes behind its end count.
   const large = check(other("large.gif", (b) => Buffer.concat([b, Buffer.alloc(1e7)])));
   assert.deepEqual([large.status, large.rows], [1, [["readme", false, ["fail file size: 10.0 MB"]]]]);
@@ -348,13 +252,22 @@ test("a GIF ends at about a minute, at a change of screen where one is near, and
   const long = paintedVideo(path.join(dir, "long.mp4"), { rate: "5", n: 400, paint });
   const cut = made(long);
   assert.deepEqual([cut.gif.whole, cut.gif.lasts, cut.gif.ends.atCut, cut.files[0].trimmed !== null], [80, 52, true, true]);
-  assert.match(cut.text(), /- It ends at 52\.00 s of the video, where the picture changes: a GIF for a README lasts a minute at most, and all of it would be 80\.00 s\./);
+  assert.match(cut.text(), /- It ends at 52\.00 s of the video, where another screen begins: a GIF for a README lasts a minute at most, and all of it would be 80\.00 s\./);
   // The part of it that is asked for by its seconds, and all of it.
   assert.equal(made(long, { seconds: 20 }).gif.lasts, 20);
   const whole = made(long, { "no-trim": true });
   assert.deepEqual([whole.gif.lasts, whole.gif.ends], [80, null]);
   const longer = paintedVideo(path.join(dir, "longer.mp4"), { rate: "5", n: 950, paint });
-  assert.match(refused(longer, { "no-trim": true }), /180 s/);
+  assert.equal(refused(longer, { "no-trim": true }), "The GIF would last 190.00 s, and --no-trim keeps one of up to 180 s: give a shorter part with --from and --to");
+  // A plan of it goes on, as it is there to choose the part by.
+  const plan = made(longer, { "no-trim": true, plan: true });
+  assert.deepEqual([plan.gif.lasts, plan.gif.ends], [190, null]);
+  assert.match(plan.text(), /- That is longer than the 180 s --no-trim keeps: give a shorter part with --from and --to\./);
+  assert.equal(made(longer, { "no-trim": true, seconds: 100, plan: true }).gif.lasts, 100);
+  assert.equal(refused(longer, { "no-trim": true, seconds: 190 }), "--seconds takes at most 180 for a GIF");
+  // Nothing changes at once in one that ends in the middle of what goes on.
+  const goes = made(longer, { from: 60, plan: true });
+  assert.match(goes.text(), /- It will end at 118\.\d\d s of the video: a GIF for a README lasts a minute at most, no other screen begins shortly before, and all of it would be 130\.00 s\. Give the part to show with --from and --to\./);
 });
 
 test("the program draws the very same GIF from the same call, and says what it is called with", () => {
@@ -378,26 +291,19 @@ test("the line for the README holds a wide GIF by its own size, and an upright o
   assert.match(up.text(), /<img src="readme\.gif" alt="Demo" width="320">/);
 });
 
-// A film of ffmpeg's own pictures, made as `args` say.
-const drawn = (name, source, args = [], pixels = "yuv420p") => {
-  const file = path.join(dir, name);
-  ffmpeg(["-f", "lavfi", "-i", source, "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", pixels, ...args, file]);
-  return file;
-};
-
-test("a GIF keeps the shape of any picture: one of odd edges, a very wide, a very tall and a tiny one, and wide pixels as a player shows them", () => {
-  const size = (file) => {
-    const { files: [f], file: gif } = made(file);
-    const info = gifInfo(gif);
-    assert.deepEqual([info.width, info.height], [f.width, f.height]);
-    assert.ok(f.pass, JSON.stringify(f.checks));
-    return [f.width, f.height];
-  };
-  assert.deepEqual(size(drawn("odd-edge.mp4", "testsrc=s=641x361:r=10:d=1", [], "yuv444p")), [641, 361]);
-  assert.deepEqual(size(drawn("wide.mp4", "testsrc2=s=2400x120:r=10:d=1")), [1700, 86]);
-  assert.deepEqual(size(drawn("tall-strip.mp4", "testsrc2=s=120x2400:r=10:d=1")), [69, 1380]);
-  assert.deepEqual(size(drawn("tiny.mp4", "testsrc=s=32x32:r=10:d=1")), [32, 32]);
-  assert.deepEqual(size(drawn("pal.mp4", "testsrc=s=720x576:r=10:d=1", ["-vf", "setsar=16/15"])), [768, 576]);
+test("look.png is the fullest of the GIF's pictures, not an empty screen that stands longest, and FORMATS.md says its second", () => {
+  // Two seconds of nothing, a page of thin lines, and nothing again.
+  const film = paintedVideo(path.join(dir, "fullest.mp4"), { rate: "10", n: 60, paint: (i, y) => {
+    y.fill(40);
+    if (i >= 25 && i < 40) for (let r = 20; r < 160; r += 6) for (let x = 20; x < 300; x += 8) y.fill(220, r * 320 + x, r * 320 + x + 4);
+    else y.fill(200, 90 * 320 + 40 + i, 90 * 320 + 44 + i);
+  } });
+  const { out, gif, text } = made(film);
+  assert.ok(gif.fullest >= 2.4 && gif.fullest <= 4, String(gif.fullest));
+  assert.match(text(), new RegExp(`at look\\.png, the one at ${gif.fullest.toFixed(1)} s, the fullest of them, as large as a README has it on an ordinary screen: its letters have to be read there\\.`));
+  const px = spawnSync("ffmpeg", ["-v", "error", "-i", path.join(out, "look.png"), "-vf", "format=gray", "-f", "rawvideo", "-"], { maxBuffer: 1 << 26 }).stdout;
+  assert.equal(px.length, 320 * 180);
+  assert.ok(px.filter((v) => v > 150).length > 2500, "the page of lines");
 });
 
 test("one color for all of its time is one picture that stands so long, and a single frame is no recording", () => {
@@ -416,6 +322,9 @@ test("a video whose length nothing states, one whose sound goes on after its pic
   const longer = path.join(dir, "sound-longer.mp4");
   ffmpeg(["-i", plain, "-f", "lavfi", "-i", "sine=d=5", "-c:v", "copy", "-c:a", "aac", longer]);
   assert.deepEqual([made(longer).files[0].seconds, made(longer, { plan: true }).gif.lasts], [2.96, 2]);
+  // From a second of its picture on, and up to one its sound alone reaches.
+  assert.deepEqual([made(longer, { from: 0.5 }).files[0].seconds, made(longer, { from: 0.5, plan: true }).gif.lasts], [2.48, 1.5]);
+  assert.deepEqual([made(longer, { from: 1, to: 4 }).files[0].seconds, made(longer, { from: 1, to: 4, plan: true }).gif.lasts], [1.96, 1]);
   // A GIF made elsewhere, to make it smaller.
   const gif = path.join(dir, "older.gif");
   ffmpeg(["-i", plain, "-vf", "fps=10", gif]);
@@ -433,6 +342,87 @@ test("a dry run says what would be made, and makes nothing", () => {
   assert.equal(fs.existsSync(out), false);
   const text = runParams({ video: film, for: "readme", "dry-run": true, out });
   assert.equal(text.status, 0, text.stderr);
+  // Its seconds are the most it may have only where a minute is more.
+  const length = (more) => runParams({ video: film, for: "readme", "dry-run": true, out, ...more }).stdout.split("\n")[1];
+  assert.match(length({ seconds: 20 }), /at most 20 s$/);
+  assert.match(length({ seconds: 90 }), /cut to a minute$/);
+  assert.match(length({ seconds: 90, "no-trim": true }), /at most 90 s$/);
+  assert.match(length({ "no-trim": true }), /up to 3 minutes$/);
   assert.match(text.stdout, /^reframekit would make a GIF of .*twoShots\.mp4 in .*gif-dry \(readme\.gif, sheet\.png, look\.png, formats\.json and FORMATS\.md\):\n {2}its whole picture, at most 5 MB, cut to a minute\n/);
   assert.equal(fs.existsSync(out), false);
+});
+
+test("a film of a minute is a GIF of all of it, though its frames make it a little longer", () => {
+  // 1800 frames of 29.97 a second take 60.06 s.
+  const { gif } = made(drawn("minute.mp4", "testsrc2=s=320x180:r=30000/1001", ["-frames:v", "1800"]), { plan: true });
+  assert.ok(gif.ends === null && Math.abs(gif.lasts - 60.06) < 0.01, JSON.stringify([gif.lasts, gif.ends]));
+  // A second more is cut.
+  const { gif: longer } = made(drawn("minute-more.mp4", "testsrc2=s=320x180:r=10", ["-t", "61.2"]), { plan: true });
+  assert.ok(longer.lasts <= 59 && longer.whole === 61.2, JSON.stringify([longer.lasts, longer.whole]));
+});
+
+test("a recording that holds less than it states is told of by what it holds, and its waits end there", () => {
+  // Cut off in the middle: it moves for two seconds and stands from then on.
+  const whole = path.join(dir, "whole.mkv");
+  ffmpeg(["-i", paintedVideo(path.join(dir, "whole.mp4"), { rate: "10", n: 100, paint: (i, y) => {
+    y.fill(60);
+    const at = 10 * Math.min(i, 20);
+    for (let r = 60; r < 90; r++) y.fill(230, r * 320 + at, r * 320 + at + 30);
+  } }), "-c", "copy", whole]);
+  const times = packetTimes(whole);
+  const cut = path.join(dir, "cut.mkv");
+  fs.writeFileSync(cut, fs.readFileSync(whole).subarray(0, times.find(([t]) => t >= 6)[1]));
+  const { gif, notes, files: [f], text } = made(cut);
+  assert.ok(gif.whole > 5.5 && gif.whole < 6.3, String(gif.whole));
+  assert.ok(Math.abs(f.seconds - gif.lasts) <= 1, `${f.seconds} and ${gif.lasts}`);
+  assert.ok(gif.stills.length === 1 && Math.abs(gif.stills[0].to - gif.whole) < 0.01, JSON.stringify(gif.stills));
+  assert.match(notes.join(" "), /The last frame of cut\.mkv is at \d\.\d\d s, though the file states 10\.\d\d s, so the GIF ends there\./);
+  assert.match(text(), /The last frame of cut\.mkv/);
+  // The whole one says nothing of the kind.
+  assert.deepEqual(made(whole, { plan: true }).notes, []);
+});
+
+test("the GIF's clock and the video's agree on both sides of what is left out", () => {
+  const { on, back } = clockOf([{ from: 3, to: 5 }, { from: 6, to: 6.5 }], 1);
+  assert.deepEqual([1, 2.96, 3, 4, 5, 5.5, 6, 6.5, 8].map((t) => Math.round(100 * on(t)) / 100), [0, 1.96, 2, 2, 2, 2.5, 3, 3, 4.5]);
+  // The picture that stands at 2 s is the first one behind the gap, as the one at 3 s of the video is left out.
+  assert.deepEqual([0, 1.96, 2, 2.5, 3, 4.5].map((s) => Math.round(100 * back(s)) / 100), [1, 2.96, 5, 5.5, 6.5, 8]);
+});
+
+test("sheet.png and look.png of a finished GIF show its own pictures, in their colors", () => {
+  // Three grounds, two seconds each.
+  const grounds = [[60, 128, 128], [150, 90, 170], [210, 160, 100]];
+  const film = paintedVideo(path.join(dir, "grounds.mp4"), { rate: "10", n: 60, paint: (i, y, u, v) => {
+    const [a, b, c] = grounds[Math.floor(i / 20)];
+    y.fill(a);
+    u.fill(b);
+    v.fill(c);
+    for (let r = 40; r < 60; r++) y.fill(16, r * 320 + (i % 60), r * 320 + (i % 60) + 20);
+  } });
+  const { out, file } = made(film);
+  const read = (name) => spawnSync("ffmpeg", ["-v", "error", "-i", path.join(out, name), "-vf", "format=rgb24", "-f", "rawvideo", "-"], { maxBuffer: 1 << 28 }).stdout;
+  const own = shownBy(file, { delay: 10, width: 320, height: 180 });
+  const wanted = [10, 30, 50].map((k) => [...own[k].subarray(3 * (150 * 320 + 200), 3 * (150 * 320 + 200) + 3)]);
+  // How much of a page is one of the three, to two levels.
+  const share = (px, color) => {
+    let n = 0;
+    for (let i = 0; i < px.length; i += 3) if (color.every((v, c) => Math.abs(v - px[i + c]) <= 2)) n++;
+    return n / (px.length / 3);
+  };
+  const [sheet, look] = [read("sheet.png"), read("look.png")];
+  for (const color of wanted) assert.ok(share(sheet, color) > 0.05, `${color}: ${share(sheet, color)} of sheet.png`);
+  assert.ok(Math.max(...wanted.map((color) => share(look, color))) > 0.8, String(wanted.map((color) => share(look, color))));
+});
+
+test("FORMATS.md says how to change the GIF, and that another part goes into a folder of its own where one was named", () => {
+  const film = fixture("twoShots");
+  const cwd = outDir("gif-change");
+  fs.mkdirSync(cwd);
+  const text = (more, folder) => {
+    const r = runParams({ video: film, for: "readme", json: true, from: 0, to: 1, ...more }, { cwd });
+    assert.equal(r.status, 0, r.stderr);
+    return fs.readFileSync(path.join(cwd, folder, "FORMATS.md"), "utf8");
+  };
+  assert.match(text({ out: "mine" }, "mine"), /A GIF of another part goes into a folder of its own, another "out"\./);
+  assert.doesNotMatch(text({}, "reframekit-gif-twoshots-0s-1s"), /another "out"/);
 });
