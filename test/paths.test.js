@@ -228,6 +228,27 @@ test("a name in a path a run or a check takes is held to what its own disk takes
   }
 });
 
+// Windows says of such a name only that nothing is there, and mkdir refused it
+// (EINVAL) once the run's work was done.
+test("on Windows an --out with a name that holds one of < > : \" | ? * or a control character, which Windows takes in none, is refused, itself or a folder on the way not made yet, and one that ends in a dot or a blank, NUL and a file to read are not", () => {
+  const { diskRefused } = require("../skills/reframekit/scripts/lib/paths");
+  const root = outDir("odd-names");
+  fs.mkdirSync(root, { recursive: true });
+  const said = (given, folder = true) => diskRefused(folder ? "--out" : "The video", given, { folder, fix: "Shorter.", nameFix: "Pick another folder with --out." })?.message;
+  const platform = Object.getOwnPropertyDescriptor(process, "platform");
+  try {
+    Object.defineProperty(process, "platform", { ...platform, value: "win32" });
+    for (const [sign, words] of [...[...'<>:"|?*'].map((each) => [each, `a ${each}`]), ["\n", "a control character"], ["\x1f", "a control character"]]) {
+      for (const out of [path.join(root, `take ${sign} one`), path.join(root, "made", `take ${sign}`, "cut")]) assert.equal(said(out), `--out holds a name with ${words} in it, which Windows takes in no name. Pick another folder with --out.`);
+    }
+    for (const name of ["cut", path.join("ends. ", "NUL"), "aux.txt", "a&b (1)%;'", "\u7f16\u66f2"]) assert.equal(said(path.join(root, name)), undefined, name);
+    assert.equal(said(path.join(root, "take: one.mp4"), false), undefined);
+  } finally {
+    Object.defineProperty(process, "platform", platform);
+  }
+  if (process.platform !== "win32") assert.equal(said(path.join(root, "take: one?")), undefined);
+});
+
 test("a name its own disk does not take is told right under the nearest folder that is there, for an --out still to be made as well, whose folders are not made, and a whole path the system takes none of is told as one", { skip: posix }, (t) => {
   if (takes(os.tmpdir(), "日".repeat(99))) return t.skip("the disk of the temp folder takes a name of 297 bytes");
   const video = fixture("twoShots");

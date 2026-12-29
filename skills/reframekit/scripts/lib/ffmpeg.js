@@ -15,6 +15,7 @@ const { tell } = require("./media");
 const { keepGiven, forgetGiven } = require("./given");
 const { cut } = require("./params");
 const { escaped, terminal } = require("./text");
+const { findProgram } = require("./program");
 // Which ffmpeg and ffprobe a run starts (FFMPEG_PATH, FFPROBE_PATH, the
 // LAUNCH_FILM_ names, PATH), found and asked their versions before any
 // work, and what a run says of one it cannot start. ASK is the longest a
@@ -346,9 +347,28 @@ function enterable(folder) {
 const running = new Set();
 
 function stopAll() {
-  for (const child of running) child.kill("SIGKILL");
+  for (const child of running) kill(child);
   running.clear();
 }
+
+// Ends a run of ffmpeg, and on Windows all it started with it: the ffmpeg.exe
+// that Chocolatey puts on PATH starts the real one, which went on writing
+// without it. taskkill finds those by the one that started them, so it comes
+// first. It leaves no signal to tell by, so `ended` has the runs ended here.
+const ended = new WeakSet();
+function kill(child) {
+  ended.add(child);
+  try {
+    const taskkill = process.platform === "win32" && child.pid && child.exitCode === null && child.signalCode === null && findProgram("taskkill");
+    if (!taskkill || spawnSync(taskkill, ["/pid", String(child.pid), "/T", "/F"], { stdio: "ignore", windowsHide: true, timeout: 5000, env: startEnv() }).status !== 0) child.kill("SIGKILL");
+  } catch {
+    // Gone already.
+  }
+}
+
+// Windows starts no program in a folder whose whole path has more characters
+// than this, and says of it only that something is not there.
+const START_MOST = 258;
 
 // Runs ffmpeg to its end and resolves { code, stdout, stderr }: stdout as
 // one Buffer (only when `collect`), stderr's last `keep` characters as
@@ -371,6 +391,8 @@ function run(args, { cwd, timeout = 0, onLine, onStdout, collect = false, keep =
     const failed = (err) => {
       if (!/^spawn/.test(err.syscall || "")) return reject(err);
       if (cwd && !enterable(cwd)) return reject(new Error(`Cannot start ${path.basename(tool)} in ${cwd}: the folder is gone or may not be entered`));
+      const long = process.platform === "win32" && cwd ? path.resolve(cwd).length : 0;
+      if (long > START_MOST) return reject(new Error(`Cannot start ${path.basename(tool)} in ${cwd}, the folder this run works in: Windows starts no program in a folder whose whole path has more than ${START_MOST} characters, and this one has ${long}. Pass a folder with --out whose path is ${long - START_MOST} characters shorter`));
       reject(startFailed(tool, err));
     };
     try {
@@ -388,6 +410,9 @@ function run(args, { cwd, timeout = 0, onLine, onStdout, collect = false, keep =
     // With no file descriptor left Node makes no pipes, and gives the
     // error a moment later.
     if (!child.stdout || !child.stderr) return;
+    // Of a program Windows does not start Node has an error for each pipe too,
+    // which ends the kit where nobody listens. The one above says why.
+    for (const pipe of [child.stdout, child.stderr]) pipe.on("error", () => {});
     const out = [];
     let stderr = "";
     let partial = "";
@@ -404,10 +429,11 @@ function run(args, { cwd, timeout = 0, onLine, onStdout, collect = false, keep =
       for (const line of lines) onLine(line);
     });
     if (timeout) {
-      timer = setTimeout(() => child.kill("SIGKILL"), timeout);
+      timer = setTimeout(() => kill(child), timeout);
       timer.unref();
     }
-    child.on("close", (code, signal) => {
+    child.on("close", (code, by) => {
+      const signal = by || (code !== 0 && ended.has(child) ? "SIGKILL" : null);
       running.delete(child);
       if (timer) clearTimeout(timer);
       if (onLine && partial) onLine(partial);

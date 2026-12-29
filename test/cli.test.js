@@ -89,6 +89,9 @@ test("the CLI explains itself and refuses a missing video or a bad option with e
     [["a.mp4", "--crop", "c.json", "--mode", "pad"], /--crop already says/],
     [["a.mp4", "--cuts", "soon"], /--cuts takes seconds/],
     [["a.mp4", "--wat"], /Unknown option: --wat/],
+    // Its value can be a password: the name alone is told.
+    [["a.mp4", "--wat=hunter2"], /^(?=.*Unknown option: --wat(?!=))(?!.*hunter2)/],
+    [["a.mp4", "-w=hunter2"], /^(?=.*Unknown option: -w(?!=))(?!.*hunter2)/],
     [["a.mp4", "--out"], /--out needs a value/],
     [["a.mp4", "--captions", "c.ass"], /--captions is a check option/],
     [["check"], /Give one folder or file to check/],

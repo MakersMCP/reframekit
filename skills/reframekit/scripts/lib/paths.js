@@ -120,6 +120,10 @@ function diskRefused(what, given, { own = 0, fix, nameFix, folder = false }) {
   const size = pathSize(whole);
   const rest = size + own - pathSize(at);
   if (past(`${at}${`${path.sep}a`.repeat(rest >> 1)}${"a".repeat(rest % 2)}`)) return new Error(`${what} is ${size} bytes as a whole path${own ? `, ${size + own} with what reframekit makes in it` : ""}, longer than the system takes: ${cut(given)}. ${fix}`);
+  // Of a name with a sign Windows takes in none, lstat says only that nothing is
+  // there, and mkdir would refuse it once the run's work is done.
+  const odd = folder && process.platform === "win32" ? /[<>:"|?*\x00-\x1f]/.exec(names.join("")) : null;
+  if (odd) return new Error(`${what} holds a name with ${odd[0] < " " ? "a control character" : `a ${odd[0]}`} in it, which Windows takes in no name. ${nameFix}`);
   const name = (folder ? names : names.slice(0, 1)).find((each) => past(path.join(at, each)));
   return name === undefined ? null : new Error(`${what} holds a name of ${pathSize(name)} bytes, longer than its disk takes: ${cut(name)}. ${nameFix}`);
 }

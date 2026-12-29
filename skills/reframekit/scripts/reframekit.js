@@ -384,7 +384,7 @@ function readArgv(argv) {
       if (value === undefined || value === "" || (name === arg && /^--[a-z]/.test(value))) throw new Error(`${name} needs a value`);
       if (r.raw.has(name.slice(2))) throw new Error(`${name} is given twice`);
       r.raw.set(name.slice(2), value);
-    } else if (arg.startsWith("-") && arg.length > 1) throw new Error(`Unknown option: ${cut(arg)}`);
+    } else if (arg.startsWith("-") && arg.length > 1) throw new Error(`Unknown option: ${cut(eq > 0 ? arg.slice(0, eq) : arg)}`);
     else before.push(arg);
   }
   // check is the command as the first word before -- that is no option or
