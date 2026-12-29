@@ -290,8 +290,9 @@ function paintedVideo(file, { width = 320, height = 180, rate = "30", n, paint, 
 // nothing in the file says how long one is shown, neither its last nor any
 // other (Matroska's DefaultDuration, made an element that says nothing), nor
 // how long the video is (-live), unless both are `stated`. With `length` it
-// says how long it is alone: as many seconds, or with true what ffmpeg writes,
-// the second its longest track ends at, counted from 0. `sound` is the length
+// says how long it is alone: as many seconds, as a browser or a web app writes
+// them, whose files do not name ffmpeg, or with true what ffmpeg writes, the
+// second its longest track ends at, counted from 0. `sound` is the length
 // of its sound in seconds, 0 for none, which begins with the first frame, and
 // `second` that of another sound track. The number of each frame is in the
 // picture unless `paint` paints another one.
@@ -322,6 +323,7 @@ function recording(file, { at, sound = 0, second = 0, stated = false, length = 0
     const long = bytes.indexOf(Buffer.from([0x44, 0x89, 0x88]));
     if (!(long > 0 && long < lasts)) throw new Error(`${file} does not say how long it is`);
     bytes.writeDoubleBE(length * 1000, long + 3);
+    for (const word of ["DURATION", "Lavf"]) for (let i = bytes.indexOf(word); i >= 0; i = bytes.indexOf(word)) bytes.write("X", i);
   }
   fs.writeFileSync(file, bytes);
   return file;

@@ -632,7 +632,13 @@ function probe(file, name = file, held = null, given = false) {
   // as DURATION-eng, and the frames as NUMBER_OF_FRAMES-eng). 0 when it
   // is not known.
   const matroska = /matroska|webm/.test(format.format_name || "");
+  // A tag it cannot write into a pipe, which it does not go back in: there the
+  // file keeps the length it was begun with, the one asked for or that of the
+  // film it was cut from, whose tag DURATION-eng the stream keeps as well. None
+  // of these is the file's own, so it is one that states no length.
+  const piped = matroska && Object.entries(format.tags || {}).some(([key, by]) => /^encoder$/i.test(key) && /^Lavf/.test(by)) && !Object.keys((v && v.tags) || {}).some((key) => /^duration$/i.test(key));
   const ownLength = (s) => {
+    if (piped) return 0;
     const start = Number(s.start_time) || 0;
     if (!matroska) return Number(s.duration) || 0;
     const end = clock(tagOf(s, "DURATION"));
@@ -713,7 +719,8 @@ function probe(file, name = file, held = null, given = false) {
   const startOf = (s) => (s && s.start_time !== undefined && Number.isFinite(Number(s.start_time)) ? Number(s.start_time) : null);
   const starts = [v, a].map(startOf).filter((n) => n !== null);
   const origin = starts.length ? Math.min(...starts) : Number.isFinite(Number(format.start_time)) ? Number(format.start_time) : 0;
-  const duration = Number(format.duration) || (video && video.duration) || 0;
+  const stated = Number(format.duration) || 0;
+  const duration = piped ? 0 : stated || (video && video.duration) || 0;
   return {
     file,
     demuxer,
@@ -723,6 +730,8 @@ function probe(file, name = file, held = null, given = false) {
     bytes,
     duration,
     unstated: !(duration > 0) && Boolean(video),
+    // The length such a file states all the same, or 0.
+    statedAs: piped ? stated : 0,
     measured: false,
     origin,
     // Whether a stream states where it starts, so that the origin is not
@@ -776,10 +785,15 @@ function fieldsOf(opened, index) {
 // counts from 0, also where the first frame comes late. The last frame shows for
 // a thirtieth of a second at least, and to where the sound ends. A recording
 // without a sound has its stated length, as the screen can have stood till then:
-// a web app writes that in when the recording is over. It has not where the
-// file breaks off, as a download that stopped early does. A list that fails
-// leaves such a video as it is stated.
+// a web app writes that in when the recording is over. It has not where ffprobe's
+// reader of the file says anything of it, as of one that breaks off, or whose
+// bytes go wrong part way: that length counts what is lost. Nor has it where
+// that is more than an hour after the last frame. A list that fails leaves such
+// a video as it is stated.
 const SHOWN_LEAST = 1 / 30;
+const STANDS_MOST = 3600;
+const AMISS = /^\[(?:in#\d+\/)?matroska,webm @ /;
+const UNSTATED = (info) => (info.statedAs ? "was written by ffmpeg into a pipe, where it could not write how long it came out" : "does not state its length");
 async function measureLength(info, name = info.file, { last = false } = {}) {
   const open = last && info.video.rateUnsaid;
   if (!info.unstated && !open) return info;
@@ -816,21 +830,22 @@ async function measureLength(info, name = info.file, { last = false } = {}) {
   });
   if (rest) take(rest);
   const cannot = (why) => Object.assign(new Error(`${name} ${why}`), { why: `it ${why}` });
-  const lacks = info.unstated ? "does not state its length" : "does not say how long its last frame is shown";
+  const lacks = info.unstated ? UNSTATED(info) : "does not say how long its last frame is shown";
   // A signal that stops a run says nothing of the file: a check stops on
   // it. A crash, or a kill as when memory runs out, is the file's reason.
   if (stops(r.signal)) throw Object.assign(new Error(`${name} ${lacks}, and ffprobe ${endedBy(r.signal, " while it measured it")}`), { stopped: r.signal });
   if (!info.unstated && (r.signal || r.code !== 0 || !frames.count)) return info;
-  if (r.signal) throw cannot(`does not state its length, and ffprobe ${endedBy(r.signal, " while it measured it")}`);
+  if (r.signal) throw cannot(`${lacks}, and ffprobe ${endedBy(r.signal, " while it measured it")}`);
   if (r.code !== 0) {
     const last = reasonIn(r.stderr, info.held ? info.held.at : path.resolve(info.file));
-    throw cannot(`does not state its length, and ffprobe could not measure it: ${last || `ffprobe exited with ${r.code}`}`);
+    throw cannot(`${lacks}, and ffprobe could not measure it: ${last || `ffprobe exited with ${r.code}`}`);
   }
-  if (!Number.isFinite(first)) throw cannot("does not state its length, and ffprobe found no packet of its picture or its sound to measure it by");
+  if (!Number.isFinite(first)) throw cannot(`${lacks}, and ffprobe found no packet of its picture or its sound to measure it by`);
   const origin = info.startsGiven ? info.origin : first;
   if (open) end = Math.max(end, frames.last + SHOWN_LEAST);
   if (!info.unstated) {
-    if (info.alone && !/ended prematurely/i.test(r.stderr)) end = Math.max(end, info.duration + Math.min(0, origin));
+    const stated = info.duration + Math.min(0, origin);
+    if (info.alone && stated <= end + STANDS_MOST && !ownWords(r.stderr).some((line) => AMISS.test(line))) end = Math.max(end, stated);
     return { ...info, origin, duration: Math.max(0, end - origin) };
   }
   const video = { ...info.video, frames: info.video.frames || frames.count };
@@ -1325,4 +1340,4 @@ function pickEncoder() {
   return encoder;
 }
 
-module.exports = { MISSING, ffmpegPath, ffprobePath, checkTools, unanswered, run, mustRun, unfinished, SHORT_FILE, sameGiven, withGiven, opening, probe, measureLength, pickEncoder, rational, ratesOf, lastLine, ownLines, saidBy, unsaid, failure, refusal, endedBy, stops, stopAll, stoppedLately, openVideo, openPicture, openSound, soundThere, soundInPart, mediaEnd, standing, lastTill, fromOrigin, seekTo, shownPicture, colorOf, colorIn, SHIFT, unindexed, readableCopy, gapsOf, packetTimes, together, frameTimes, STANDS, onShow };
+module.exports = { MISSING, ffmpegPath, ffprobePath, checkTools, unanswered, run, mustRun, unfinished, SHORT_FILE, sameGiven, withGiven, opening, probe, measureLength, UNSTATED, pickEncoder, rational, ratesOf, lastLine, ownLines, saidBy, unsaid, failure, refusal, endedBy, stops, stopAll, stoppedLately, openVideo, openPicture, openSound, soundThere, soundInPart, mediaEnd, standing, lastTill, fromOrigin, seekTo, shownPicture, colorOf, colorIn, SHIFT, unindexed, readableCopy, gapsOf, packetTimes, together, frameTimes, STANDS, onShow };

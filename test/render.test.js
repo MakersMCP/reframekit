@@ -1143,6 +1143,37 @@ test("a recording that never says how long a frame is shown is as long as its pi
   }
 });
 
+test("a length ffmpeg wrote into a pipe, before it knew how long the clip came out, is not the clip's, and that of a recording whose bytes go wrong part way is not how long its last frame stood", () => {
+  // Twenty-one frames of a video of 46, copied into a pipe: the file states the
+  // length of the video they came from, whose tag goes along.
+  const films = [["rated", { at: thirty(1500), stated: true }], ["unrated", { at: thirty(1500), length: true }], ["heard", { at: thirty(1500), sound: 1.5, length: true }]];
+  for (const [name, given] of films) {
+    const film = recording(path.join(dir, `piped-${name}.mkv`), given);
+    const { stdout } = spawnSync("ffmpeg", ["-v", "error", "-i", film, "-map", "0", "-c", "copy", ...(given.sound ? ["-t", "0.7"] : ["-frames:v", "21"]), "-f", "matroska", "-"], { maxBuffer: 1 << 26 });
+    const clip = path.join(dir, `piped-${name}-clip.mkv`);
+    fs.writeFileSync(clip, stdout);
+    const says = Number(spawnSync("ffprobe", ["-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", clip], { encoding: "utf8" }).stdout) || 0;
+    const out = outDir(`piped-${name}`);
+    const run = cli([clip, "--for", "320x180", "--out", out, "--json"]);
+    assert.equal(run.status, 0, `${name}: ${run.stderr}`);
+    const { files, notes } = JSON.parse(run.stdout);
+    assert.ok(Math.abs(files[0].seconds - 0.7) < 0.06, `${name}, which states ${says} s: ${files[0].seconds} s`);
+    if (says > 0) assert.ok(notes.some((note) => /^The video was written by ffmpeg into a pipe, where it could not write how long it came out, so it was measured: 0\.7\d s, not the \d\.\d\d s it states\.$/.test(note)), `${name}: ${notes.join("\n")}`);
+    if (name === "rated") assert.ok(says > 1.4, `the clip states ${says} s`);
+  }
+  // A fifth of its bytes, past the middle, is noise: ffprobe goes on behind it, and
+  // says so.
+  const film = recording(path.join(dir, "noise.mkv"), { at: thirty(1500), length: 6 });
+  const bytes = fs.readFileSync(film);
+  for (let i = Math.floor(bytes.length * 0.6); i < Math.floor(bytes.length * 0.8); i++) bytes[i] = (i * 7919 + 13) % 256;
+  fs.writeFileSync(film, bytes);
+  const out = outDir("noise");
+  const run = cli([film, "--for", "320x180", "--out", out, "--json"]);
+  assert.equal(run.status, 0, run.stderr);
+  const [file] = JSON.parse(run.stdout).files;
+  assert.ok(file.seconds < 1.7, `${file.seconds} s`);
+});
+
 // How many pixels of a row differ from the row above it, in all the frames of a
 // file `w` wide and `h` high.
 const comb = (file, w = 320, h = 180) => {

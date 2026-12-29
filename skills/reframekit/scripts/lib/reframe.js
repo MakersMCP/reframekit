@@ -10,7 +10,7 @@
 
 const fs = require("node:fs");
 const path = require("node:path");
-const { checkTools, probe, measureLength, pickEncoder, stopAll, sameGiven, withGiven, unindexed, readableCopy, gapsOf, packetTimes, frameTimes, soundThere, soundInPart, mediaEnd, STANDS, ratesOf } = require("./ffmpeg");
+const { checkTools, probe, measureLength, UNSTATED, pickEncoder, stopAll, sameGiven, withGiven, unindexed, readableCopy, gapsOf, packetTimes, frameTimes, soundThere, soundInPart, mediaEnd, STANDS, ratesOf } = require("./ffmpeg");
 const { analyze } = require("./analyze");
 const { shotsOf, planWindows, coverTime, cropJson, readCrop, changes, shapesFor } = require("./plan");
 const { parseCuts, timelineFor, stepsFor, readSteps, brandColor, normHex } = require("./hints");
@@ -731,7 +731,7 @@ async function reframed(video, options) {
       notes.push(...fitted.notes);
       if (!found.unstated && Math.abs(found.duration - info.duration) > 1) notes.push(`${path.basename(video)} gives its length as ${found.duration.toFixed(2)} s, but its picture and sound last ${info.duration.toFixed(2)} s: its times jump, as where two recordings were joined, so the files hold its parts back to back.`);
     } else if (open) {
-      if (found.unstated) log(`Measuring ${path.basename(video)}, which does not state its length`);
+      if (found.unstated) log(`Measuring ${path.basename(video)}, which ${UNSTATED(found)}`);
       info = await measureLength(found, video, { last: true });
       usable(info);
       fitted = fitArguments(args, info, shapes, options);
@@ -776,7 +776,7 @@ async function reframed(video, options) {
     notes.push(...slowerNotes(rates()));
     if (v.rotation) notes.push(`The video is stored turned by ${v.rotation} degrees and shown upright; the files are stored upright.`);
     if (v.sar !== "1:1") notes.push(`The video's pixels are not square (${v.sar}); the files have square ones.`);
-    if (info.measured) notes.push(`The video does not state its length, so it was measured: ${info.duration.toFixed(2)} s.`);
+    if (info.measured) notes.push(`The video ${UNSTATED(info)}, so it was measured: ${info.duration.toFixed(2)} s${info.statedAs ? `, not the ${info.statedAs.toFixed(2)} s it states` : ""}.`);
     if (info.audioTracks > 1) notes.push(`The video has ${info.audioTracks} sound tracks; only the first is in the files. To keep a voice recorded on another track, mix the tracks into one first.`);
     if (/smpte2084|arib-std-b67/.test(v.colorTransfer)) notes.push("The video is in HDR. The files and the pictures of the plan have it in ordinary color (SDR), about as a Mac shows it on an ordinary screen. For another look, turn it into SDR yourself first.");
     const timeline = given ? null : timelineFor(source, info.duration);
