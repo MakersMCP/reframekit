@@ -20,7 +20,7 @@ const { run, mustRun, unfinished, SHORT_FILE, opening, pickEncoder, probe, failu
 const { wayIn, NEW } = require("./folder");
 const { windowPath, windowOf, shotAt, slackAt } = require("./plan");
 const { shapeOf, OWNERS } = require("./places");
-const { toPlain } = require("./hdr");
+const { toPlain, tableOf, tableName } = require("./hdr");
 
 const r3 = (x) => Math.round(x * 1000) / 1000;
 const even = (n) => 2 * Math.round(n / 2);
@@ -413,6 +413,13 @@ function partFrames(info) {
   return [`setpts=PTS-${fromOrigin(info)}/TB`, "settb=AVTB", ...(ends.length ? [`trim=${ends.join(":")}`] : [])];
 }
 
+// The table of colors an HDR video goes through (hdr.js), in the work folder,
+// where ffmpeg runs, from the first graph that asks for it on.
+function putTable(work, kind) {
+  const file = path.join(wayIn(work), tableName(kind));
+  if (!fs.existsSync(file)) fs.writeFileSync(file, tableOf(kind), NEW);
+}
+
 // The picture part of a run's filter graph, ending in [v].
 function videoGraph(job, ctx) {
   const { info, picture, shots, pad, work } = ctx;
@@ -452,7 +459,8 @@ function videoGraph(job, ctx) {
   // a second scale stores it.
   const stored = colorOf(v);
   const asIs = !stored.rgb && !stored.hdr && stored.matrix === "bt709" && !stored.full;
-  const plain = stored.hdr ? `,${toPlain(work, stored.hdr)},scale=flags=accurate_rnd` : "";
+  if (stored.hdr) putTable(work, stored.hdr);
+  const plain = stored.hdr ? `,${toPlain(stored.hdr)},scale=flags=accurate_rnd` : "";
   const color = asIs ? "" : `${colorIn(stored)}${plain}:out_color_matrix=bt709:out_range=tv`;
   if (asIs && !stored.named) prep.push("setparams=colorspace=bt709:range=tv");
   const scaleTo = (w, h, how = "") => `scale=${w}:${h}${how}:flags=lanczos${color && `+accurate_rnd${color}`}`;

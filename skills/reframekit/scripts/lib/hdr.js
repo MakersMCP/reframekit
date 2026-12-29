@@ -1,7 +1,7 @@
 "use strict";
 
 // HDR turned into ordinary color. Phones film in HDR by themselves, an iPhone
-// as HLG and others as PQ, and every file reframekit writes is BT.709, so such
+// as HLG and others as PQ, and a file for a place is BT.709 in 8 bits, so such
 // a picture goes through a table of colors on its way: ffmpeg's lut3d, which
 // needs no library, where zscale does and scale has no such options before
 // ffmpeg 8.
@@ -21,10 +21,6 @@
 // They are those colors as sRGB, which is how most players show a BT.709 file.
 // Apple's own draw every BT.709 file a little lighter in its middle tones, these
 // too: a gray of 109 as 122 (macOS 26.7).
-
-const fs = require("node:fs");
-const path = require("node:path");
-const { wayIn, NEW } = require("./folder");
 
 // The light a stored value stands for: HLG's of the scene, with 1 as its
 // brightest, PQ's of the screen, with 1 as white (BT.2100).
@@ -48,7 +44,7 @@ const TO_709 = [
   [-0.018151, -0.100579, 1.11873],
 ];
 
-// The light of a color as the files show it, 1 being their white, from its
+// The light of a color as the file shows it, 1 being its white, from its
 // light as the video has it.
 function shownLight(kind, r, g, b) {
   const luma = 0.2627 * r + 0.678 * g + 0.0593 * b;
@@ -56,9 +52,6 @@ function shownLight(kind, r, g, b) {
   const k = GAIN[kind](luma, Math.max(r, g, b));
   return TO_709.map((m) => k * (m[0] * r + m[1] * g + m[2] * b));
 }
-
-// Light as a file stores it (sRGB), 0 to 1.
-const stored = (v) => (v <= 0.0031308 ? 12.92 * v : 1.055 * v ** (1 / 2.4) - 0.055);
 
 // The table lut3d reads (.cube): the light each of POINTS values of red, green
 // and blue comes to with each other, red the fastest. It goes on past black and
@@ -70,41 +63,22 @@ const stored = (v) => (v <= 0.0031308 ? 12.92 * v : 1.055 * v ** (1 / 2.4) - 0.0
 // 256, where lut3d's is 65535.
 const POINTS = 49;
 const WHITE = 65280 / 65535;
-const tables = {};
 function tableOf(kind) {
-  if (!tables[kind]) {
-    const at = Array.from({ length: POINTS }, (_, i) => LIGHT[kind](i / (POINTS - 1) / WHITE));
-    const rows = [`LUT_3D_SIZE ${POINTS}`];
-    for (const b of at) for (const g of at) for (const r of at) rows.push(shownLight(kind, r, g, b).map((v) => (WHITE * v).toFixed(6)).join(" "));
-    tables[kind] = `${rows.join("\n")}\n`;
-  }
-  return tables[kind];
+  const at = Array.from({ length: POINTS }, (_, i) => LIGHT[kind](i / (POINTS - 1) / WHITE));
+  const rows = [`LUT_3D_SIZE ${POINTS}`];
+  for (const b of at) for (const g of at) for (const r of at) rows.push(shownLight(kind, r, g, b).map((v) => (WHITE * v).toFixed(6)).join(" "));
+  return `${rows.join("\n")}\n`;
 }
 
-// stored() for ffmpeg, of a value of 16 bits with full light at 65280.
+// Light as a file stores it (sRGB), for ffmpeg, of a value of 16 bits with
+// full light at 65280.
 const STORED = "'if(lte(val,204),12.92*val,65280*(1.055*pow(min(val/65280,1),1/2.4)-0.055))+0.5'";
 
 // The filters that turn an HDR picture, "hlg" or "pq", into ordinary color,
-// after a scale that reads it as it is stored. The table is put into the work
-// folder, where ffmpeg runs, the first time a graph asks for it.
-function toPlain(work, kind) {
-  const name = `${kind}.cube`;
-  const file = path.join(wayIn(work), name);
-  if (!fs.existsSync(file)) fs.writeFileSync(file, tableOf(kind), NEW);
-  return `format=gbrp16le,lut3d=file=${name}:interp=tetrahedral,lutrgb=r=${STORED}:g=${STORED}:b=${STORED}`;
-}
+// between a scale that reads it as it is stored and one that stores it as
+// BT.709. The table is a file of the folder ffmpeg runs in, `tableName(kind)`
+// there, which the caller writes: ffmpeg opens it by that bare name.
+const tableName = (kind) => `${kind}.cube`;
+const toPlain = (kind) => `format=gbrp16le,lut3d=file=${tableName(kind)}:interp=tetrahedral,lutrgb=r=${STORED}:g=${STORED}:b=${STORED}`;
 
-// The same for the pixels of a picture of the plan, red, green and blue in 8
-// bits as the video stores them, turned where they lie.
-function plainPixels(pixels, kind) {
-  const light = Float64Array.from({ length: 256 }, (_, i) => LIGHT[kind](i / 255));
-  const STEPS = 8192;
-  const bytes = Uint8Array.from({ length: STEPS + 1 }, (_, i) => Math.round(255 * stored(i / STEPS)));
-  for (let o = 0; o + 2 < pixels.length; o += 3) {
-    const shown = shownLight(kind, light[pixels[o]], light[pixels[o + 1]], light[pixels[o + 2]]);
-    for (let k = 0; k < 3; k++) pixels[o + k] = bytes[Math.round(STEPS * Math.min(1, Math.max(0, shown[k])))];
-  }
-  return pixels;
-}
-
-module.exports = { toPlain, plainPixels, tableOf };
+module.exports = { LIGHT, shownLight, toPlain, tableOf, tableName };

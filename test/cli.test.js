@@ -138,7 +138,13 @@ test("a job of test.yml or publish.yml that hangs ends after a time of its own, 
     for (const job of flow(name).split("\njobs:\n")[1].split(/^ {2}(?=[\w-]+:$)/m).slice(1)) {
       const limit = /^ {4}timeout-minutes: (\d+)$/m.exec(job);
       limits[`${name} ${/^[\w-]+/.exec(job)[0]}`] = limit && Number(limit[1]);
-      for (const step of job.split(/^ {6}- /m).filter((s) => s.includes("apt-get install"))) assert.match(step, /^ {8}timeout-minutes: 30$/m, `${name}: ${step}`);
+      for (const step of job.split(/^ {6}- /m).filter((s) => s.includes("apt-get install"))) {
+        assert.match(step, /^ {8}timeout-minutes: 30$/m, `${name}: ${step}`);
+        // The slow part of it, the download, is begun again; what writes to the
+        // system is never stopped half way.
+        const [down, whole] = step.split("\n").filter((line) => line.includes("apt-get install"));
+        assert.ok(/ timeout 240 apt-get install .*--download-only (.+) && break; done$/.exec(down)?.[1] === /^ *sudo apt-get install -y --no-install-recommends (.+)$/.exec(whole)?.[1], `${name}: ${step}`);
+      }
     }
   }
   assert.deepEqual(limits, { "test.yml test": 45, "publish.yml test": 45, "publish.yml publish": 15 });

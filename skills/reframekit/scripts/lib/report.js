@@ -362,7 +362,10 @@ function formatsMarkdown(r, { modeNotes = [], next = null, program = "reframekit
     if (t && typeof t.end === "number" && Math.abs(f.coverAt - Math.max(0, t.end - (t.atCut ? 0.1 : 0.6))) < 0.0015) return !t.atCut ? "before its half second fade" : typeof t.before === "number" ? `just before it ends, ahead of the shot change at ${secs(t.before)}` : "just before the shot change it ends at";
     return "near the end of its picture";
   };
-  if (made.length) lines.push("", [`Each file has a cover next to it, like ${made[0].cover}: the frame at ${secs(r.cover)} of ${part ? "the video" : "that file"}.`, ...early.map((f) => `${f.file}'s cover is from ${secs(f.coverAt)}, ${coverWhy(f)}.`)].join(" "));
+  // The second of the video, and for a part that of the file too, as a place
+  // that takes no picture, such as the App Store, asks for that one.
+  const into = (t) => (part ? `, ${secs(t - r.from)} into the file` : "");
+  if (made.length) lines.push("", [`Each file has a cover next to it, like ${made[0].cover}: the frame at ${secs(r.cover)} of ${part ? "the video" : "that file"}${into(r.cover)}.`, ...early.map((f) => `${f.file}'s cover is from ${secs(f.coverAt)}${into(f.coverAt)}, ${coverWhy(f)}.`)].join(" "));
   if (kept.length) lines.push("", `${names(kept.map((f) => md(f.file)))} ${kept.length === 1 ? "was" : "were"} not made again: ${kept.length === 1 ? "it is" : "they are"} from an earlier run in this folder, for ${kept.length === 1 ? "a place" : "places"} this run was not asked for, and may come from other windows than these. Give ${kept.length === 1 ? "its place" : "their places"} in --for to make ${kept.length === 1 ? "it" : "them"} again.`);
   const before = kept.filter((f) => madeBefore(f, r));
   if (before.length) lines.push("", `${names(before.map((f) => md(f.file)))} ${before.length === 1 ? "was" : "were"} made before ${md(r.video)} changed, so ${before.length === 1 ? "it shows" : "they show"} the video as it was then.`);

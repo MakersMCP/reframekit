@@ -361,7 +361,11 @@ test("a place's length and --seconds hold for the part: one of exactly a place's
   assert.deepEqual([files[0].trimmed.end, files[0].trimmed.atCut], [12, true]);
   assert.ok(Math.abs(files[0].seconds - 8) < 0.05);
   assert.ok(cover >= 4 && files[0].coverAt >= 4 && files[0].coverAt < 12);
-  assert.match(fs.readFileSync(path.join(cut, "FORMATS.md"), "utf8"), /square\.mp4 ends at the shot change at 12\.00 s, in the video's own time/);
+  const report = fs.readFileSync(path.join(cut, "FORMATS.md"), "utf8");
+  assert.match(report, /square\.mp4 ends at the shot change at 12\.00 s, in the video's own time/);
+  // The cover's second in the file too, which is what a place asks for that
+  // takes no picture.
+  assert.ok(report.includes(`the frame at ${cover.toFixed(2)} s of the video, ${(cover - 4).toFixed(2)} s into the file.`), report);
 });
 
 // ─── one clock ─────────────────────────────────────────────────────────────

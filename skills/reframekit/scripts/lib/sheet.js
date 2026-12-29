@@ -15,12 +15,27 @@
 const { mustRun, openVideo, fromOrigin, seekTo, shownPicture, colorOf, colorIn, onShow } = require("./ffmpeg");
 const { canvas, png, bare, drawnName } = require("./draw");
 const { moves, windowPath } = require("./plan");
-const { plainPixels } = require("./hdr");
+const { LIGHT, shownLight } = require("./hdr");
 
 const SHOTS_PER_PAGE = 12;
 const MAX_PAGES = 10;
 const COLORS = ["#ff6a3d", "#2ec4b6", "#ffbe0b", "#9b8cff", "#f15bb5", "#4cc9f0", "#9ef01a"];
 const INK = { ground: "#111114", text: "#f4f1ea", dim: "#8b8a93", panel: "#1c1c22" };
+
+// The pixels of an HDR picture, red, green and blue in 8 bits as the video
+// stores them, turned into ordinary color where they lie, as the files have it
+// (hdr.js): its light, as sRGB stores that.
+const stored = (v) => (v <= 0.0031308 ? 12.92 * v : 1.055 * v ** (1 / 2.4) - 0.055);
+function plainPixels(pixels, kind) {
+  const light = Float64Array.from({ length: 256 }, (_, i) => LIGHT[kind](i / 255));
+  const STEPS = 8192;
+  const bytes = Uint8Array.from({ length: STEPS + 1 }, (_, i) => Math.round(255 * stored(i / STEPS)));
+  for (let o = 0; o + 2 < pixels.length; o += 3) {
+    const shown = shownLight(kind, light[pixels[o]], light[pixels[o + 1]], light[pixels[o + 2]]);
+    for (let k = 0; k < 3; k++) pixels[o + k] = bytes[Math.round(STEPS * Math.min(1, Math.max(0, shown[k])))];
+  }
+  return pixels;
+}
 
 // One frame of the video at t, as RGB at w x h, t counted from the
 // video's origin as every run that reads it counts (ffmpeg.js). ffmpeg

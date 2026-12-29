@@ -11,7 +11,7 @@ const path = require("node:path");
 const test = require("node:test");
 const { spawnSync } = require("node:child_process");
 const { probe: kitProbe } = require("../skills/reframekit/scripts/lib/ffmpeg");
-const { toPlain } = require("../skills/reframekit/scripts/lib/hdr");
+const { toPlain, tableOf, tableName } = require("../skills/reframekit/scripts/lib/hdr");
 const { drawLooks } = require("../skills/reframekit/scripts/lib/sheet");
 const { dir, frameAt, paintedVideo, windowFrames, cli, outDir } = require("./helpers");
 
@@ -165,9 +165,10 @@ test("a strong color between the points of an HDR video's table comes out as the
     ["pq", [674, 389, 1017], [0, 0, 255]],
   ]) {
     const work = fs.mkdtempSync(path.join(dir, "table-"));
+    fs.writeFileSync(path.join(work, tableName(kind)), tableOf(kind));
     const [r, g, b] = stored.map((n) => Math.round((white * n) / 1023));
     const plain = Buffer.concat([g, b, r].map((n) => Buffer.from(new Uint16Array(side * side).fill(n).buffer)));
-    const run = spawnSync("ffmpeg", ["-v", "error", "-f", "rawvideo", "-pix_fmt", "gbrp16le", "-s", `${side}x${side}`, "-i", "pipe:0", "-vf", toPlain(work, kind), "-f", "rawvideo", "-pix_fmt", "gbrp16le", "pipe:1"], { cwd: work, input: plain });
+    const run = spawnSync("ffmpeg", ["-v", "error", "-f", "rawvideo", "-pix_fmt", "gbrp16le", "-s", `${side}x${side}`, "-i", "pipe:0", "-vf", toPlain(kind), "-f", "rawvideo", "-pix_fmt", "gbrp16le", "pipe:1"], { cwd: work, input: plain });
     assert.equal(run.status, 0, String(run.stderr));
     const got = [2, 0, 1].map((plane) => (255 * run.stdout.readUInt16LE(2 * side * side * plane)) / white);
     got.forEach((n, k) => assert.ok(Math.abs(n - wanted[k]) <= 2, `${kind} ${stored} came out as ${got.map((one) => one.toFixed(1))}, not as ${wanted}`));
