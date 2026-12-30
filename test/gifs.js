@@ -51,8 +51,8 @@ const drawn = (name, source, args = [], pixels = "yuv420p") => {
 
 // How far the GIF's pixels lie from the video's, in levels of the color that is
 // furthest off, at the pictures given: { flat, all }, the most of those on flat
-// ground, whose neighbors as far as three pixels off are within two levels, and
-// the most of all.
+// ground, whose neighbors as far as four pixels off, the ones a GIF's ground is
+// evened with, are within two levels, and the most of all.
 function awayFrom(video, file, { delay, width, height }, at) {
   const r = spawnSync("ffmpeg", ["-v", "error", "-i", video, "-vf", `fps=100/${delay},scale=${width}:${height}:flags=lanczos+accurate_rnd+full_chroma_int,format=rgb24`, "-f", "rawvideo", "-"], { maxBuffer: 1 << 29 });
   const size = 3 * width * height;
@@ -60,12 +60,12 @@ function awayFrom(video, file, { delay, width, height }, at) {
   return at.map((k) => {
     const own = r.stdout.subarray(k * size, (k + 1) * size);
     const out = { flat: 0, all: 0 };
-    for (let y = 3; y < height - 3; y++) for (let x = 3; x < width - 3; x++) {
+    for (let y = 4; y < height - 4; y++) for (let x = 4; x < width - 4; x++) {
       const i = 3 * (y * width + x);
       const far = Math.max(...[0, 1, 2].map((c) => Math.abs(own[i + c] - shown[k][i + c])));
       out.all = Math.max(out.all, far);
       if (far <= out.flat) continue;
-      const near = [-3, 3, -3 * width, 3 * width, -1, 1, -width, width].every((d) => [0, 1, 2].every((c) => Math.abs(own[i + 3 * d + c] - own[i + c]) <= 2));
+      const near = [1, 2, 3, 4].flatMap((n) => [-n, n, -n * width, n * width]).every((d) => [0, 1, 2].every((c) => Math.abs(own[i + 3 * d + c] - own[i + c]) <= 2));
       if (near) out.flat = far;
     }
     return out;
