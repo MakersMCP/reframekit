@@ -898,12 +898,15 @@ async function measureLength(info, name = info.file, { last = false } = {}) {
 // ffmpeg writes a recording it left the repeated frames out of. A player shows them
 // all. Those the file itself keeps from being shown, as an editor leaves them that
 // only marks where a recording ends, do not count. A list that fails leaves the
-// video as it is stated, and so does a last frame more than an hour past that.
-async function framesPast(info, name = info.file) {
+// video as it is stated, and so does a last frame more than an hour past that. `to`
+// is the second the part asked for ends at, where it has one: before that length it
+// has none of them, and the video's end is not read.
+async function framesPast(info, name = info.file, to = null) {
   const { video: v } = info;
   if (!/\bmov\b/.test(info.demuxer) || !(v.duration > 0)) return info;
   const starts = v.startTime - (Number.isFinite(info.origin) ? info.origin : 0);
   const stated = starts + v.duration;
+  if (to !== null && to <= stated) return info;
   let last = -Infinity;
   try {
     await packetsFrom(info, [v.index], { begin: stated - 1, what: `Looking for the last frame of ${name}` }, (_, at, lasts, hidden) => {

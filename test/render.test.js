@@ -12,7 +12,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const test = require("node:test");
 const { spawnSync } = require("node:child_process");
-const { fixture, ffmpeg, probe, loudness, frameAt, cli, outDir, dir, CLI, ENCODE, SOUND, TWO_SHOTS, paintedVideo, recording, goesOn, numbered, numbersOf, fieldByField, windowFrames, knows } = require("./helpers");
+const { fixture, ffmpeg, probe, inFile, loudness, frameAt, cli, outDir, dir, CLI, ENCODE, SOUND, TWO_SHOTS, paintedVideo, recording, goesOn, numbered, numbersOf, fieldByField, windowFrames, knows } = require("./helpers");
 const { layoutOf } = require("../skills/reframekit/scripts/lib/check");
 const { encodeJob, jobsFor, outputRate, sizeLimit } = require("../skills/reframekit/scripts/lib/render");
 const { probe: kitProbe, framesPast } = require("../skills/reframekit/scripts/lib/ffmpeg");
@@ -1153,22 +1153,22 @@ test("a video whose frames go on past the length its file states for them is in 
   };
   for (const sound of [0, 5]) {
     const film = goesOn(path.join(dir, `past-${sound}.mp4`), sound);
-    assert.equal(Math.round(probe(film).duration), sound || 2, "the film states less than it lasts");
+    assert.equal(inFile(film).find((s) => s.kind === "video").seconds, 2.08, "the film states less for its picture than that lasts");
     const wanted = [...Array(50).keys(), ...Array(50).fill(49), ...Array(75).fill(100), 175];
     assert.deepEqual(filed(film, [7.04, 7.04]), wanted, `a sound of ${sound} s`);
     assert.deepEqual(filed(film, [7.04, 6.04], ["--from", "1"]), wanted.slice(25), `a sound of ${sound} s, from 1 s on`);
   }
   // As a phone cuts a recording of its screen: the frames go on in the file, and its
-  // edit list ends it at 2.4 s.
+  // edit list ends it at 2.4 s, whatever ffprobe says of its length (4.4 gives the 4 s).
   const cut = paintedVideo(path.join(dir, "cut-by-edits.mp4"), { rate: "25", n: 100, paint: numbered, output: ["-bf", "2", "-g", "100"] });
   const bytes = fs.readFileSync(cut);
   bytes.writeUInt32BE(2.4 * bytes.readUInt32BE(bytes.indexOf("mvhd") + 16), bytes.indexOf("elst") + 12);
   fs.writeFileSync(cut, bytes);
-  assert.deepEqual(filed(cut, [2.4, 2.4]), [...Array(60).keys()]);
+  assert.deepEqual(filed(cut, [probe(cut).duration, 2.4]), [...Array(60).keys()]);
   // A time gone wrong is no moment of the video.
   const far = paintedVideo(path.join(dir, "far.mp4"), { rate: "25", n: 51, paint: numbered, output: ["-bf", "3", "-vf", "setpts='if(eq(N,50),4000/TB,PTS)'", ...PASS()] });
   const stated = kitProbe(far, far);
-  assert.ok(numbersOf(far).length === 51 && stated.duration < 3 && (await framesPast(stated)) === stated, String(stated.duration));
+  assert.ok(numbersOf(far).length === 51 && stated.video.duration < 3 && (await framesPast(stated)) === stated, String(stated.video.duration));
 });
 
 test("a recording that never says how long a frame is shown is as long as its picture and its first sound, whatever length it states, and one without a sound stands to that length unless the file breaks off", () => {

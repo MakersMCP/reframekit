@@ -1622,6 +1622,8 @@ cp.spawn = function (...args) {
   const said = "reframekit: reframekit could not start ffmpeg, as this process has as many files open as it may (too many open files). Raise that limit, as ulimit -n does, and run it again.\n";
   const held = (args, out, free, at = 1) => spawnSync("sh", ["-c", 'ulimit -n 256 && exec "$@"', "sh", process.execPath, "--require", hold, CLI, ...args, "--out", out], { encoding: "utf8", env: { ...process.env, HOLD_FREE: String(free), HOLD_AT: String(at) } });
   const listing = (folder) => fs.readdirSync(folder, { recursive: true }).sort();
+  // An MP4's first run looks whether its frames go on past the length it
+  // states, before any folder is there.
   // An MPEG-TS is read from a copy in .work/read in the hidden folder: its
   // first run looks whether its sound track holds anything, its second makes
   // the copy, its third lists the copy's times. Node 24's
@@ -1629,7 +1631,7 @@ cp.spawn = function (...args) {
   // not remove .work with read in it, the copy too, with the one held.
   const ts = path.join(dir, "descriptors.ts");
   ffmpeg(["-i", fixture("twoShots"), "-c", "copy", "-f", "mpegts", ts]);
-  const runs = [["render", [fixture("twoShots"), "--for", "180x320"], 1], ["plan", [fixture("twoShots"), "--for", "180x320", "--plan"], 1], ["ts-sound", [ts, "--for", "180x320", "--plan"], 1], ["ts-copy", [ts, "--for", "180x320", "--plan"], 2], ["ts-times", [ts, "--for", "180x320", "--plan"], 3, "ffprobe"]];
+  const runs = [["render", [fixture("twoShots"), "--for", "180x320"], 2], ["plan", [fixture("twoShots"), "--for", "180x320", "--plan"], 2], ["ts-sound", [ts, "--for", "180x320", "--plan"], 1], ["ts-copy", [ts, "--for", "180x320", "--plan"], 2], ["ts-times", [ts, "--for", "180x320", "--plan"], 3, "ffprobe"]];
   for (const free of [0, 1, 2]) {
     for (const [mode, args, at, tool = "ffmpeg"] of runs) {
       const out = outDir(`descriptors-part-way-${free}-${mode}`);
@@ -1643,7 +1645,7 @@ cp.spawn = function (...args) {
   const kept = outDir("descriptors-part-way-kept");
   assert.equal(cli([fixture("twoShots"), "--for", "180x320", "--plan", "--out", kept]).status, 0);
   const before = listing(kept);
-  const r = held([fixture("twoShots"), "--for", "180x320", "--plan"], kept, 0);
+  const r = held([fixture("twoShots"), "--for", "180x320", "--plan"], kept, 0, 2);
   assert.equal(r.status, 1, r.stderr);
   assert.ok(r.stderr.endsWith(said), r.stderr);
   assert.deepEqual(listing(kept), before);
@@ -2508,11 +2510,13 @@ test("a disk or a quota that fills up while the run writes is named as the cause
   assert.match(copy.stderr, /^reframekit: Cannot write to .*copy-disk\/out: no space is left on the disk$/m);
   assert.doesNotMatch(copy.stdout, /out/);
   // A disk that fills up once the picture is read: an ffmpeg that fills it
-  // as the sheet's first frame is taken, so the sheet cannot be written.
+  // as the sheet's first frame is taken, so the sheet cannot be written. It
+  // writes on that disk alone, and no more than twice what that takes: a run
+  // of it in another folder would fill the computer's own.
   const bin = outDir("fill-bin");
   fs.mkdirSync(bin, { recursive: true });
   const real = spawnSync("sh", ["-c", "command -v ffmpeg"], { encoding: "utf8" }).stdout.trim();
-  fs.writeFileSync(path.join(bin, "ffmpeg"), `#!/bin/sh\ncase "$*" in *-noaccurate_seek*) [ -e fill ] || cat /dev/zero > fill 2>/dev/null;; esac\nexec "${real}" "$@"\n`);
+  fs.writeFileSync(path.join(bin, "ffmpeg"), `#!/bin/sh\ncase "$PWD $*" in "${outDir("full-later")}"/*-noaccurate_seek*) [ -e fill ] || head -c 8388608 /dev/zero > fill 2>/dev/null;; esac\nexec "${real}" "$@"\n`);
   fs.chmodSync(path.join(bin, "ffmpeg"), 0o755);
   const sheet = onSmallDisk("full-later", 4096, 'FFMPEG_PATH="$5" FFPROBE_PATH="$6" "$2" "$3" "$4" --for 180x320 --plan --out "$1/out"; echo "exit $?"; ls -A "$1"', fixture("twoShots"), path.join(bin, "ffmpeg"), spawnSync("sh", ["-c", "command -v ffprobe"], { encoding: "utf8" }).stdout.trim());
   assert.match(sheet.stdout, /^exit 1$/m, sheet.stdout + sheet.stderr);
@@ -2520,7 +2524,7 @@ test("a disk or a quota that fills up while the run writes is named as the cause
   assert.doesNotMatch(sheet.stdout, /out/);
   // The check's reports on a disk with no room left: the folders it made
   // for them go again.
-  const check = onSmallDisk("full-check", 64, 'cat /dev/zero > "$1/fill" 2>/dev/null; "$2" "$3" check "$4" --out "$1/check/deep"; echo "exit $?"; ls -A "$1"', fixture("twoShots"));
+  const check = onSmallDisk("full-check", 64, 'head -c 131072 /dev/zero > "$1/fill" 2>/dev/null; "$2" "$3" check "$4" --out "$1/check/deep"; echo "exit $?"; ls -A "$1"', fixture("twoShots"));
   assert.match(check.stdout, /^exit 1$/m, check.stdout + check.stderr);
   assert.match(check.stderr, /^reframekit: Cannot write the check to .*full-check\/check\/deep: no space is left on the disk; give --out a folder that takes files$/m);
   assert.deepEqual(check.stdout.split("\n").slice(1).filter(Boolean), ["fill"]);

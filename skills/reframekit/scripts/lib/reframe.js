@@ -779,7 +779,7 @@ async function reframed(video, options) {
   // its folder. Any other video is checked now, before any work.
   const copied = unindexed(found);
   const open = found.unstated || found.video.rateUnsaid;
-  if (!copied && !open) found = await framesPast(found, video);
+  if (!copied && !open) found = await framesPast(found, video, args.part ? args.part.to : null);
   let fitted = copied || open ? null : fitArguments(args, found, shapes, options);
 
   if (gif) require("./readme").areaIn(options.area, found.video);
