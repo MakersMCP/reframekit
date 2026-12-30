@@ -1,6 +1,6 @@
 {
   "name": "reframekit",
-  "version": "0.7.0",
+  "version": "0.7.1",
   "description": "Turn one finished video into the version each place takes: 9:16 for TikTok, Reels and Shorts, 4:5 for the feeds, 1:1, 16:9, what shops like Etsy and Shopify take, App Store app previews and a GIF for a README, with a crop that follows what moves or the one thing you point at, each cut at a shot change to the place's length, under its size limit and at -14 LUFS.",
   "license": "MIT",
   "author": "Emin Budak",
