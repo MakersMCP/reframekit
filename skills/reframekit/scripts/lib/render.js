@@ -21,7 +21,7 @@ const { asOne, onTwoSides, TO_METER } = require("./tracks");
 const { wayIn, NEW } = require("./folder");
 const { windowPath, windowOf, shotAt, slackAt } = require("./plan");
 const { shapeOf, OWNERS } = require("./places");
-const { toPlain, tableOf, tableName } = require("./hdr");
+const { toPlain, toBt709, tableOf, tableName } = require("./hdr");
 
 const r3 = (x) => Math.round(x * 1000) / 1000;
 const even = (n) => 2 * Math.round(n / 2);
@@ -427,7 +427,7 @@ function partFrames(info) {
   return [`setpts=PTS-${fromOrigin(info)}/TB`, "settb=AVTB", ...(ends.length ? [`trim=${ends.join(":")}`] : [])];
 }
 
-// The table of colors an HDR video goes through (hdr.js), in the work folder,
+// The table of colors a video goes through (hdr.js), in the work folder,
 // where ffmpeg runs, from the first graph that asks for it on.
 function putTable(work, kind) {
   const file = path.join(wayIn(work), tableName(kind));
@@ -471,12 +471,13 @@ function placedFrames(job, ctx) {
 const cutTo = (picture, v) => (picture.x || picture.y || picture.w !== v.displayWidth || picture.h !== v.displayHeight ? `crop=${picture.w}:${picture.h}:${picture.x}:${picture.y},` : "");
 
 // The graph of a GIF's frames, ending in [v]: red, green and blue, a byte each,
-// `width` by `height`, with the colors as the files have them (hdr.js for HDR).
+// `width` by `height`, with the colors as the files have them (hdr.js for HDR and
+// Display P3).
 function frameGraph({ width, height, ...job }, ctx) {
   const { info, picture, work } = ctx;
   const stored = colorOf(info.video);
-  if (stored.hdr) putTable(work, stored.hdr);
-  return `[0:${info.video.index}]${placedFrames(job, ctx).join(",")},${cutTo(picture, info.video)}scale=${width}:${height}:flags=lanczos+accurate_rnd+full_chroma_int${colorIn(stored)}${stored.hdr ? `,${toPlain(stored.hdr)}` : ""},format=rgb24[v]`;
+  if (stored.kind) putTable(work, stored.kind);
+  return `[0:${info.video.index}]${placedFrames(job, ctx).join(",")},${cutTo(picture, info.video)}scale=${width}:${height}:flags=lanczos+accurate_rnd+full_chroma_int${colorIn(stored)}${stored.kind ? `,${toPlain(stored.kind)}` : ""},format=rgb24[v]`;
 }
 
 // The picture part of a run's filter graph, ending in [v].
@@ -492,14 +493,18 @@ function videoGraph(job, ctx) {
   // from version 7.1 on overlay gives its two pictures one matrix, and took
   // it for BT.601 beside the ground of a padded one. HDR is turned into
   // ordinary color right after that scale, at the size it gives (hdr.js), and
-  // a second scale stores it.
+  // a second scale stores it; Display P3 and BT.2020 are, once it has stored them.
   const stored = colorOf(v);
-  const asIs = !stored.rgb && !stored.hdr && stored.matrix === "bt709" && !stored.full;
-  if (stored.hdr) putTable(work, stored.hdr);
-  const plain = stored.hdr ? `,${toPlain(stored.hdr)},scale=flags=accurate_rnd` : "";
-  const color = asIs ? "" : `${colorIn(stored)}${plain}:out_color_matrix=bt709:out_range=tv`;
+  const asIs = !stored.rgb && !stored.kind && stored.matrix === "bt709" && !stored.full;
+  if (stored.hdr) putTable(work, stored.kind);
+  const plain = stored.hdr ? `,${toPlain(stored.kind)},scale=flags=accurate_rnd` : "";
+  const wide = Boolean(stored.kind) && !stored.hdr;
+  const color = asIs ? "" : `${colorIn(stored)}${plain}:out_color_matrix=bt709:out_range=tv${wide ? `,${toBt709(stored.kind)}` : ""}`;
   if (asIs && !stored.named) prep.push("setparams=colorspace=bt709:range=tv");
   const scaleTo = (w, h, how = "") => `scale=${w}:${h}${how}:flags=lanczos${color && `+accurate_rnd${color}`}`;
+  // A size that follows from the picture's shape, in even numbers where the filter
+  // that turns its colors takes no others.
+  const byShape = (how) => `:force_original_aspect_ratio=${how}${wide ? ":force_divisible_by=2" : ""}`;
   const bars = cutTo(picture, v);
   // Every file is tagged BT.709 in the graph itself: ffmpeg 8 takes a
   // frame's own tags over -color_primaries and -color_trc, and writes
@@ -522,7 +527,7 @@ function videoGraph(job, ctx) {
       const [y, u, v] = storedColor(pad.hex);
       return [
         `color=c=black:s=${OW}x${OH}:r=${rateText(fps)},format=yuv420p,lutyuv=y=${y}:u=${u}:v=${v},setparams=colorspace=bt709:range=tv[${output}c]`,
-        `[${input}]${bars}${scaleTo(OW, OH, ":force_original_aspect_ratio=decrease")}[${output}s]`,
+        `[${input}]${bars}${scaleTo(OW, OH, byShape("decrease"))}[${output}s]`,
         `[${output}c][${output}s]overlay=x=(W-w)/2:y=(H-h)/2:shortest=1[${output}]`,
       ];
     }
@@ -534,8 +539,8 @@ function videoGraph(job, ctx) {
     const bh = Math.max(16, even(OH / 8));
     return [
       `[${input}]${bars}split=2[${output}f][${output}b]`,
-      `[${output}b]scale=${bw}:${bh}:force_original_aspect_ratio=increase:flags=bilinear${color},crop=${bw}:${bh},gblur=sigma=5:threads=1,eq=brightness=-0.06:saturation=0.85,scale=${OW}:${OH}:flags=bicubic[${output}g]`,
-      `[${output}f]${scaleTo(OW, OH, ":force_original_aspect_ratio=decrease")}[${output}s]`,
+      `[${output}b]scale=${bw}:${bh}${byShape("increase")}:flags=bilinear${color},crop=${bw}:${bh},gblur=sigma=5:threads=1,eq=brightness=-0.06:saturation=0.85,scale=${OW}:${OH}:flags=bicubic[${output}g]`,
+      `[${output}f]${scaleTo(OW, OH, byShape("decrease"))}[${output}s]`,
       `[${output}g][${output}s]overlay=x=(W-w)/2:y=(H-h)/2[${output}]`,
     ];
   };

@@ -51,13 +51,25 @@ function shown([Y, U, V]) {
   return [r, (y - kr * r - kb * b) / (1 - kr - kb), b].map((n) => Math.min(255, Math.max(0, 255 * n)));
 }
 
+// The light of a plain color in the red, green and blue of BT.2020 or of Display
+// P3, and what that light is stored as where the film is no HDR one.
+const FROM_709 = {
+  bt2020: [[0.6274, 0.3293, 0.0433], [0.0691, 0.9195, 0.0114], [0.0164, 0.088, 0.8956]],
+  p3: [[0.8225, 0.1775, 0], [0.0332, 0.9668, 0], [0.0171, 0.0724, 0.9105]],
+};
+const LUMA = { bt2020: [0.2627, 0.678, 0.0593], p3: [0.229, 0.6917, 0.0793] };
+function lightIn(rgb, primaries) {
+  const light = rgb.map((n) => (n / 255 <= 0.04045 ? n / 255 / 12.92 : ((n / 255 + 0.055) / 1.055) ** 2.4));
+  return FROM_709[primaries].map((row) => row.reduce((sum, k, i) => sum + k * light[i], 0));
+}
+const inPlain = (rgb, primaries) => lightIn(rgb, primaries).map((n) => 255 * (n <= 0.0031308 ? 12.92 * n : 1.055 * n ** (1 / 2.4) - 0.055));
+
 // A plain color as BT.2100 stores it, white at 203 cd/m2: PQ, or HLG for a
 // screen of 1000 cd/m2.
-function inHdr(rgb, kind) {
-  const light = rgb.map((n) => (n / 255 <= 0.04045 ? n / 255 / 12.92 : ((n / 255 + 0.055) / 1.055) ** 2.4));
-  const wide = [[0.6274, 0.3293, 0.0433], [0.0691, 0.9195, 0.0114], [0.0164, 0.088, 0.8956]].map((row) => 203 * row.reduce((sum, k, i) => sum + k * light[i], 0));
+function inHdr(rgb, kind, primaries) {
+  const wide = lightIn(rgb, primaries).map((n) => 203 * n);
   if (kind === "pq") return wide.map((n) => 255 * ((0.8359375 + 18.8515625 * (n / 10000) ** 0.1593017578125) / (1 + 18.6875 * (n / 10000) ** 0.1593017578125)) ** 78.84375);
-  const all = (0.2627 * wide[0] + 0.678 * wide[1] + 0.0593 * wide[2]) / 1000;
+  const all = LUMA[primaries].reduce((sum, k, i) => sum + k * wide[i], 0) / 1000;
   return wide.map((n) => {
     const e = all > 0 ? (n / 1000) * all ** (1 / 1.2 - 1) : 0;
     return 255 * (e <= 1 / 12 ? Math.sqrt(3 * e) : 0.17883277 * Math.log(12 * e - 0.28466892) + 0.55991073);
@@ -66,23 +78,23 @@ function inHdr(rgb, kind) {
 
 // Three tenths of a second of the twelve patches, four across. `tags` are what it
 // says of its colors, in ffprobe's order: range, matrix, transfer, primaries.
-function patches(name, { width, height, matrix, full = false, hdr = null, tags = [], colors: own = PATCHES }) {
+// `primaries` are those it stores them in, where they are not BT.709's.
+function patches(name, { width, height, matrix, full = false, hdr = null, primaries = hdr ? "bt2020" : null, deep = Boolean(hdr), tags = [], colors: own = PATCHES }) {
   const file = path.join(dir, `${name}.mkv`);
-  const deep = Boolean(hdr);
-  const colors = own.map((rgb) => stored(hdr ? inHdr(rgb, hdr) : rgb, matrix, full).map((n) => Math.round(deep ? 4 * n : n)));
+  const colors = own.map((rgb) => stored(hdr ? inHdr(rgb, hdr, primaries) : primaries ? inPlain(rgb, primaries) : rgb, matrix, full).map((n) => Math.round(deep ? 4 * n : n)));
   const plane = (w, h, i) => {
     const out = deep ? new Uint16Array(w * h) : new Uint8Array(w * h);
     for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) out[y * w + x] = colors[Math.floor((4 * x) / w) + 4 * Math.floor((3 * y) / h)][i];
     return Buffer.from(out.buffer);
   };
   const one = Buffer.concat([plane(width, height, 0), plane(width / 2, height / 2, 1), plane(width / 2, height / 2, 2)]);
-  const [range, space, transfer, primaries] = tags;
-  const said = tags.length ? ["-vf", `setparams=range=${range}${space ? `:colorspace=${space}:color_trc=${transfer}:color_primaries=${primaries}` : ""}`, "-color_range", range, ...(space ? ["-colorspace", space, "-color_trc", transfer, "-color_primaries", primaries] : [])] : [];
+  const [range, space, transfer, named] = tags;
+  const said = tags.length ? ["-vf", `setparams=range=${range}${space ? `:colorspace=${space}:color_trc=${transfer}:color_primaries=${named}` : ""}`, "-color_range", range, ...(space ? ["-colorspace", space, "-color_trc", transfer, "-color_primaries", named] : [])] : [];
   const pixels = deep ? "yuv420p10le" : "yuv420p";
   const r = spawnSync("ffmpeg", ["-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", pixels, "-s", `${width}x${height}`, ...(range ? ["-color_range", range] : []), "-framerate", "30", "-i", "pipe:0", ...said, "-c:v", "ffv1", "-pix_fmt", pixels, file], { input: Buffer.concat(Array(9).fill(one)), maxBuffer: 1 << 26 });
   assert.equal(r.status, 0, String(r.stderr));
   const { video } = kitProbe(file);
-  assert.deepEqual([video.colorSpace, video.colorTransfer].map((s) => (/^(|unknown)$/.test(s) ? "" : s)), [space || "", transfer || ""], `${name} says what it should of its colors`);
+  assert.deepEqual([video.colorSpace, video.colorTransfer, video.colorPrimaries].map((s) => (/^(|unknown)$/.test(s) ? "" : s)), [space || "", transfer || "", named || ""], `${name} says what it should of its colors`);
   if (full) assert.equal(video.colorRange, "pc", name);
   return file;
 }
@@ -96,11 +108,18 @@ const VIDEOS = [
   ["SD that says BT.601", { width: 640, height: 360, matrix: "bt601", tags: ["tv", "smpte170m", "smpte170m", "smpte170m"] }],
   ["SD that says BT.709", { width: 640, height: 360, matrix: "bt709", tags: T709 }],
   ["SD in full range that says no more", { width: 640, height: 360, matrix: "bt601", full: true, tags: ["pc"] }],
-  ["BT.2020 without HDR", { width: 1280, height: 720, matrix: "bt2020", tags: ["tv", "bt2020nc", "bt2020-10", "bt2020"] }],
+  ["BT.2020 without HDR", { width: 1280, height: 720, matrix: "bt2020", primaries: "bt2020", deep: true, tags: ["tv", "bt2020nc", "bt2020-10", "bt2020"] }],
+  ["Display P3 as the iOS Simulator records it", { width: 1280, height: 720, matrix: "bt709", primaries: "p3", tags: ["tv", "bt709", "iec61966-2-1", "smpte432"] }],
+  ["Display P3 as an iPhone's Live Photo has it", { width: 640, height: 360, matrix: "bt601", full: true, primaries: "p3", tags: ["pc", "smpte170m", "bt709", "smpte432"] }],
 ];
 const HDR = [
   ["HLG", { width: 1280, height: 720, matrix: "bt2020", hdr: "hlg", tags: ["tv", "bt2020nc", "arib-std-b67", "bt2020"], colors: MAC.map(([rgb]) => rgb), wanted: MAC.map(([, hlg]) => hlg) }],
   ["PQ", { width: 1280, height: 720, matrix: "bt2020", hdr: "pq", tags: ["tv", "bt2020nc", "smpte2084", "bt2020"], colors: MAC.map(([rgb]) => rgb), wanted: MAC.map(([, , pq]) => pq) }],
+  // The light is the same whichever red, green and blue it is stored in. The red of
+  // its strong cyan is just black, where a color between two points of the table is
+  // off by the most steps, and by none that anybody sees.
+  ["PQ in Display P3 as a Mac records its HDR screen", { width: 1280, height: 720, matrix: "bt2020", hdr: "pq", primaries: "p3", most: 11, tags: ["tv", "bt2020nc", "smpte2084", "smpte432"], colors: MAC.map(([rgb]) => rgb), wanted: MAC.map(([, , pq]) => pq) }],
+  ["HLG in Display P3", { width: 1280, height: 720, matrix: "bt2020", hdr: "hlg", primaries: "p3", tags: ["tv", "bt2020nc", "arib-std-b67", "smpte432"], colors: MAC.map(([rgb]) => rgb), wanted: MAC.map(([, hlg]) => hlg) }],
 ];
 const fileOf = (name, how) => patches(name.toLowerCase().replace(/[^a-z0-9]+/g, "-"), how);
 // What stands in the middle of each patch, and the patch that is farthest from
@@ -126,7 +145,7 @@ test("a video's colors are its own in the files, in BT.709 and TV range, whateve
       if (options.shots === zoom) assert.match(seen.graph, /crop@out/, "the window zooms");
       const at = (x, y) => shown(seen.at(1, Math.round(640 * x), Math.round(360 * y)));
       const { rgb, got, off } = farthest(at, how.wanted);
-      assert.ok(off <= 5, `${name}, ${what}: ${rgb} came out as ${got}`);
+      assert.ok(off <= (how.most || 5), `${name}, ${what}: ${rgb} came out as ${got}`);
       // All of them a little brighter or darker is a fault no single one shows.
       // On a Mac with Apple's chip ffmpeg's scaler takes a film that is not HDR
       // and stored by another matrix than BT.709 up to 2 down.
@@ -150,6 +169,20 @@ test("a video's colors are its own in the files, in BT.709 and TV range, whateve
   ]) {
     const behind = [await blurred(one), await blurred(other)];
     behind[0].forEach((n, i) => assert.ok(Math.abs(n - behind[1][i]) <= most, `${what}: ${behind.map((list) => list.map(Math.round)).join(" and ")}`));
+  }
+});
+
+// A phone's screen is a little higher than 9:16, so on its ground it comes to 295 of the
+// file's 360 columns, and its blurred copy to 45 by 98: ffmpeg's colorspace takes no odd size.
+test("a phone's recording in Display P3 has its colors on a ground of any kind, whatever size it comes to there", async () => {
+  const how = { width: 236, height: 512, matrix: "bt709", primaries: "p3", tags: ["tv", "bt709", "iec61966-2-1", "smpte432"] };
+  const file = fileOf("a phone's screen", how);
+  for (const [place, pad] of [["360x640", { kind: "blur" }], ["360x640", { kind: "color", hex: "#1a6b45" }], ["360x360", { kind: "blur" }], ["640x360", { kind: "blur" }]]) {
+    const seen = await windowFrames(file, { shots: [{ n: 1, start: 0, end: 0.2, fade: 0, windows: { "9:16": { mode: "pad" }, "1:1": { mode: "pad" }, "16:9": { mode: "pad" } } }], key: place === "360x640" ? "9:16" : place === "360x360" ? "1:1" : "16:9", place, pad });
+    const [W, H] = place.split("x").map(Number);
+    const w = (H * how.width) / how.height;
+    const { rgb, got, off } = farthest((x, y) => shown(seen.at(1, Math.round((W - w) / 2 + w * x), Math.round(H * y))));
+    assert.ok(off <= 5, `${place} on ${pad.kind}: ${rgb} came out as ${got}`);
   }
 });
 
@@ -188,7 +221,7 @@ test("the pages of a plan show a video's colors as its files have them, HDR too"
     // Beside the middle of a patch, where a line of the ruler can stand.
     const { rgb, got, off } = farthest((x, y) => drawn.at(Math.round(left + (x - 0.03) * w), Math.round(top + (y - 0.04) * h)), how.wanted);
     // A page reads the picture in 8 bits, whose steps are wide ones in HDR.
-    assert.ok(off <= (how.hdr ? 9 : 6), `${name}: ${rgb} is drawn as ${got}`);
+    assert.ok(off <= (how.most || (how.hdr ? 9 : 6)), `${name}: ${rgb} is drawn as ${got}`);
   }
 });
 
@@ -204,7 +237,7 @@ test("a GIF for a README has the video's own colors, HDR ones as a Mac shows the
     const thirds = ([r, g, b]) => [r, g, b / 3];
     const at = (x, y) => drawn.at(Math.round(x * how.width), Math.round(y * how.height));
     const { rgb, got, off } = farthest((x, y) => thirds(at(x, y)), (how.wanted || PATCHES).map(thirds));
-    assert.ok(off <= 5, `${name}: ${rgb} came out as ${got}, blue as a third of it`);
+    assert.ok(off <= (how.most || 5), `${name}: ${rgb} came out as ${got}, blue as a third of it`);
     assert.equal(notes.some((note) => /HDR/.test(note)), Boolean(how.hdr), `${name}: ${notes.join(" ")}`);
   }
 });

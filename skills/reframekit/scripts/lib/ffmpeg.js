@@ -18,6 +18,7 @@ const { escaped, terminal } = require("./text");
 const { findProgram } = require("./program");
 const { chunksOf } = require("./chunks");
 const { statedSound, heardOf, soundEnd, unsure, noDecoder } = require("./tracks");
+const { kindOf, isHdr } = require("./hdr");
 // Which ffmpeg and ffprobe a run starts (FFMPEG_PATH, FFPROBE_PATH, the
 // LAUNCH_FILM_ names, PATH), found and asked their versions before any
 // work, and what a run says of one it cannot start. ASK is the longest a
@@ -1088,20 +1089,22 @@ const shownPicture = (info, how = "") => `scale=${info.video.displayWidth}:${inf
 // The pixel formats that store a picture as red, green and blue, or gray.
 const RGB_FORMATS = /^(rgb|bgr|argb|abgr|rgba|bgra|gbr|0rgb|0bgr|rgb0|bgr0|pal8|ya8|gray)/;
 
-// How the picture's colors are stored: { rgb, matrix, named, full, hdr }, as
+// How the picture's colors are stored: { rgb, matrix, named, full, kind, hdr }, as
 // red, green and blue, or by the matrix `matrix`, bt601, bt709 or bt2020, in
-// full range or not, and as "hlg" or "pq" where it is HDR. One that does not
+// full range or not, of what `kind` where they have to go through a table of
+// colors (hdr.js kindOf()), and whether that is HDR. One that does not
 // name its matrix has the one players take for it: BT.2020 for HDR or
 // BT.2020's colors, else BT.709 from 720 lines up and BT.601 below, where
 // ffmpeg takes BT.601 at every size. A matrix of another name counts as
 // BT.709.
 function colorOf(v) {
   const rgb = RGB_FORMATS.test(v.pixFmt);
-  const hdr = /arib-std-b67/.test(v.colorTransfer) ? "hlg" : /smpte2084/.test(v.colorTransfer) ? "pq" : null;
+  const kind = kindOf({ primaries: v.colorPrimaries, transfer: v.colorTransfer });
+  const hdr = isHdr(kind);
   const named = !/^(|unknown|reserved.*)$/.test(v.colorSpace || "");
   const size = hdr || /bt2020/.test(v.colorPrimaries) ? "bt2020" : v.height >= 720 ? "bt709" : "bt601";
   const matrix = rgb || !named ? size : /bt2020/.test(v.colorSpace) ? "bt2020" : /^(bt470bg|smpte170m|bt601)/.test(v.colorSpace) ? "bt601" : "bt709";
-  return { rgb, matrix, named, full: v.colorRange === "pc" || /^yuvj/.test(v.pixFmt), hdr };
+  return { rgb, matrix, named, full: v.colorRange === "pc" || /^yuvj/.test(v.pixFmt), kind, hdr };
 }
 
 // The options that have a scale read a picture so stored, `color` from
