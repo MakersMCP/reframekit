@@ -518,7 +518,7 @@ test("quiet sound with sharp clicks still reaches -14 LUFS, its peaks under -1 d
   // Pink noise near -25 LUFS and a 3 ms click at 0.9 every 2 s: loudnorm
   // alone works dynamically on it and falls short.
   const file = path.join(dir, "quiet-clicks.mp4");
-  require("./helpers").ffmpeg(["-f", "lavfi", "-i", "color=c=0x303030:s=320x180:r=30:d=6", "-f", "lavfi", "-i", "anoisesrc=d=6:c=pink:r=48000:a=0.05", "-f", "lavfi", "-i", "aevalsrc='if(lt(mod(t,2),0.003),0.9,0)':s=48000:d=6", "-filter_complex", "[1][2]amix=inputs=2:normalize=0,aformat=channel_layouts=stereo[a]", "-map", "0:v", "-map", "[a]", "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-shortest", file]);
+  require("./helpers").ffmpeg(["-f", "lavfi", "-i", "color=c=0x303030:s=320x180:r=30:d=6", "-f", "lavfi", "-i", "anoisesrc=d=6:c=pink:r=48000:a=0.05:seed=1", "-f", "lavfi", "-i", "aevalsrc='if(lt(mod(t,2),0.003),0.9,0)':s=48000:d=6", "-filter_complex", "[1][2]amix=inputs=2:normalize=0,aformat=channel_layouts=stereo[a]", "-map", "0:v", "-map", "[a]", "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-shortest", file]);
   const run = cli([file, "--for", "180x320", "--out", outDir("quiet-clicks"), "--json"]);
   assert.equal(run.status, 0, run.stderr);
   const l = loudness(path.join(outDir("quiet-clicks"), "180x320.mp4"));
@@ -554,7 +554,7 @@ test("a sound whose loudness range measures 0 LU is set by one gain change like 
 test("quiet sound with sharp peaks that begins 4 seconds into a recording comes out at -14 LUFS too, as loud in its first seconds as in its last", () => {
   const file = path.join(dir, "late-clicks.mkv");
   const film = ["-f", "lavfi", "-i", "testsrc2=s=320x180:r=25:d=16"];
-  const hiss = ["-itsoffset", "4", "-f", "lavfi", "-i", "anoisesrc=d=12:c=pink:r=48000:a=0.03", "-itsoffset", "4", "-f", "lavfi", "-i", "aevalsrc='if(lt(mod(t,2),0.003),0.35,0)':s=48000:d=12"];
+  const hiss = ["-itsoffset", "4", "-f", "lavfi", "-i", "anoisesrc=d=12:c=pink:r=48000:a=0.03:seed=1", "-itsoffset", "4", "-f", "lavfi", "-i", "aevalsrc='if(lt(mod(t,2),0.003),0.35,0)':s=48000:d=12"];
   ffmpeg([...film, ...hiss, "-filter_complex", "[1][2]amix=inputs=2:normalize=0,aformat=channel_layouts=stereo[a]", "-map", "0:v", "-map", "[a]", ...ENCODE, ...SOUND, file]);
   const out = outDir("late-clicks");
   const run = cli([file, "--for", "180x320", "--out", out, "--json"]);
