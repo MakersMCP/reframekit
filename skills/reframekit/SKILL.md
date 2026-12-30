@@ -21,7 +21,7 @@ Then run reframekit with that file alone:
 node <skill>/scripts/reframekit.js --params-once <that file>
 ```
 
-Every run goes this way, with a new file you write each time: reframekit removes it once it takes the parameters, before any other work; a file it refuses stays as it was, and the refusal says so. Never type a name, a path or words from the user, a page or a file into a shell command. Each option below is the member named by its flag without the two dashes, its value as text (`from`, `to`, `seconds`, `cover`, `lufs`, `fps`, `close`, `steady`, `look`, `mb` and `waits` also as a number, `for` and `look` also as a list), a switch as true: `--for` is `for`, `--lufs -16` is `"lufs": -16`, `--no-trim` is `"no-trim": true` and `--plan` is `"plan": true`. `video` is the video's path; `command` is `check` for the check further down, with what it measures as `target`, and a reframe when left out.
+Every run goes this way, with a new file you write each time: reframekit removes it once it takes the parameters, before any other work; a file it refuses stays as it was, and the refusal says so. Never type a name, a path or words from the user, a page or a file into a shell command. Each option below is the member named by its flag without the two dashes, its value as text (`from`, `to`, `seconds`, `cover`, `lufs`, `fps`, `close`, `steady`, `look`, `sound-tracks`, `mb` and `waits` also as a number, `for`, `look` and `sound-tracks` also as a list), a switch as true: `--for` is `for`, `--lufs -16` is `"lufs": -16`, `--no-trim` is `"no-trim": true` and `--plan` is `"plan": true`. `video` is the video's path; `command` is `check` for the check further down, with what it measures as `target`, and a reframe when left out.
 
 reframekit reads files on the disk, so a video at an address is one to have as a file first: ask the user to download it, or fetch it with your own fetch tool where that saves a file, and never type the address into a shell command, as with curl.
 
@@ -94,7 +94,7 @@ For "make a GIF of this for my README" or "a GIF of the 20 seconds from 0:55, un
 - `"waits": 1` leaves one second of every wait, a stretch in which nothing changes but a caret, a spinner or a number that counts by itself, and all the rest at its own speed. The recording's last picture stays too. Give it when the user wants the GIF short, or when waits take a good part of it, and say so: the demo then looks quicker than it was. It makes the GIF no sharper, as a wait weighs next to nothing.
 - `"skip": "19-22.5"` leaves out a stretch of the video by its seconds there, and `"1:05-1:20,1:31-1:34"` two. Lines that scroll by, as those a build prints, are no wait and can weigh more than all the rest. A plan does not name them, so look for them on its `sheet.png`; the run that makes the GIF names a short stretch that takes most of the size. Leave out only what the demo does not need, and say so.
 - It ends at about a minute, at a change of screen where one is near. With `"no-trim": true` it lasts as long as the part, which may be up to three. `fps` is the most frames a second it may have, 25 unless given.
-- It has no sound, no cover and no window that moves, so `mode`, `pad`, `brand`, `crop`, `cuts`, `steps`, `focus`, `close`, `steady`, `lufs` and `cover` are refused with it.
+- It has no sound, no cover and no window that moves, so `mode`, `pad`, `brand`, `crop`, `cuts`, `steps`, `focus`, `close`, `steady`, `lufs`, `sound-tracks` and `cover` are refused with it.
 - The video can be a GIF too; ask for the recording it was made from first, which gives a better one.
 - It has 256 colors in all. A screen does well with them; a film or a camera's picture shows bands in skies and shadows and weighs far more, so give it few seconds.
 
@@ -132,7 +132,7 @@ Each change below is a new parameters file, written with your own file tool and 
 - "reaches past the picture" of an `area`: read its edges off the ruler of a plan's `look.png` again.
 - "The video is in HDR": the files have it in ordinary color, calmer than on the phone's own screen. Where the user wants another look, ask for the video in SDR.
 - Two shots planned as one, because a soft dissolve was not found: split the shot in `crop.json`, or give every cut as `cuts`, which replaces the cuts found.
-- A voice missing from the files: the video has more than one sound track and only the first is kept (FORMATS.md says so). Mix the tracks into one first.
+- A voice missing from the files, or a sound nobody wants in them: the video has more than one sound track. The files have those a player plays together, or the first of a video that is no MP4 or MOV, and FORMATS.md names them. Give the ones the user wants: `"sound-tracks": 2`, or `"1,2"` for two as one.
 - A file cut shorter than the account allows (TikTok gives some accounts 10 minutes, a verified YouTube account 12 hours): run again with `"no-trim": true`.
 - "is not empty and holds no earlier reframekit run": give another `out`, an empty folder.
 - "is not a file reframekit wrote": a file of that name in the folder is someone's own, or was changed since reframekit wrote it (each run records every file's size and hash), or has the name of a file the run writes in other letters (Square.mp4 for square.mp4), which a disk that ignores letter case takes for the same file. Ask the user to move it, or give another `out`.

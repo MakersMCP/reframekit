@@ -17,6 +17,7 @@ const { cut } = require("./params");
 const { escaped, terminal } = require("./text");
 const { findProgram } = require("./program");
 const { chunksOf } = require("./chunks");
+const { statedSound, heardOf, soundEnd, unsure, noDecoder } = require("./tracks");
 // Which ffmpeg and ffprobe a run starts (FFMPEG_PATH, FFPROBE_PATH, the
 // LAUNCH_FILM_ names, PATH), found and asked their versions before any
 // work, and what a run says of one it cannot start. ASK is the longest a
@@ -606,8 +607,9 @@ const INDEX_UNREAD = /^\[[^\]\r\n]+\] error reading header$/m;
 // that stops a run, which says nothing of the file. Its kind is told before
 // ffprobe opens it (`demuxer`, media.js), and one of none is refused; a file
 // held open already (`held`, media.js hold()) is read as it is held. `given`
-// says that it is the file the run was given (sameGiven()).
-function probe(file, name = file, held = null, given = false) {
+// says that it is the file the run was given (sameGiven()). `asked` are the sound
+// tracks to hear, counted from 0, in place of those a player plays (tracks.js).
+function probe(file, name = file, held = null, given = false, asked = null) {
   const cannot = (why) => Object.assign(new Error(`Cannot read ${name}: ${why}`), { why });
   if (given) sameGiven(name);
   let kind;
@@ -672,7 +674,7 @@ function probe(file, name = file, held = null, given = false) {
   const format = info.format || {};
   const streams = info.streams || [];
   const v = streams.find((s) => s.codec_type === "video" && !(s.disposition && s.disposition.attached_pic));
-  const a = streams.find((s) => s.codec_type === "audio");
+  const spoken = streams.filter((s) => s.codec_type === "audio");
   // A stream's own length. A Matroska file or a WebM gives a stream no
   // length, or the whole file's: there it is in the DURATION tag ffmpeg
   // writes on each stream, the moment the stream ends (mkvmerge writes it
@@ -747,11 +749,22 @@ function probe(file, name = file, held = null, given = false) {
     sampleRate: Number(s.sample_rate) || 0,
     channels: Number(s.channels) || 0,
     layout: s.channel_layout || "",
+    samples: /^(|unknown)$/.test(s.sample_fmt || "") ? null : s.sample_fmt,
     startTime: Number(s.start_time) || 0,
     duration: ownLength(s),
     bitRate: Number(s.bit_rate) || 0,
   });
-  const audio = a ? soundOf(a) : null;
+  // Every sound track, counted from 1, and whether a player has it on by itself,
+  // which an MP4 or a MOV says of each and no other file: check.js holds a file to
+  // them where its place names how many.
+  const indexed = /mp4|mov/.test(format.format_name);
+  const sounds = spoken.map((s, n) => ({ ...soundOf(s), track: n + 1, on: !(indexed && s.disposition && s.disposition.default === 0) }));
+  if (sounds.length > 1) for (const one of sounds) if (unsure(one)) one.undecoded = undecodedIn(opened, one.index);
+  // Those the files have, as one.
+  const says = indexed && sounds.length > 1 ? soundStated(file, held) : null;
+  if (says && says.length === sounds.length) for (const [n, { pause }] of says.entries()) sounds[n].pause = pause;
+  const hears = asked ? asked.filter((n) => n < sounds.length) : heardOf(sounds, says);
+  const heard = hears.map((n) => sounds[n]);
   let bytes = Number(format.size) || 0;
   if (!bytes) {
     try {
@@ -760,11 +773,11 @@ function probe(file, name = file, held = null, given = false) {
       // Left at 0.
     }
   }
-  // Where the video's time starts: at the earlier of its picture and its
-  // sound (the first sound track, the one the files carry), as the file
-  // states their starts, else at the file's start.
+  // Where the video's time starts: at the earliest of its picture and its
+  // sound (the tracks the files carry), as the file states their starts, else at
+  // the file's start.
   const startOf = (s) => (s && s.start_time !== undefined && Number.isFinite(Number(s.start_time)) ? Number(s.start_time) : null);
-  const starts = [v, a].map(startOf).filter((n) => n !== null);
+  const starts = [v, ...hears.map((n) => spoken[n])].map(startOf).filter((n) => n !== null);
   const origin = starts.length ? Math.min(...starts) : Number.isFinite(Number(format.start_time)) ? Number(format.start_time) : 0;
   const stated = Number(format.duration) || 0;
   const duration = early ? 0 : stated || (video && video.duration) || 0;
@@ -787,18 +800,56 @@ function probe(file, name = file, held = null, given = false) {
     // Whether nothing else in it lasts, no sound either, so that the length it
     // states is the picture's.
     alone: streams.every((s) => s === v || s.codec_type === "attachment" || Boolean(s.disposition && s.disposition.attached_pic)),
-    // How many sound tracks the file has; only the first is used.
-    audioTracks: streams.filter((s) => s.codec_type === "audio").length,
-    // Every one of them, and whether a player has it on by itself, which an MP4 or
-    // a MOV says of each and no other file: check.js holds a file to them where its
-    // place names how many.
-    sounds: streams.filter((s) => s.codec_type === "audio").map((s) => ({ ...soundOf(s), on: !(/mp4|mov/.test(format.format_name) && s.disposition && s.disposition.default === 0) })),
+    // How many sound tracks the file has, each of them, and the ones heard, the
+    // first of which is `audio`: a run with no sound to set has null there.
+    audioTracks: sounds.length,
+    sounds,
+    heard,
     formatName: format.format_name || "",
     bitRate: Number(format.bit_rate) || 0,
     startTime: Number(format.start_time) || 0,
     video,
-    audio,
+    audio: heard[0] || null,
   };
+}
+
+// What the index of an MP4 or a MOV says of its sound tracks, or null.
+function soundStated(file, held) {
+  let fd = null;
+  try {
+    fd = held ? held.fd : fs.openSync(file, "r");
+    return statedSound(fd);
+  } catch {
+    return null;
+  } finally {
+    if (fd !== null && !held) fs.closeSync(fd);
+  }
+}
+
+// The sound tracks a run hears of a video, none where its sound is left out.
+const hearing = (info) => (info.audio ? info.heard || [info.audio] : []);
+
+// Where the one sound of several of them ends, from the video's origin, where the times
+// of one jump, and which do (soundEnd() in tracks.js). Infinity where none do: the sound
+// goes as far as the video then, as a file can state less of a track than it holds. A
+// picture that is one frame, as a cover, says nothing of where the sound ends.
+function soundTo(info) {
+  const heard = hearing(info);
+  if (heard.length < 2 || !heard.every(({ duration }) => duration > 0)) return { end: Infinity, late: [] };
+  const from = ({ startTime }) => startTime - (Number.isFinite(info.origin) ? info.origin : 0);
+  const { video: v } = info;
+  const { end, late } = soundEnd(heard.map((s) => ({ begin: from(s), end: from(s) + s.duration, pause: s.pause })), v && v.duration > 0 && v.frames !== 1 ? from(v) + v.duration : null);
+  return { end: late.length ? end : Infinity, late };
+}
+
+// Whether ffmpeg has no decoder for a sound track that ffprobe leaves open (unsure() in
+// tracks.js). It ends at once where it has none, and at the track's first sound else.
+// One it could not be asked of is taken as described.
+function undecodedIn(opened, index) {
+  const args = ["-hide_banner", "-nostdin", "-v", "error", ...opening(opened), "-map", `0:${index}`, "-frames:a", "1", "-f", "null", "-"];
+  debug(ffmpegPath(), args, opened.held);
+  const r = spawnSync(ffmpegPath(), args, { encoding: "utf8", stdio: ["pipe", "pipe", "pipe", ...(opened.held ? opened.held.fds : [])], timeout: 120_000, env: inColor() });
+  return noDecoder(ownWords(r.stderr || "").join("\n"));
 }
 
 // How the first frame of a stream lies, as ffmpeg decodes it: "tt" or "bb" for
@@ -819,8 +870,8 @@ function fieldsOf(opened, index) {
 }
 
 // The length of a video whose container does not state it (probe()'s
-// `unstated`), from the packets of its picture and of its first sound
-// track: from the origin to where the last of them ends, so a file whose
+// `unstated`), from the packets of its picture and of the sound tracks
+// heard: from the origin to where the last of them ends, so a file whose
 // times start late, as a recording cut from a stream, is as long as its
 // picture and sound; its picture's frames; and where its picture and its
 // sound each start and end. ffprobe lists the packets through run(), each
@@ -849,22 +900,21 @@ async function measureLength(info, name = info.file, { last = false } = {}) {
   const open = last && info.video.rateUnsaid;
   if (!info.unstated && !open) return info;
   const picture = String(info.video.index);
-  const sound = info.audio ? String(info.audio.index) : null;
   const num = (x) => (x === undefined || x === "" || x === "N/A" ? NaN : Number(x));
   let first = Infinity;
   let end = -Infinity;
   const frames = { count: 0, first: Infinity, last: -Infinity, end: -Infinity };
-  const blocks = { first: Infinity, last: -Infinity, end: -Infinity };
+  const blocks = Object.fromEntries(hearing(info).map(({ index }) => [index, { first: Infinity, last: -Infinity, end: -Infinity }]));
   const take = (line) => {
     const [index, pts, dts, dur] = line.trim().split(",");
-    if (index !== picture && index !== sound) return;
+    const own = index === picture ? frames : Object.hasOwn(blocks, index) ? blocks[index] : null;
+    if (!own) return;
     const at = Number.isFinite(num(pts)) ? num(pts) : num(dts);
     if (!Number.isFinite(at)) return;
     const ends = at + (num(dur) > 0 ? num(dur) : 0);
     first = Math.min(first, at);
     end = Math.max(end, ends);
-    const own = index === picture ? frames : blocks;
-    if (index === picture) frames.count++;
+    if (own === frames) frames.count++;
     own.first = Math.min(own.first, at);
     own.last = Math.max(own.last, at);
     own.end = Math.max(own.end, ends);
@@ -901,8 +951,11 @@ async function measureLength(info, name = info.file, { last = false } = {}) {
   }
   const video = { ...info.video, frames: info.video.frames || frames.count };
   if (!(video.duration > 0) && frames.count) Object.assign(video, { startTime: frames.first, duration: Math.max(0, frames.end - frames.first) });
-  const audio = info.audio && !(info.audio.duration > 0) && Number.isFinite(blocks.first) ? { ...info.audio, startTime: blocks.first, duration: Math.max(0, blocks.end - blocks.first) } : info.audio;
-  return { ...info, origin, duration: Math.max(0, end - origin), unstated: false, measured: true, video, audio };
+  const heard = hearing(info).map((one) => {
+    const { first: from, end: to } = blocks[one.index];
+    return one.duration > 0 || !Number.isFinite(from) ? one : { ...one, startTime: from, duration: Math.max(0, to - from) };
+  });
+  return { ...info, origin, duration: Math.max(0, end - origin), unstated: false, measured: true, video, heard, audio: heard[0] || null };
 }
 
 // The last picture of a video, out of its packets in the file's order: take() gets each
@@ -1003,10 +1056,11 @@ function seekTo(info, at) {
 // well before the part, since a jump goes by the picture, and a Matroska file
 // can hold its sound seconds ahead of the picture it belongs to, before the
 // place such a jump comes to. The graph drops what comes before the part and
-// ends the reading where it ends. A whole video is opened as ever.
+// ends the reading where it ends. A whole video is opened as ever. For the sound it is
+// opened once for each of several tracks heard (tracks.js asOne()'s `inputs`).
 const SOUND_AHEAD = 10;
 const openPicture = (info) => [...(info.cut && info.cut.read.from !== null ? seekTo(info, info.cut.read.from) : []), ...openVideo(info)];
-const openSound = (info) => [...(info.cut ? seekTo(info, -SOUND_AHEAD) : []), ...openVideo(info)];
+const openSound = (info) => (hearing(info).length > 1 ? hearing(info) : [0]).flatMap(() => [...(info.cut ? seekTo(info, -SOUND_AHEAD) : []), ...openVideo(info)]);
 
 // Which of the seconds `list`, rising, one reading takes: [[at, ...], ...].
 // Those in a row with no key frame between them go together, as each would
@@ -1060,8 +1114,8 @@ const colorIn = (color) => (color.rgb ? "" : `:in_color_matrix=${color.matrix}:i
 // two recordings were joined, which ffmpeg closes when it copies such a
 // file but not with -copyts: a jump back, or one ahead of more than ten
 // seconds (a shorter one ahead it keeps, as a gap). So a run reads such
-// a video from a copy in its work folder, an MP4 of its picture and its
-// first sound track as they are, a track that holds nothing left out,
+// a video from a copy in its work folder, an MP4 of its picture and the
+// sound tracks heard as they are, a track that holds nothing left out,
 // made once as ffmpeg copies a file: the gap between the starts of the
 // picture and the sound is kept, a jump is closed, and the MP4's index
 // finds every frame. Sound an MP4 cannot hold as it is, such as a
@@ -1073,25 +1127,28 @@ const UNINDEXED = new Set(["mpegts", "mpeg", "jpeg_pipe", "mpjpeg"]);
 const unindexed = (info) => String(info.formatName || "").split(",").some((name) => UNINDEXED.has(name));
 
 // Makes that copy in a folder of its own in `work`, apart from the files
-// a run makes there, and returns what probe() says of it. `name` is the
-// video as it was given, for the errors.
+// a run makes there, and returns what probe() says of it, its sound tracks as
+// the video has them: it can be in the copy as ALAC, as a DVD's PCM is. `name` is
+// the video as it was given, for the errors.
 async function readableCopy(info, work, name = info.file) {
   fs.mkdirSync(path.join(wayIn(work), "read"), { recursive: true });
   const copy = path.join("read", "video.mp4");
-  const sounds = Boolean(info.audio) && (await soundThere(info, name));
-  const maps = ["-map", `0:${info.video.index}`, ...(sounds ? ["-map", `0:${info.audio.index}`] : [])];
+  const sounds = await soundsThere(info, name);
+  const maps = [info.video, ...sounds].flatMap(({ index }) => ["-map", `0:${index}`]);
   const args = (sound) => ["-v", "error", "-fflags", "+genpts", ...opening(info), ...maps, "-c:v", "copy", "-c:a", sound, "-max_muxing_queue_size", "65536", "-f", "mp4", "-y", copy];
   const what = `Copying ${name} to read it`;
   try {
     await mustRun(args("copy"), what, { cwd: work, wrote: path.join(work, copy) });
   } catch (err) {
-    if (!sounds || err.signal || err.refused) throw err;
+    if (!sounds.length || err.signal || err.refused) throw err;
     await mustRun(args("alac"), what, { cwd: work, wrote: path.join(work, copy) });
   }
   // The copy is the run's own file: one ffprobe cannot read is named so,
   // not as the video given.
   try {
-    return probe(path.join(work, copy), name);
+    const made = probe(path.join(work, copy), name, null, false, sounds.map((_, n) => n));
+    const heard = made.heard.map((one, n) => ({ ...one, codec: sounds[n].codec, profile: sounds[n].profile, track: sounds[n].track }));
+    return { ...made, audioTracks: info.audioTracks, sounds: info.sounds, heard, audio: heard[0] || null };
   } catch (err) {
     throw err.why ? new Error(`${what}: the copy ffmpeg made cannot be read: ${err.why}`) : err;
   }
@@ -1117,7 +1174,7 @@ async function readableCopy(info, work, name = info.file) {
 async function gapsOf(info, name = info.file) {
   const none = { picture: [], sound: [], fps: null };
   if (!info.video) return none;
-  const starts = { [info.video.index]: [], ...(info.audio ? { [info.audio.index]: [] } : {}) };
+  const starts = Object.fromEntries([info.video, ...hearing(info)].map(({ index }) => [index, []]));
   const take = (line) => {
     const [index, pts] = line.split(",");
     const at = Number(pts);
@@ -1154,7 +1211,10 @@ async function gapsOf(info, name = info.file) {
     return { found, steps, far, most };
   };
   const picture = holes(starts[info.video.index]);
-  const sound = info.audio ? holes(starts[info.audio.index]).found : [];
+  // Of several tracks, where none of them has any.
+  const both = (one, two) => one.flatMap(([a, b]) => two.map(([c, d]) => [Math.max(a, c), Math.min(b, d)])).filter(([from, to]) => to > from);
+  const silent = hearing(info).map(({ index }) => holes(starts[index]).found);
+  const sound = silent.length ? silent.reduce(both) : [];
   if (!picture.found.length) return { ...none, sound };
   const kept = picture.steps.filter((step) => step <= picture.far);
   const total = kept.reduce((sum, step) => sum + step, 0);
@@ -1315,7 +1375,7 @@ async function packetsFrom(info, maps, { begin, end = null, what }, take) {
   if (rest) read(rest);
 }
 
-// Whether the video's first sound track holds anything. A recorder can state one
+// Whether a sound track of the video, `info.audio`, holds anything. A recorder can state one
 // and write nothing into it, as where no sound came to it while it ran, and what
 // reads such a track has nothing to put out, which ffmpeg ends as a failure. It
 // is asked for the first packet. One of an MPEG-TS that names no rate is empty, or
@@ -1339,12 +1399,19 @@ async function soundThere(info, name = info.file) {
   return Boolean(r.signal) || r.code !== 0 || any.test(said);
 }
 
+// The tracks of those a run hears that hold anything.
+async function soundsThere(info, name = info.file) {
+  const there = [];
+  for (const audio of hearing(info)) if (await soundThere({ ...info, audio }, name)) there.push(audio);
+  return there;
+}
+
 // Whether the video's sound has anything in the part a run is of: the sound of
 // a video can end long before its picture does.
 async function soundInPart(info, name) {
   const { from, to } = info.part;
   let any = false;
-  await packetsFrom(info, [info.audio.index], { begin: from - SOUND_AHEAD, end: to, what: `Looking for sound in the part of ${name}` }, (_, at, lasts) => {
+  await packetsFrom(info, hearing(info).map(({ index }) => index), { begin: from - SOUND_AHEAD, end: to, what: `Looking for sound in the part of ${name}` }, (_, at, lasts) => {
     if (!Number.isFinite(at) || (at < to && at + lasts > from + 0.001)) any = true;
   });
   return any;
@@ -1363,12 +1430,13 @@ async function mediaEnd(info, name, times) {
   const near = 1.5 * Math.min(frame, 0.04);
   if (times && times[times.length - 1] + near >= to) return null;
   const picture = lastPicture(info);
+  const till = soundTo(info).end;
   let heard = -Infinity;
   let timeless = false;
-  const maps = [info.video.index, ...(info.audio ? [info.audio.index] : [])];
+  const maps = [info.video, ...hearing(info)].map(({ index }) => index);
   await packetsFrom(info, maps, { begin: last - SOUND_AHEAD, what: `Looking for where the picture and the sound of ${name} end` }, (stream, at, lasts) => {
     if (!Number.isFinite(at)) timeless = true;
-    else if (stream) heard = Math.max(heard, at + (lasts > 0 ? lasts : 0));
+    else if (stream) heard = Math.max(heard, Math.min(at + (lasts > 0 ? lasts : 0), till));
     else picture.take(at, lasts);
   });
   const ends = Math.max(heard, picture.end(frame));
@@ -1468,4 +1536,4 @@ function pickEncoder() {
   return encoder;
 }
 
-module.exports = { MISSING, ffmpegPath, ffprobePath, checkTools, unanswered, run, mustRun, unfinished, SHORT_FILE, sameGiven, withGiven, opening, probe, measureLength, framesPast, UNSTATED, pickEncoder, rational, ratesOf, lastLine, ownLines, saidBy, unsaid, failure, refusal, endedBy, stops, stopAll, stoppedLately, openVideo, openPicture, openSound, soundThere, soundInPart, mediaEnd, standing, lastTill, fromOrigin, seekTo, shownPicture, colorOf, colorIn, SHIFT, unindexed, readableCopy, gapsOf, packetTimes, together, frameTimes, STANDS, onShow };
+module.exports = { MISSING, ffmpegPath, ffprobePath, checkTools, unanswered, run, mustRun, unfinished, SHORT_FILE, sameGiven, withGiven, opening, probe, measureLength, framesPast, UNSTATED, pickEncoder, rational, ratesOf, lastLine, ownLines, saidBy, unsaid, failure, refusal, endedBy, stops, stopAll, stoppedLately, openVideo, openPicture, openSound, soundThere, soundsThere, hearing, soundTo, soundInPart, mediaEnd, standing, lastTill, fromOrigin, seekTo, shownPicture, colorOf, colorIn, SHIFT, unindexed, readableCopy, gapsOf, packetTimes, together, frameTimes, STANDS, onShow };

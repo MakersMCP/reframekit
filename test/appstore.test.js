@@ -329,7 +329,7 @@ test("a recording that states a sound track and has nothing in it is one without
     const made = runParams({ video: film, for: "appstore-iphone,180x390", out, json: true });
     assert.equal(made.status, 0, made.stderr);
     const formats = JSON.parse(made.stdout);
-    assert.deepEqual([formats.source.sound, formats.source.firstSoundEmpty], [null, undefined], film);
+    assert.deepEqual([formats.source.sound, formats.source.emptyTracks], [null, undefined], film);
     assert.deepEqual(formats.files.map((file) => Boolean(file.silentTrack)), [true, false]);
     assert.deepEqual(inFile(path.join(out, "180x390.mp4")).map((s) => s.kind), ["video"]);
   }
@@ -360,23 +360,23 @@ test("the first of several sound tracks that holds nothing is said to, as the fi
   const made = runParams({ video: film, for: "180x390", out: outDir("second"), json: true });
   assert.equal(made.status, 0, made.stderr);
   const { notes, source } = JSON.parse(made.stdout);
-  assert.deepEqual([source.sound, source.firstSoundEmpty], [null, true]);
-  const said = ["The first of the video's 2 sound tracks, the one the files would have, holds no sound, so the files have none. To keep the sound of another, mix the tracks into one first."];
-  assert.deepEqual(notes.filter((note) => /sound track/.test(note)), said);
+  assert.deepEqual([source.sound, source.emptyTracks], [null, [1]]);
+  const said = ["Sound track 1 of the video's 2, the one the files would have, holds no sound, so the files have none. For another give its number, as --sound-tracks 2."];
+  assert.deepEqual(notes.filter((note) => /sound track/i.test(note)), said);
   // The same in an MPEG-TS, which is read from a copy that leaves such a track out.
   const stream = path.join(dir, "second.ts");
   ffmpeg(["-i", film, "-map", "0", "-c", "copy", stream]);
   const read = runParams({ video: stream, for: "180x390", out: outDir("second-ts"), json: true });
   assert.equal(read.status, 0, read.stderr);
-  assert.deepEqual([JSON.parse(read.stdout).source.sound, JSON.parse(read.stdout).source.firstSoundEmpty], [null, true]);
-  assert.deepEqual(JSON.parse(read.stdout).notes.filter((note) => /sound track/.test(note)), said);
+  assert.deepEqual([JSON.parse(read.stdout).source.sound, JSON.parse(read.stdout).source.emptyTracks], [null, [1]]);
+  assert.deepEqual(JSON.parse(read.stdout).notes.filter((note) => /sound track/i.test(note)), said);
   // A preview of it has its silent track, and no report says that the video has no sound.
   const out = outDir("second-preview");
   const both = runParams({ video: film, for: "appstore-iphone,180x390", out, json: true });
   assert.equal(both.status, 0, both.stderr);
-  assert.ok(JSON.parse(both.stdout).notes.some((note) => note.includes("holds no sound, so the files have none, but for the silent track of appstore-iphone.mp4. To keep")), both.stdout);
+  assert.ok(JSON.parse(both.stdout).notes.some((note) => note.includes("holds no sound, so the files have none, but for the silent track of appstore-iphone.mp4. For another")), both.stdout);
   const text = fs.readFileSync(path.join(out, "FORMATS.md"), "utf8");
-  assert.ok(text.includes("The video's first sound track holds no sound, so neither do the files, but for appstore-iphone.mp4: App Store Connect refuses a preview without a sound track, so it has a silent one."), text);
+  assert.ok(text.includes("The video's sound track 1 holds no sound, so neither do the files, but for appstore-iphone.mp4: App Store Connect refuses a preview without a sound track, so it has a silent one."), text);
 });
 
 test("a recording with sound keeps it, set to the loudness asked for, at the rate Apple names", () => {

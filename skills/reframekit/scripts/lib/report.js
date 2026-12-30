@@ -65,8 +65,9 @@ function formatsJson({ version, video, sourceFile = null, sourceBytes = null, in
       fps: r2(info.video.fps),
       seconds: r2(info.duration),
       rotation: info.video.rotation,
-      sound: info.audio ? { codec: info.audio.codec, sampleRate: info.audio.sampleRate, channels: info.audio.channels } : null,
-      ...(info.firstSoundEmpty ? { firstSoundEmpty: true } : {}),
+      // Its sound, and of several tracks which of them the files have.
+      sound: info.audio ? { codec: info.audio.codec, sampleRate: info.audio.sampleRate, channels: info.audio.channels, ...(info.audioTracks > 1 ? { tracks: info.heard.map(({ track }) => track), of: info.audioTracks } : {}) } : null,
+      ...(info.emptyTracks ? { emptyTracks: info.emptyTracks } : {}),
       picture: [picture.x, picture.y, picture.w, picture.h],
     },
     mode,
@@ -154,7 +155,7 @@ const codeSpan = (text) => {
 // reframekit 0.1.5 gave as a command line holding every name, quoted for
 // a shell, where cmd on Windows takes no single quotes, so the & of a
 // video named a$&calc&.mp4 would have started calc there.
-function nextParams({ video, dir, places, pad = null, brand = null, from = null, to = null, seconds = null, trim = true, lufs = null, fps = null, platform = process.platform }) {
+function nextParams({ video, dir, places, pad = null, brand = null, from = null, to = null, seconds = null, trim = true, lufs = null, tracks = null, fps = null, platform = process.platform }) {
   const crop = platform === "win32" ? `${dir.replace(/[\\/]+$/, "")}\\crop.json` : `${dir.replace(/\/+$/, "")}/crop.json`;
   const next = { video, crop, for: places.join(","), out: dir };
   if (from !== null) next.from = from;
@@ -164,6 +165,7 @@ function nextParams({ video, dir, places, pad = null, brand = null, from = null,
   if (seconds !== null && seconds !== undefined) next.seconds = seconds;
   if (trim === false) next["no-trim"] = true;
   if (lufs !== null && lufs !== undefined) next.lufs = lufs;
+  if (tracks) next["sound-tracks"] = tracks.map((n) => n + 1).join(",");
   if (fps) next.fps = String(fps);
   return next;
 }
@@ -398,9 +400,9 @@ function formatsMarkdown(r, { modeNotes = [], next = null, program = "reframekit
   const silent = r.files.filter((f) => f.silentTrack);
   const theirs = silent.length ? `${names(silent.map((f) => f.file))}: App Store Connect refuses a preview without a sound track, so ${silent.length > 1 ? "each has a silent one" : "it has a silent one"}` : "";
   if (!s.sound || (made.length && made.every((f) => f.silentTrack || mute(f)))) {
-    const none = s.firstSoundEmpty ? "The video's first sound track holds no sound" : `The video has no sound${s.sound ? " in this part" : ""}`;
+    const none = s.emptyTracks ? `The video's sound track${s.emptyTracks.length > 1 ? "s" : ""} ${names(s.emptyTracks)} ${s.emptyTracks.length > 1 ? "hold" : "holds"} no sound` : `The video has no sound${s.sound ? " in this part" : ""}`;
     // Where every file has such a track there are no others to speak of.
-    lines.push(silent.length && silent.length === r.files.length ? `${none}. App Store Connect refuses a preview without a sound track, so ${silent.length > 1 ? `${names(silent.map((f) => f.file))} each have` : `${silent[0].file} has`} a silent one.` : `${none}, so neither ${s.firstSoundEmpty ? "do" : "have"} the files${theirs ? `, but for ${theirs}` : ""}.`);
+    lines.push(silent.length && silent.length === r.files.length ? `${none}. App Store Connect refuses a preview without a sound track, so ${silent.length > 1 ? `${names(silent.map((f) => f.file))} each have` : `${silent[0].file} has`} a silent one.` : `${none}, so neither ${s.emptyTracks ? "do" : "have"} the files${theirs ? `, but for ${theirs}` : ""}.`);
   }
   else {
     const own = made.filter((f) => !f.sameAs && f.lufs !== null);

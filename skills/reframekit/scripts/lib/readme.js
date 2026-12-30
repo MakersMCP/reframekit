@@ -115,6 +115,7 @@ const NONE = {
   close: "it has no windows that move: --area gives the part of the picture it shows",
   steady: "it has no windows that move: --area gives the part of the picture it shows",
   lufs: "it has no sound",
+  "sound-tracks": "it has no sound",
   cover: "it has no cover: a page shows its first picture until it plays",
 };
 // What a GIF has no use for is refused before any of it is read.

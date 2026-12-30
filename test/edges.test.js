@@ -45,11 +45,11 @@ test("silent sound is kept as it is, and no sound stays no sound", () => {
   assert.match(fs.readFileSync(path.join(b.out, "FORMATS.md"), "utf8"), /no sound, so neither have the files/);
 });
 
-test("a video of two sound tracks keeps the first, and FORMATS.md says the second is not in the files", () => {
+test("of two sound tracks, one of them on, the files have that one, and FORMATS.md says how the other is asked for", () => {
   const file = make("two-tracks", [...moving(), "-f", "lavfi", "-i", "sine=f=440:r=48000:d=2", "-f", "lavfi", "-i", "sine=f=880:r=48000:d=2", "-filter_complex", `${MOVE}[v]`, "-map", "[v]", "-map", "2:a", "-map", "3:a", ...ENCODE, ...SOUND, "-shortest"]);
   const { out, formats } = run(file, ["--for", "360x640"], "two-tracks");
-  assert.match(formats.notes.join(" "), /The video has 2 sound tracks; only the first is in the files\./);
-  assert.match(fs.readFileSync(path.join(out, "FORMATS.md"), "utf8"), /only the first is in the files/);
+  assert.match(formats.notes.join(" "), /The video has 2 sound tracks, and the files have one of them, 1 \(mono\)\. For another give its number, as --sound-tracks 2, or --sound-tracks 1,2 for two as one\./);
+  assert.match(fs.readFileSync(path.join(out, "FORMATS.md"), "utf8"), /the files have one of them, 1 \(mono\)/);
   const streams = spawnSync("ffprobe", ["-v", "error", "-show_entries", "stream=codec_type", "-of", "csv=p=0", path.join(out, "360x640.mp4")], { encoding: "utf8" }).stdout.split(/\r?\n/).filter(Boolean);
   assert.deepEqual(streams, ["video", "audio"]);
 });

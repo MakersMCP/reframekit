@@ -10,7 +10,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
-const { probe, measureLength, soundThere, packetTimes, sameGiven, withGiven } = require("./ffmpeg");
+const { probe, measureLength, soundThere, hearing, packetTimes, sameGiven, withGiven } = require("./ffmpeg");
 const { names } = require("./focus");
 const { partWords } = require("./part");
 const { SOURCES, placeFor, parsePlaces, SOCIAL, PLACES, sized, sizeWords, shapeOf, safeAreaFor } = require("./places");
@@ -230,6 +230,10 @@ function checkFile(file, place, { info = null, layout = null, gif } = {}) {
       if (off.length) add("sound tracks on", "warn", "every one", `track${off.length > 1 ? "s" : ""} ${names(off)} ${off.length > 1 ? "are" : "is"} switched off`, L.channels);
     }
     else if (L.channels) add("channels", a.channels <= L.channels.max ? "pass" : level(L.channels), `${L.channels.max} at most`, `${a.channels}`, L.channels);
+    // A player gives several tracks together. A place that says nothing of them may
+    // take the first alone, and a voice on another is gone there.
+    const together = hearing(i).length;
+    if (together > 1 && !(L.channels && L.channels.equals)) add("sound tracks", "warn", "one", `${together} that play together, of which a place may take the first alone`, null);
   }
   return rows;
 }

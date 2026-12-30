@@ -10,11 +10,12 @@
 
 const fs = require("node:fs");
 const path = require("node:path");
-const { checkTools, probe, measureLength, framesPast, UNSTATED, pickEncoder, stopAll, sameGiven, withGiven, unindexed, readableCopy, gapsOf, packetTimes, frameTimes, soundThere, soundInPart, mediaEnd, STANDS, ratesOf } = require("./ffmpeg");
+const { checkTools, probe, measureLength, framesPast, UNSTATED, pickEncoder, stopAll, sameGiven, withGiven, unindexed, readableCopy, gapsOf, packetTimes, frameTimes, soundsThere, hearing, soundTo, soundInPart, mediaEnd, STANDS, ratesOf } = require("./ffmpeg");
+const { tracksWords, inWords, lateWords, readable } = require("./tracks");
 const { analyze } = require("./analyze");
 const { shotsOf, planWindows, coverTime, cropJson, readCrop, changes, shapesFor } = require("./plan");
 const { parseCuts, timelineFor, stepsFor, readSteps, brandColor, normHex } = require("./hints");
-const { outputRate, rateText, rateValue, byRate, trimFor, roomForLast, jobsFor, fitSize, encodeJob, measureLoudness, loudnessOf } = require("./render");
+const { outputRate, rateText, rateValue, byRate, trimFor, roomForLast, jobsFor, fitSize, encodeJob, measureLoudness, trackLevels, loudnessOf } = require("./render");
 const { drawSheets, drawLooks, drawFollowed, sheetTitle, followedTitle } = require("./sheet");
 const { fitFocus, focusShots, pagesFor, lookAt, apartWords, pagesAsJson, names } = require("./focus");
 const { checkFile, layoutOf } = require("./check");
@@ -401,11 +402,11 @@ function gapNotes({ picture, sound }, name) {
 function heldPicture(info, data = null) {
   const origin = Number.isFinite(info.origin) ? info.origin : 0;
   const v = info.video;
-  const a = info.audio;
+  const tracks = hearing(info);
   let picture = v.duration > 0 ? v.startTime + v.duration - origin : null;
   // The reading of a part ends with the part.
   if (picture === null && !info.part && data && data.scores > 0 && Number.isFinite(data.lastFrameTime)) picture = data.lastFrameTime + (v.fps > 0 ? 1 / v.fps : 0);
-  const sound = a && a.duration > 0 ? a.startTime + a.duration - origin : null;
+  const sound = tracks.length && tracks.every((a) => a.duration > 0) ? Math.min(Math.max(...tracks.map((a) => a.startTime + a.duration)) - origin, soundTo(info).end) : null;
   if (picture === null || sound === null) return null;
   const to = Math.min(sound, spanOf(info).to);
   return picture < to - 0.5 ? { from: r3(picture), to: r3(to), ...(info.part ? { sound: r3(Math.min(sound, info.duration)) } : {}) } : null;
@@ -444,6 +445,26 @@ function heldNote(name, held, jobs = null) {
   const listed = files.length > 1 ? `${files.slice(0, -1).join(", ")} and ${files[files.length - 1]}` : files[0];
   const who = files.length > 1 && jobs.every((j) => j.hold > 0) ? "every file holds" : `${listed} ${files.length > 1 ? "hold" : "holds"}`;
   return `${said}: from ${at} on, ${who} the picture's last frame.`;
+}
+
+// The note on the sound of a video with more than one track of it: which of them the
+// files have, whether as the run was `asked` or as a player plays it, and how loud
+// each of several is (`levels`), where the run measured it. `empty` are the numbers of
+// those that hold nothing, which nobody is sent to. One this ffmpeg does not read is
+// not counted, as an iPhone writes a video's sound a second time in a form of its own.
+function tracksNote(info, { asked, empty = [], levels = null }) {
+  const heard = hearing(info);
+  const can = info.sounds.filter(readable).map(({ track }) => track);
+  const all = can.length;
+  if (!heard.length || (all < 2 && !asked)) return null;
+  const which = tracksWords(heard, levels);
+  if (asked) return heard.length > 1 ? `The files have the video's sound tracks ${which} as one, as --sound-tracks says.` : `The files have the video's sound track ${which}, as --sound-tracks says.`;
+  // The second of them, which is the microphone's of a Mac's recorder, unless nothing is heard in it.
+  const one = [...heard.slice(1), heard[0]].find((track) => !levels || levels[heard.indexOf(track)] !== null) || heard[0];
+  if (heard.length > 1) return `The video has ${all} sound tracks, and ${heard.length < all ? `${heard.length} of them` : heard.length > 2 ? "they all" : "both"} play together: ${which}. The files have them as one. For one alone give its number, as --sound-tracks ${one.track}.`;
+  const more = can.filter((track) => track !== heard[0].track && !empty.includes(track));
+  const two = [heard[0].track, more[0]].sort((a, b) => a - b).join(",");
+  return `The video has ${all} sound tracks, and the files have one of them, ${which}.${more.length ? ` For another give its number, as --sound-tracks ${more[0]}, or --sound-tracks ${two} for two as one.` : ""}`;
 }
 
 // The keys of a crop.json's shapes and windows, named as places.js names
@@ -705,7 +726,15 @@ async function reframed(video, options) {
   // An absolute path, so ffprobe never reads a name like take:2.mp4 as a
   // protocol.
   const source = path.resolve(video);
-  let found = probe(source, video, null, true);
+  const wanted = options.soundTracks || null;
+  let found = probe(source, video, null, true, wanted);
+  if (wanted) {
+    const most = found.audioTracks;
+    const past = wanted.filter((n) => n >= most).map((n) => n + 1);
+    if (past.length) throw new Error(`--sound-tracks asks for ${inWords(past)}, and ${video} has ${most > 1 ? `${most} sound tracks` : most ? "one sound track" : "no sound track"}`);
+    const unread = hearing(found).filter((one) => !readable(one)).map(({ track }) => track);
+    if (unread.length) throw new Error(`--sound-tracks asks for ${inWords(unread)}, which this ffmpeg does not read in ${video}`);
+  }
   // A picture's own file, whose demuxer states no length of it, is measured
   // now, so that a still one is refused before any work.
   if (/_pipe$/.test(found.demuxer)) found = await measureLength(found, video);
@@ -809,9 +838,7 @@ async function reframed(video, options) {
     if (copied) {
       log(`Copying ${path.basename(video)} into an MP4 to read it, as a video of its kind has no index to seek in`);
       const copy = await readableCopy(found, work, video);
-      // The copy's streams, the video's own as the reports describe them:
-      // its sound may be in the copy as ALAC, as a DVD's PCM is.
-      info = { ...copy, audioTracks: found.audioTracks, audio: copy.audio && found.audio ? { ...copy.audio, codec: found.audio.codec, profile: found.audio.profile } : copy.audio };
+      info = copy;
       usable(info);
       // A jump ahead of ten seconds or less, which the copy keeps as a gap:
       // said where it is, and the picture's rate taken from its frames
@@ -828,15 +855,20 @@ async function reframed(video, options) {
       usable(info);
       fitted = fitArguments(args, info, shapes, options);
       notes.push(...fitted.notes);
-      if (!found.unstated && found.duration - info.duration > 1) notes.push(`${path.basename(video)} gives its length as ${found.duration.toFixed(2)} s, but its picture${info.audio ? " and its first sound end" : " ends"} after ${info.duration.toFixed(2)} s, so the files end there too.`);
+      if (!found.unstated && found.duration - info.duration > 1) notes.push(`${path.basename(video)} gives its length as ${found.duration.toFixed(2)} s, but its picture${info.audio ? " and its sound end" : " ends"} after ${info.duration.toFixed(2)} s, so the files end there too.`);
     }
     const { given, cuts, cutsNote, part } = fitted;
     // A GIF has none, and ends where the picture does.
     if (gif) info = { ...info, audio: null, audioTracks: 0 };
     // A sound track with nothing in it is no sound. The copy has none of such a one.
-    if (info.audio ? !(await soundThere(info, video)) : copied && found.audio && !gif) {
-      if (info.audioTracks > 1) notes.push(`The first of the video's ${info.audioTracks} sound tracks, the one the files would have, holds no sound, ${silentWords(places)}. To keep the sound of another, mix the tracks into one first.`);
-      info = { ...info, audio: null, audioTracks: 0, firstSoundEmpty: info.audioTracks > 1 };
+    const there = copied ? hearing(info) : await soundsThere(info, video);
+    const empty = gif ? [] : hearing(found).filter(({ track }) => !there.some((one) => one.track === track)).map(({ track }) => track);
+    if (empty.length) {
+      const many = empty.length > 1;
+      const next = found.sounds.filter(readable).map(({ track }) => track).find((track) => !empty.includes(track));
+      if (there.length) notes.push(`Sound track${many ? "s" : ""} ${inWords(empty)} of the video ${many ? "hold" : "holds"} nothing.`);
+      else if (found.audioTracks > 1) notes.push(`Sound track${many ? "s" : ""} ${inWords(empty)} of the video's ${found.audioTracks}, the one${many ? "s" : ""} the files would have, ${many ? "hold" : "holds"} no sound, ${silentWords(places)}.${next ? ` For another give its number, as --sound-tracks ${next}.` : ""}`);
+      info = there.length ? { ...info, heard: there, audio: there[0] } : { ...info, audio: null, audioTracks: 0, ...(found.audioTracks > 1 ? { emptyTracks: empty } : {}) };
     }
     // The part of the video, which every reading of it keeps to (part.js).
     let times = null;
@@ -921,7 +953,12 @@ async function reframed(video, options) {
     if (v.rotation) notes.push(`The video is stored turned by ${v.rotation} degrees and shown upright; the files are stored upright.`);
     if (v.sar !== "1:1") notes.push(`The video's pixels are not square (${v.sar}); the files have square ones.`);
     if (measuredNote) notes.push(measuredNote);
-    if (info.audioTracks > 1) notes.push(`The video has ${info.audioTracks} sound tracks; only the first is in the files. To keep a voice recorded on another track, mix the tracks into one first.`);
+    // Where it is among the notes: a run that makes files measures the tracks, and
+    // says it anew with that.
+    const said = tracksNote(info, { asked: wanted, empty });
+    const saidAt = said ? notes.push(said) - 1 : null;
+    const jump = soundTo(info);
+    if (jump.late.length) notes.push(`${lateWords(jump.late.map((n) => hearing(info)[n].track), jump.end, "the video")}.`);
     if (isHdr) notes.push(hdr("The files and the pictures of the plan have it"));
     const timeline = given ? null : timelineFor(source, info.duration);
     if (timeline && timeline.ignored) notes.push(`${path.basename(timeline.file)} was left out: ${timeline.ignored}.`);
@@ -1079,7 +1116,7 @@ async function reframed(video, options) {
     // The parameters that render crop.json again, the video, the folder and
     // the brand kit given from the folder this run was started in, and the
     // program they are given to, the way this run was started.
-    const next = nextParams({ video: fromStart(video), dir: fromStart(dir), places: places.map((p) => p.name), pad: options.pad || null, brand: options.brand ? fromStart(options.brand) : null, from: part && r3(part.from), to: part && r3(part.to), seconds: options.seconds ?? null, trim: options.trim !== false, lufs: options.lufs ?? null, fps: options.fps ? rateText(outputRate(v, options.fps)) : null });
+    const next = nextParams({ video: fromStart(video), dir: fromStart(dir), places: places.map((p) => p.name), pad: options.pad || null, brand: options.brand ? fromStart(options.brand) : null, from: part && r3(part.from), to: part && r3(part.to), seconds: options.seconds ?? null, trim: options.trim !== false, lufs: options.lufs ?? null, tracks: wanted, fps: options.fps ? rateText(outputRate(v, options.fps)) : null });
     const program = options.program || "reframekit";
 
     // What the earlier run in the folder leaves: the files this run makes
@@ -1154,6 +1191,12 @@ async function reframed(video, options) {
       const of = `${rateText(job.fps)} ${end}`;
       if (!measured.has(of)) measured.set(of, await measureLoudness(job.ctx.info, { end, lufs, work }));
       job.measured = measured.get(of);
+    }
+    // Which of several tracks holds the voice, and whether it is heard beside the
+    // others, their loudness tells, over the longest of the files.
+    if (saidAt !== null && hearing(info).length > 1 && !silent) {
+      const { ctx, trim } = jobs.reduce((most, job) => (lasts(job) > lasts(most) ? job : most));
+      notes[saidAt] = tracksNote(info, { asked: wanted, empty, levels: await trackLevels(ctx.info, { end: trim ? trim.end : 0, work }) });
     }
     const files = [];
     // Why loudnorm set each file's sound dynamically, when it did, and its

@@ -16,7 +16,8 @@
 
 const fs = require("node:fs");
 const path = require("node:path");
-const { run, mustRun, unfinished, SHORT_FILE, opening, pickEncoder, probe, failure, refusal, saidBy, endedBy, openPicture, openSound, standing, lastTill, fromOrigin, shownPicture, colorOf, colorIn, STANDS } = require("./ffmpeg");
+const { run, mustRun, unfinished, SHORT_FILE, opening, pickEncoder, probe, failure, refusal, saidBy, endedBy, openPicture, openSound, hearing, soundTo, standing, lastTill, fromOrigin, shownPicture, colorOf, colorIn, STANDS } = require("./ffmpeg");
+const { asOne, onTwoSides, TO_METER } = require("./tracks");
 const { wayIn, NEW } = require("./folder");
 const { windowPath, windowOf, shotAt, slackAt } = require("./plan");
 const { shapeOf, OWNERS } = require("./places");
@@ -588,23 +589,60 @@ function videoGraph(job, ctx) {
 // --to say, to the sample, while its picture's first frame may start a moment
 // before and its last one end a moment after.
 function soundWithin(info, end) {
-  const { from = null, to = null } = info.cut ? info.cut.sound : {};
-  const last = Math.min(end || info.duration, to ?? Infinity);
-  if (info.cut) return [`atrim=start=${Math.max(0, from ?? 0).toFixed(6)}:end=${last.toFixed(6)}`];
+  const { from = null } = info.cut ? info.cut.sound : {};
+  if (info.cut) return [`atrim=start=${Math.max(0, from ?? 0).toFixed(6)}:end=${soundTill(info, end).toFixed(6)}`];
   return end ? [`atrim=end=${end.toFixed(4)}`] : [];
+}
+
+// The last second of the sound such a file has.
+function soundTill(info, end) {
+  const { to = null } = info.cut ? info.cut.sound : {};
+  return Math.min(end || info.duration, to ?? Infinity, soundTo(info).end);
+}
+
+// Where the graph of such a file's sound begins, its times from the video's origin,
+// as every run that reads it counts: the one sound track heard, or several as one
+// (tracks.js), which are `before` the chain, each from an input of its own, as
+// openSound() gives them. Returns { before, input, chain }.
+function soundFrom(info, end) {
+  const heard = hearing(info);
+  if (heard.length < 2) return { before: "", input: `[0:${info.audio.index}]`, chain: [`asetpts=PTS-${fromOrigin(info)}/TB`, ...soundWithin(info, end)] };
+  return { before: `${asOne(heard, { start: Number(fromOrigin(info)), seconds: soundTill(info, end), out: "heard", inputs: [...heard.keys()] })};`, input: "[heard]", chain: soundWithin(info, end) };
 }
 
 // The loudness of the sound over [0, end), measured by loudnorm's first
 // pass. Returns its numbers, or null when there is no sound to measure.
 async function measureLoudness(info, { end, lufs, work }) {
   if (!info.audio) return null;
-  const chain = [`asetpts=PTS-${fromOrigin(info)}/TB`, ...soundWithin(info, end), "aformat=channel_layouts=stereo", `loudnorm=I=${lufs}:TP=-1:LRA=11:print_format=json`].join(",");
-  const r = await mustRun(["-nostats", "-loglevel", "info", ...openSound(info), "-vn", "-sn", "-dn", "-map", `0:${info.audio.index}`, "-af", chain, "-f", "null", "-"], "Measuring the sound", { cwd: work });
+  const { before, input, chain: begins } = soundFrom(info, end);
+  const chain = [...begins, "aformat=channel_layouts=stereo", `loudnorm=I=${lufs}:TP=-1:LRA=11:print_format=json`].join(",");
+  const graph = before ? ["-filter_complex", `${before}${input}${chain}[a]`, "-map", "[a]"] : ["-map", `0:${info.audio.index}`, "-af", chain];
+  const r = await mustRun(["-nostats", "-loglevel", "info", ...openSound(info), "-vn", "-sn", "-dn", ...graph, "-f", "null", "-"], "Measuring the sound", { cwd: work });
   const m = /\{\s*"input_i"[\s\S]*?\}/.exec(saidBy("loudnorm", r.stderr));
   if (!m) throw new Error("Measuring the sound: loudnorm printed no measurement");
   const raw = JSON.parse(m[0]);
   const num = (k) => (/inf/.test(String(raw[k])) ? -Infinity : Number(raw[k]));
   return { i: num("input_i"), tp: num("input_tp"), lra: num("input_lra"), thresh: num("input_thresh"), offset: Number(raw.target_offset) };
+}
+
+// How loud each of several sound tracks heard as one is there, over [0, end), in LUFS,
+// or null for one in which nothing is heard: for the note on them. No meter that
+// fails stops a run for it: the note goes without.
+async function trackLevels(info, { end, work }) {
+  // Each as far as the one sound goes, where the times of one jump past that.
+  const till = soundTo(info).late.length ? soundTill(info, end) : end;
+  const levels = await Promise.all(
+    hearing(info).map(async (audio) => {
+      const alone = { ...info, audio, heard: [audio] };
+      const chain = [...soundFrom(alone, till).chain, onTwoSides(audio), TO_METER, "ebur128=framelog=verbose"].join(",");
+      const r = await run(["-hide_banner", "-nostdin", "-nostats", "-loglevel", "info", ...openSound(alone), "-vn", "-sn", "-dn", "-map", `0:${audio.index}`, "-af", chain, "-f", "null", "-"], { cwd: work, held: info.held });
+      const said = saidBy("ebur128", r.stderr);
+      const m = /I:\s*(-?inf|nan|-?[\d.]+)/.exec(said.slice(said.indexOf("Integrated loudness:")));
+      if (r.code !== 0 || !m) return undefined;
+      return Number(m[1]) > -70 ? Number(m[1]) : null;
+    }),
+  );
+  return levels.includes(undefined) ? null : levels;
 }
 
 // EBU R128 loudness of a finished file, as ffmpeg's ebur128 meter reads
@@ -673,9 +711,7 @@ const soundEnd = (end) => Math.max(1, Math.floor(end * 48000) - PRIMING);
 function audioGraph(job, ctx, measured, ceiling = -2, aim = ctx.lufs) {
   const { info } = ctx;
   if (!info.audio) return null;
-  // Its times from the video's origin, as every run that reads it counts.
-  const chain = [`asetpts=PTS-${fromOrigin(info)}/TB`];
-  chain.push(...soundWithin(info, job.trim ? job.trim.end : 0));
+  const { before, input, chain } = soundFrom(info, job.trim ? job.trim.end : 0);
   // Sound that starts after the picture starts with silence, so the two
   // stay together.
   chain.push("aresample=first_pts=0", "aformat=channel_layouts=stereo");
@@ -707,7 +743,7 @@ function audioGraph(job, ctx, measured, ceiling = -2, aim = ctx.lufs) {
   const { from = null, to = null } = info.cut ? info.cut.sound : {};
   if (from !== null) chain.push(`afade=t=in:st=${Math.max(0, from - PRIMING / 48000).toFixed(6)}:d=${CUT_FADE}`);
   if (to !== null && !job.trim) chain.push(`afade=t=out:st=${Math.max(0, to - CUT_FADE - PRIMING / 48000).toFixed(6)}:d=${CUT_FADE}`);
-  return `[0:${info.audio.index}]${chain.join(",")}[a]`;
+  return `${before}${input}${chain.join(",")}[a]`;
 }
 
 // A track of silence as long as a file, for a place that refuses a video without
@@ -1048,4 +1084,4 @@ function jobsFor(places, ctx, before = 0) {
   return jobs;
 }
 
-module.exports = { outputRate, rateText, rateValue, rateFor, byRate, trimFor, fitSize, nudgeOf, nudgeIn, roomForLast, shownTimes, cropCommands, fineCrops, padExpression, frameGraph, videoGraph, audioGraph, loudnormInput, measureLoudness, loudnessOf, encodeSound, sizeLimit, encodeJob, jobsFor, windowOf, bytesText };
+module.exports = { outputRate, rateText, rateValue, rateFor, byRate, trimFor, fitSize, nudgeOf, nudgeIn, roomForLast, shownTimes, cropCommands, fineCrops, padExpression, frameGraph, videoGraph, audioGraph, loudnormInput, measureLoudness, trackLevels, loudnessOf, encodeSound, sizeLimit, encodeJob, jobsFor, windowOf, bytesText };

@@ -1209,7 +1209,7 @@ test("a recording that never says how long a frame is shown is as long as its pi
     const rate = probe(path.join(out, "320x180.mp4")).video.baseFps;
     assert.equal(numbers[numbers.length - 1], last, `${name}: ${numbers.join(" ")}`);
     assert.ok(Math.abs(numbers.length / rate - wanted) < 1.01 / rate, `${name}: ${numbers.length} frames at ${rate}, and ${wanted} s`);
-    const said = /ends-\S+ gives its length as (\d+\.\d)\d s, but its picture( and its first sound end| ends) after (\d+\.\d\d) s, so the files end there too\./.exec(run.stdout);
+    const said = /ends-\S+ gives its length as (\d+\.\d)\d s, but its picture( and its sound end| ends) after (\d+\.\d\d) s, so the files end there too\./.exec(run.stdout);
     assert.deepEqual(said && [said[1], said[2] === " ends"], stated ? [stated, !given.sound] : null, `${name}: ${run.stdout}`);
     if (stated) assert.ok(Math.abs(Number(said[3]) - wanted) < 0.02, `${name}: ${said[3]}`);
   }

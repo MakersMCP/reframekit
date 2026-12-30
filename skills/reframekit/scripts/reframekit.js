@@ -72,6 +72,9 @@ Options:
   --no-trim          never cut a file to a place's length; say it is over.
                      A GIF is cut to a minute without it, and may have 3
   --lufs <n>         loudness target, -40 to -5 (default: -14)
+  --sound-tracks <n> which of the video's sound tracks to use, such as 2, or
+                     1,2 for two as one (default: those a player plays
+                     together)
   --fps <n>          frame rate of the files, 10 to 60 (default: the
                      video's, kept between 23 and 60); an app preview's is
                      30 at most. Of a GIF: the most frames a second it has,
@@ -130,9 +133,9 @@ Its members are command (reframe, the default, or check), video, target
 flag's name without the two dashes, as {"video": "film.mp4", "for":
 "tiktok,square", "lufs": -16}: for takes a text or a list of places,
 from, to, seconds, cover, lufs, fps, close, steady, mb and waits a text or a
-number, look those or a list, and a switch true or false. On the command line
--- ends the options: the word after it is the video, or what check measures,
-also one whose name starts with a dash.
+number, look and sound-tracks those or a list, and a switch true or false. On
+the command line -- ends the options: the word after it is the video, or what
+check measures, also one whose name starts with a dash.
 
 focus is a member of the parameters only: a point, or a list of up to 40,
 each {"at": 2, "x": 1400, "y": 620}, a second of the video and a place in
@@ -150,7 +153,7 @@ Needs Node 22 or newer and ffmpeg 4.4 or newer in a build made with
 
 // Each option by its flag's name without the two dashes, as the parameters
 // of --params name it too (see lib/params.js).
-const VALUED_NAMES = ["for", "mode", "pad", "brand", "crop", "cuts", "steps", "close", "steady", "look", "from", "to", "seconds", "lufs", "fps", "cover", "mb", "area", "waits", "skip", "out", "captions"];
+const VALUED_NAMES = ["for", "mode", "pad", "brand", "crop", "cuts", "steps", "close", "steady", "look", "from", "to", "seconds", "lufs", "sound-tracks", "fps", "cover", "mb", "area", "waits", "skip", "out", "captions"];
 const SWITCH_NAMES = ["plan", "json", "dry-run", "no-trim"];
 const VALUED = new Set(VALUED_NAMES.map((n) => `--${n}`));
 const SWITCHES = new Set(SWITCH_NAMES.map((n) => `--${n}`));
@@ -170,6 +173,7 @@ const FOR_MOST = 4096;
 // The longest --cuts given as seconds, past which they go in a JSON file.
 const CUTS_TEXT_MOST = 1048576;
 const { cut, cutJson } = require("./lib/params");
+const { tracksAsked, inWords } = require("./lib/tracks");
 
 // Seconds from "32", "32.5s", "1:05.5" or "1:02:03", to the millisecond,
 // so 1:59.99 is 119.99 and not the sum's 119.99000000000001. The seconds
@@ -421,7 +425,7 @@ function readArgv(argv) {
 // What each member of the parameters takes: the command, the video, what a
 // check measures, an option's value or a switch. A Map, so __proto__,
 // constructor and toString are no members (kit lessons 3.5).
-const MEMBERS = new Map([["command", "command"], ["video", "input"], ["target", "input"], ["focus", "given"], ["look", "given"], ...VALUED_NAMES.filter((n) => n !== "look").map((n) => [n, n === "for" ? "list" : NUMBERS.has(n) ? "number" : "text"]), ...SWITCH_NAMES.map((n) => [n, "switch"])]);
+const MEMBERS = new Map([["command", "command"], ["video", "input"], ["target", "input"], ["focus", "given"], ["look", "given"], ["sound-tracks", "given"], ...VALUED_NAMES.filter((n) => n !== "look" && n !== "sound-tracks").map((n) => [n, n === "for" ? "list" : NUMBERS.has(n) ? "number" : "text"]), ...SWITCH_NAMES.map((n) => [n, "switch"])]);
 
 // A value of the parameters as a message shows it: as JSON writes it, a
 // number as JavaScript writes it, cut.
@@ -560,6 +564,10 @@ function build(r) {
     options.lufs = Number(raw.lufs);
     if (!(options.lufs >= -40 && options.lufs <= -5)) throw new Error("--lufs takes -40 to -5, for example -14 or -16");
   }
+  if (raw["sound-tracks"] !== undefined) {
+    options.soundTracks = tracksAsked(raw["sound-tracks"]);
+    if (!options.soundTracks) throw new Error("--sound-tracks takes the numbers of the video's sound tracks, counted from 1, such as 2 or 1,2");
+  }
   if (raw.fps !== undefined) {
     const m = typeof raw.fps === "number" ? null : /^(\d+(?:\.\d+)?)(?:\/(\d+(?:\.\d+)?))?$/.exec(raw.fps.trim());
     options.fps = typeof raw.fps === "number" ? raw.fps : m ? Number(m[1]) / (m[2] ? Number(m[2]) : 1) : NaN;
@@ -689,6 +697,7 @@ function dryRunPlan(options) {
     seconds: options.seconds ?? null,
     trim: options.trim,
     lufs: options.lufs ?? -14,
+    ...(options.soundTracks ? { soundTracks: options.soundTracks.map((n) => n + 1) } : {}),
     fps: options.fps ?? null,
     cover: options.cover ?? null,
     crop: options.crop || null,
@@ -726,7 +735,7 @@ function dryRunText(d) {
       lines.push(`  ${p.name.padEnd(wide)} ${p.shape || `${p.width}x${p.height}`}${p.upright ? `, or ${p.upright} where it is not wider than high` : ""}${limits ? `, at most ${limits}` : ""}${p.over ? `, cut to ${p.seconds} s when over ${p.over} s` : ""}${p.recommended ? `, ${p.recommended} s recommended` : ""}`);
     }
     const behind = d.pad === "blur" ? "a blurred copy" : d.pad === "brand" ? "the brand's background" : d.pad;
-    lines.push(`  mode ${d.mode}, padded shots on ${behind}, loudness ${d.lufs} LUFS${d.seconds ? `, at most ${d.seconds} s` : ""}${d.trim ? "" : ", no cutting to length"}`);
+    lines.push(`  mode ${d.mode}, padded shots on ${behind}, loudness ${d.lufs} LUFS${d.soundTracks ? `, sound track${d.soundTracks.length > 1 ? "s" : ""} ${inWords(d.soundTracks)}` : ""}${d.seconds ? `, at most ${d.seconds} s` : ""}${d.trim ? "" : ", no cutting to length"}`);
     if (d.from !== undefined) lines.push(`  ${d.to === null ? `the part from ${timeWords(d.from)} on` : partWords(d)}`);
     if (d.focus) lines.push(`  focus on ${d.focus.map((p) => `${p.x}, ${p.y} from ${p.at} s`).join("; ")}, ${typeof d.close === "number" ? `${d.close} lines high` : d.close}, ${d.steady} s steady`);
   }
