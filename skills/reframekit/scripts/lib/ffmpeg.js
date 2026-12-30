@@ -892,6 +892,34 @@ async function measureLength(info, name = info.file, { last = false } = {}) {
   return { ...info, origin, duration: Math.max(0, end - origin), unstated: false, measured: true, video, audio };
 }
 
+// The last picture of a video, out of its packets in the file's order: take() gets each
+// one's second and how long it lasts, `at` is the second the last one shown comes at, and
+// end() the one it goes at, `step` after it where the file does not say. An MP4 or a MOV
+// (`info`) says of a packet how long it is until the next one is decoded. That is how long
+// its picture is shown only where they are stored in the order they are shown in: of a
+// recording that ffmpeg left the repeated frames out of, the last picture can be followed
+// by one shown before it, and seconds stand beside it that are no time of its own. The
+// file's last packet alone has its own length there, and the last picture stands no longer.
+function lastPicture(info) {
+  const gaps = /\bmov\b/.test(info.demuxer);
+  let at = -Infinity;
+  let own = 0;
+  let tail = 0;
+  return {
+    take(t, lasts) {
+      tail = lasts;
+      if (t > at) [at, own] = [t, lasts];
+    },
+    get at() {
+      return at;
+    },
+    end(step) {
+      const stands = gaps && tail > 0 ? Math.min(own, tail) : own;
+      return at + (stands > 0 ? stands : step);
+    },
+  };
+}
+
 // The same of an MP4 or a MOV whose frames go on past the length it states for its
 // picture. That is how long they take to decode, which is less than they are shown
 // for where they stand for uneven times and are stored out of their order, as
@@ -907,17 +935,17 @@ async function framesPast(info, name = info.file, to = null) {
   const starts = v.startTime - (Number.isFinite(info.origin) ? info.origin : 0);
   const stated = starts + v.duration;
   if (to !== null && to <= stated) return info;
-  let last = -Infinity;
+  const last = lastPicture(info);
   try {
     await packetsFrom(info, [v.index], { begin: stated - 1, what: `Looking for the last frame of ${name}` }, (_, at, lasts, hidden) => {
-      if (!hidden && at > last) last = at;
+      if (!hidden) last.take(at, lasts);
     });
   } catch (err) {
     if (err.stopped) throw err;
     return info;
   }
-  if (!(last > stated - 0.0005) || last > stated + STANDS_MOST) return info;
-  const ends = last + 1 / (v.fps > 0 ? v.fps : 30);
+  if (!(last.at > stated - 0.0005) || last.at > stated + STANDS_MOST) return info;
+  const ends = last.end(1 / (v.fps > 0 ? v.fps : 30));
   return { ...info, duration: Math.max(info.duration, ends), video: { ...v, duration: ends - starts } };
 }
 
@@ -1321,13 +1349,16 @@ async function mediaEnd(info, name, times) {
   // The end to a frame and a half, as a file's own length is held to.
   const near = 1.5 * Math.min(frame, 0.04);
   if (times && times[times.length - 1] + near >= to) return null;
-  let ends = -Infinity;
+  const picture = lastPicture(info);
+  let heard = -Infinity;
   let timeless = false;
   const maps = [info.video.index, ...(info.audio ? [info.audio.index] : [])];
   await packetsFrom(info, maps, { begin: last - SOUND_AHEAD, what: `Looking for where the picture and the sound of ${name} end` }, (stream, at, lasts) => {
     if (!Number.isFinite(at)) timeless = true;
-    else ends = Math.max(ends, at + (lasts > 0 ? lasts : stream ? 0 : frame));
+    else if (stream) heard = Math.max(heard, at + (lasts > 0 ? lasts : 0));
+    else picture.take(at, lasts);
   });
+  const ends = Math.max(heard, picture.end(frame));
   return timeless || ends === -Infinity || ends + near >= to ? null : ends;
 }
 

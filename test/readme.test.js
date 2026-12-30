@@ -413,6 +413,21 @@ test("a video whose frames go on past the length its file states for them is pla
   }
 });
 
+test("a GIF ends where its video does though a frame's time lies past that, as one that went wrong", { skip: process.platform === "win32" && "a script is no program there" }, () => {
+  // To this ffmpeg the packets of a file are not to be listed, so the video is as long
+  // as it states.
+  const film = goesOn(path.join(dir, "goes-wrong.mp4"));
+  const program = path.join(dir, "lists-nothing");
+  fs.writeFileSync(program, `#!/bin/sh\ncase "$*" in *framecrc*) exit 1 ;; esac\nexec "${process.env.FFMPEG_PATH || "ffmpeg"}" "$@"\n`, { mode: 0o755 });
+  const out = outDir("gif-goes-wrong");
+  const r = runParams({ video: film, for: "readme", json: true, out }, { env: { ...process.env, FFMPEG_PATH: program } });
+  assert.equal(r.status, 0, r.stderr);
+  const { gif, files } = JSON.parse(r.stdout);
+  assert.deepEqual([gif.lasts, gif.moments.at(-1)], [2.08, 2.04]);
+  assert.ok(files[0].seconds < 3.05, String(files[0].seconds));
+  assert.deepEqual([...new Set(numbersShown(path.join(out, "readme.gif"), 4))], range(0, 50));
+});
+
 test("--skip leaves out every frame of its stretch and no other, wherever the GIF's places fall", () => {
   for (const rate of [24, 30]) {
     const film = paintedVideo(path.join(dir, `skipped-${rate}.mp4`), { rate: String(rate), n: 5 * rate, paint: numbered });

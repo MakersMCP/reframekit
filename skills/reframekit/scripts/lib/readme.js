@@ -446,7 +446,9 @@ async function makeGif({ video, options, info, stage, folder, dir, source, notes
   } else {
     const seconds = {};
     const told = info.part || info.last !== undefined ? info : { ...info, duration: till, last: data.lastFrameTime };
-    const frames = framesOf({ info: told, name, picture, times, work, ends, till, passed: gone, seconds });
+    // A frame past the end is one whose time went wrong.
+    const until = ends || (data.lastFrameTime > till ? { end: till } : null);
+    const frames = framesOf({ info: told, name, picture, times, work, ends: until, till, passed: gone, seconds });
     const made = await fitGif({ width: picture.w, height: picture.h, seconds: lasts, most, fastest: delay, frames, log });
     if (made.missed) throw new Error(`${name} makes no GIF of ${options.mb} MB: ${words.secs(lasts)} of it weigh more even at ${made.lowest.width}x${made.lowest.height} and ${rateText(made.lowest.delay)} frames a second. Give a shorter part with --from and --to, a smaller part of its picture with --area, or a larger --mb`);
     fs.writeFileSync(path.join(wayIn(work), GIF), gifFile(made), NEW);
