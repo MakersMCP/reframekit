@@ -154,6 +154,14 @@ test("each of several tracks is read from an input of its own, and one track fro
   assert.deepEqual(read(probe(video, video, null, false, [1])), [1, ["0:2"]]);
 });
 
+test("the files' sound is written by the coder ffmpeg took before 9.1, whose own can code one frame for ever where a voice begins after silence", () => {
+  const r = runParams({ video: two("coder.mp4", { begins: 1 }), for: "180x180", out: outDir("sounds-coder") }, { env: { ...process.env, REFRAMEKIT_DEBUG: "1" } });
+  assert.equal(r.status, 0, r.stderr);
+  const written = r.stderr.split("\n").filter((line) => line.includes(" -c:a aac "));
+  assert.ok(written.length > 0, r.stderr.slice(0, 2000));
+  for (const line of written) assert.ok(line.includes(" -c:a aac -aac_coder twoloop -b:a "), line);
+});
+
 test("a meter that fails takes the loudness out of the note and stops no run", { skip: process.platform === "win32" ? "a shell script stands in for ffmpeg" : false }, () => {
   const real = String(spawnSync("sh", ["-c", "command -v ffmpeg"]).stdout).trim();
   const stand = path.join(dir, "no-meter.sh");

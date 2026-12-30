@@ -796,11 +796,15 @@ const COMMON = ["-color_range", "tv", "-colorspace", "bt709", "-color_primaries"
 //
 // A video without sound has none in its files, but for a place that refuses
 // such a video (`needsSound`), whose file gets a silent track.
+//
+// The coder of ffmpeg's AAC encoder is named. The one ffmpeg 9.1 takes by itself codes
+// one frame for ever where a sound begins behind silence (its issue 25580), as a voice
+// or a click does. ffmpeg 5 to 9.0 take this one by themselves.
 async function encodeSound(job, ctx) {
   const { info, work, log, lufs } = ctx;
   const file = `sound-${job.id}.m4a`;
   const end = job.trim ? job.trim.end : info.duration;
-  const encoded = ["-map", "[a]", "-c:a", "aac", "-b:a", String(job.audioBitrate), "-ar", "48000", "-ac", "2", "-movflags", "+faststart+negative_cts_offsets", "-use_editlist", "0", "-t", end.toFixed(4), "-y"];
+  const encoded = ["-map", "[a]", "-c:a", "aac", "-aac_coder", "twoloop", "-b:a", String(job.audioBitrate), "-ar", "48000", "-ac", "2", "-movflags", "+faststart+negative_cts_offsets", "-use_editlist", "0", "-t", end.toFixed(4), "-y"];
   if (!info.audio) {
     if (!job.needsSound) return null;
     await mustRun(["-nostats", "-loglevel", "error", "-filter_complex", silentGraph(end), ...encoded, file], `Making the silent track of ${job.file}`, { cwd: work, wrote: path.join(work, file) });
