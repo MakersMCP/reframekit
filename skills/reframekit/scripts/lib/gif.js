@@ -30,6 +30,28 @@ function labOf(r, g, b, into, at) {
 }
 const TINT = 1.5;
 
+// ─── signals ───────────────────────────────────────────────────────────────
+
+// The colors of a busy recording take a second or more to choose, and one large
+// picture full of detail about as long to draw. A program that is told to stop has to
+// hear it meanwhile, or it is killed before it has cleaned up. So the long loops let a
+// signal in every 20 ms: each asks due() before a color or a pixel, or before `many` of
+// them, and awaits now() where it says so.
+const breathe = {
+  asked: 0,
+  since: 0,
+  due(many = 1) {
+    this.asked += many;
+    if (this.asked < 128) return false;
+    this.asked = 0;
+    return performance.now() - this.since >= 20;
+  },
+  async now() {
+    await new Promise((resolve) => setImmediate(resolve));
+    this.since = performance.now();
+  },
+};
+
 // ─── flat ground ───────────────────────────────────────────────────────────
 
 // The box reaches BOX pixels to each side. Ground is flat where green varies
@@ -59,7 +81,7 @@ class Ground {
     this.square = new Int32Array(width);
   }
 
-  next(frame) {
+  async next(frame) {
     const { width: W, height: H, from, to } = this;
     const row = 3 * W;
     const before = this.raw;
@@ -105,7 +127,7 @@ class Ground {
         a = Math.min(a, from[end]);
         z = Math.max(z, to[end]);
       }
-      this.settle(y, end, Math.max(0, a - BOX), Math.min(W, z + BOX));
+      await this.settle(y, end, Math.max(0, a - BOX), Math.min(W, z + BOX));
       y = end;
     }
     return this;
@@ -146,72 +168,81 @@ class Ground {
   }
 
   // The rows `top` to `end`, whose boxes lie within the columns `left` to `right`.
-  settle(top, end, left, right) {
-    const { width: W, height: H, raw: f, t, flat, from, to, sum, square } = this;
-    const add = (y, sign) => {
-      const base = 3 * W * y;
-      for (let x = left, i = base + 3 * left, k = 3 * left; x < right; x++, i += 3, k += 3) {
-        const g = f[i + 1];
-        sum[k] += sign * f[i];
-        sum[k + 1] += sign * g;
-        sum[k + 2] += sign * f[i + 2];
-        square[x] += sign * g * g;
-      }
-    };
+  async settle(top, end, left, right) {
+    const { height: H, from, to, sum, square } = this;
     sum.fill(0, 3 * left, 3 * right);
     square.fill(0, left, right);
     let a = Math.max(0, top - BOX);
     let z = a - 1;
     for (let y = top; y < end; y++) {
+      if (breathe.due(to[y] - from[y])) await breathe.now();
       const high = Math.min(H - 1, y + BOX);
-      while (z < high) add(++z, 1);
+      while (z < high) this.count(++z, 1, left, right);
       const low = Math.max(0, y - BOX);
-      while (a < low) add(a++, -1);
-      const [x0, x1] = [from[y], to[y]];
-      let r = 0;
-      let g = 0;
-      let b = 0;
-      let e = 0;
-      let wide = 0;
-      for (let x = Math.max(0, x0 - BOX); x < Math.min(W, x0 + BOX); x++) {
-        r += sum[3 * x];
-        g += sum[3 * x + 1];
-        b += sum[3 * x + 2];
-        e += square[x];
+      while (a < low) this.count(a++, -1, left, right);
+      this.row(y, z - a + 1);
+    }
+  }
+
+  // Takes a row into the sums of the columns, or out of them.
+  count(y, sign, left, right) {
+    const { width: W, raw: f, sum, square } = this;
+    const base = 3 * W * y;
+    for (let x = left, i = base + 3 * left, k = 3 * left; x < right; x++, i += 3, k += 3) {
+      const g = f[i + 1];
+      sum[k] += sign * f[i];
+      sum[k + 1] += sign * g;
+      sum[k + 2] += sign * f[i + 2];
+      square[x] += sign * g * g;
+    }
+  }
+
+  // One row, by the sums of the `tall` rows round it.
+  row(y, tall) {
+    const { width: W, raw: f, t, flat, from, to, sum, square } = this;
+    const [x0, x1] = [from[y], to[y]];
+    let r = 0;
+    let g = 0;
+    let b = 0;
+    let e = 0;
+    let wide = 0;
+    for (let x = Math.max(0, x0 - BOX); x < Math.min(W, x0 + BOX); x++) {
+      r += sum[3 * x];
+      g += sum[3 * x + 1];
+      b += sum[3 * x + 2];
+      e += square[x];
+      wide++;
+    }
+    for (let x = x0, p = W * y + x0, i = 3 * p; x < x1; x++, p++, i += 3) {
+      const into = x + BOX;
+      const out = x - BOX - 1;
+      if (into < W) {
+        r += sum[3 * into];
+        g += sum[3 * into + 1];
+        b += sum[3 * into + 2];
+        e += square[into];
         wide++;
       }
-      const tall = z - a + 1;
-      for (let x = x0, p = W * y + x0, i = 3 * p; x < x1; x++, p++, i += 3) {
-        const into = x + BOX;
-        const out = x - BOX - 1;
-        if (into < W) {
-          r += sum[3 * into];
-          g += sum[3 * into + 1];
-          b += sum[3 * into + 2];
-          e += square[into];
-          wide++;
-        }
-        if (out >= 0 && x > x0) {
-          r -= sum[3 * out];
-          g -= sum[3 * out + 1];
-          b -= sum[3 * out + 2];
-          e -= square[out];
-          wide--;
-        }
-        const n = wide * tall;
-        const near = NOISE * n;
-        const dr = f[i] * n - r;
-        const dg = f[i + 1] * n - g;
-        const db = f[i + 2] * n - b;
-        if (dg <= near && dg >= -near && dr <= near && dr >= -near && db <= near + n && db >= -near - n && e * n - g * g <= VARIANCE * n * n) {
-          t[i] = (r / n + 0.5) | 0;
-          t[i + 1] = (g / n + 0.5) | 0;
-          t[i + 2] = (b / n + 0.5) | 0;
-          flat[p] = 1;
-        } else {
-          this.even(x, y, i);
-          flat[p] = 0;
-        }
+      if (out >= 0 && x > x0) {
+        r -= sum[3 * out];
+        g -= sum[3 * out + 1];
+        b -= sum[3 * out + 2];
+        e -= square[out];
+        wide--;
+      }
+      const n = wide * tall;
+      const near = NOISE * n;
+      const dr = f[i] * n - r;
+      const dg = f[i + 1] * n - g;
+      const db = f[i + 2] * n - b;
+      if (dg <= near && dg >= -near && dr <= near && dr >= -near && db <= near + n && db >= -near - n && e * n - g * g <= VARIANCE * n * n) {
+        t[i] = (r / n + 0.5) | 0;
+        t[i + 1] = (g / n + 0.5) | 0;
+        t[i + 2] = (b / n + 0.5) | 0;
+        flat[p] = 1;
+      } else {
+        this.even(x, y, i);
+        flat[p] = 0;
       }
     }
   }
@@ -233,9 +264,9 @@ class Survey {
     this.frames = 0;
   }
 
-  next(frame) {
+  async next(frame) {
     const { ground, flat: onFlat, edge: onEdge, seen } = this;
-    ground.next(frame);
+    await ground.next(frame);
     const { t, flat, width: W, height: H } = ground;
     for (let p = (3 * this.frames++) % EVERY; p < W * H; p += EVERY) {
       const c = (t[3 * p] << 16) | (t[3 * p + 1] << 8) | t[3 * p + 2];
@@ -250,7 +281,7 @@ class Survey {
   // First the shades of flat ground, each next one where the most is still
   // furthest off, up to 3 fifths of the table; the letters and edges share the
   // rest, by median cut and then by k-means.
-  table(most, flats = this) {
+  async table(most, flats = this) {
     const { flat: onFlat, edge: onEdge, seen } = this;
     const { pixels } = flats;
     const shades = flats.seen.filter((c) => flats.flat[c] >= pixels * GROUND_LEAST).map((c) => ({ c, n: flats.flat[c] })).sort((a, b) => b.n - a.n).slice(0, 6000);
@@ -277,6 +308,7 @@ class Survey {
     // The rest by 6 bits a channel, each cell with the mean of its colors.
     const cells = new Map();
     for (const c of seen) {
+      if (breathe.due()) await breathe.now();
       const n = onEdge[c] + onFlat[c];
       const [r, g, b] = [c >> 16, (c >> 8) & 255, c & 255];
       const k = ((r >> 2) << 12) | ((g >> 2) << 6) | (b >> 2);
@@ -289,15 +321,18 @@ class Survey {
     }
     const loose = [];
     for (const e of cells.values()) {
+      if (breathe.due()) await breathe.now();
       const [r, g, b] = [e.r / e.n, e.g / e.n, e.b / e.n];
       let near = Infinity;
       for (const o of fixed) near = Math.min(near, apart(r, g, b, o[0], o[1], o[2]));
       if (near > 9) loose.push({ w: Math.sqrt(e.n) * Math.min(1, near / 100), r, g, b });
     }
-    const table = [...fixed, ...spread(loose, most - fixed.length).map((q) => q.map((v) => Math.max(0, Math.min(255, Math.round(v)))))];
+    const others = await spread(loose, most - fixed.length);
+    const table = [...fixed, ...others.map((q) => q.map((v) => Math.max(0, Math.min(255, Math.round(v)))))];
     // Those used most stand first: a picture of few colors takes shorter codes.
     const used = new Float64Array(table.length);
     for (const c of seen) {
+      if (breathe.due()) await breathe.now();
       const n = onEdge[c] + onFlat[c];
       if (n < 3) continue;
       const [r, g, b] = [c >> 16, (c >> 8) & 255, c & 255];
@@ -319,7 +354,7 @@ const GROUND_NEAR = 0.25;
 const GROUND_GAIN = 0.002;
 
 // `room` colors for the cells of `list`, each { w, r, g, b }.
-function spread(list, room) {
+async function spread(list, room) {
   const box = (cells) => {
     let [w, r, g, b] = [0, 0, 0, 0];
     for (const c of cells) {
@@ -344,6 +379,7 @@ function spread(list, room) {
     for (let i = 1; i < boxes.length; i++) if (boxes[i].spread > boxes[k].spread) k = i;
     const top = boxes[k];
     if (!(top.spread > 0) || top.cells.length < 2) break;
+    if (breathe.due(top.cells.length)) await breathe.now();
     const mean = top[top.axis];
     const low = top.cells.filter((c) => c[top.axis] <= mean);
     const high = top.cells.filter((c) => c[top.axis] > mean);
@@ -358,6 +394,7 @@ function spread(list, room) {
   for (let round = 0; round < 5; round++) {
     const sums = colors.map(() => [0, 0, 0, 0]);
     for (const c of list) {
+      if (breathe.due()) await breathe.now();
       let best = 0;
       let least = Infinity;
       for (let k = 0; k < colors.length; k++) {
@@ -569,7 +606,7 @@ class Coder {
   }
 
   // `ground` holds the frame, and `then` is the frame after it, or null.
-  add(ground, then = null) {
+  async add(ground, then = null) {
     const { width: W, height: H, shown, held, last, good, want, room, allow, loose, R, G, B } = this;
     const { t, flat, from, to } = ground;
     const n = this.frame++;
@@ -588,6 +625,7 @@ class Coder {
     for (let y = 0; y < H; y++) {
       const [a, z] = [from[y], to[y]];
       if (a >= z) continue;
+      if (breathe.due(z - a)) await breathe.now();
       for (let tile = Math.floor(a / TILE); tile * TILE < z; tile++) {
         const k = y * this.tiles + tile;
         if (this.moved[k] !== n) this.due[n % RESTS].push(k);
@@ -695,6 +733,7 @@ class Coder {
     // What a move left behind on ground that rests is made right.
     for (const k of due) {
       if (this.moved[k] !== n - RESTS) continue;
+      if (breathe.due(TILE)) await breathe.now();
       const y = Math.floor(k / this.tiles);
       const a = (k % this.tiles) * TILE;
       for (let x = a, p = W * y + a, i = 3 * p; x < Math.min(W, a + TILE); x++, p++, i += 3) {
@@ -719,7 +758,7 @@ class Coder {
       }
     }
     const box = this.now(n, n === 0 || then === null);
-    return box && this.picture(ground, box, n);
+    return box && this.picture(ground, box);
   }
 
   // The part drawn now: what shows, and with it what lies in the same box. Small
@@ -779,30 +818,42 @@ class Coder {
   }
 
   // The part of the frame that changed, as GIF has it.
-  picture({ t }, [x0, y0, x1, y1], n) {
-    const { width: W, shown, want, room, R, G, B, box } = this;
+  async picture({ t }, [x0, y0, x1, y1]) {
+    const { width: W, box } = this;
     const [w, h] = [x1 - x0 + 1, y1 - y0 + 1];
     let top = 0;
-    for (let y = 0, q = 0; y < h; y++) {
-      const p = W * (y0 + y) + x0;
-      box.want.set(want.subarray(p, p + w), q);
-      box.shown.set(shown.subarray(p, p + w), q);
-      box.t.set(t.subarray(3 * p, 3 * (p + w)), 3 * q);
-      for (let x = 0; x < w; x++, q++) {
-        const k = want[p + x];
-        if (!k) continue;
-        if (k > top) top = k;
-        const most = room[p + x];
-        box.room[q] = most;
-        const i = 3 * q;
-        box.reach[q] = most < 0 ? -1 : Math.sqrt(most) + Math.sqrt(apart(box.t[i], box.t[i + 1], box.t[i + 2], R[k], G[k], B[k])) + 1e-3;
-      }
-      want.fill(0, p, p + w);
-    }
+    for (let y = 0; y < h; y++) top = Math.max(top, this.takeRow(t, W * (y0 + y) + x0, w * y, w));
     const bits = Math.max(2, 32 - Math.clz32(top));
-    const data = this.words.of(w * h, bits, box, this);
-    for (let y = 0, q = 0; y < h; y++) for (let x = 0, p = W * (y0 + y) + x0; x < w; x++, p++, q++) if (box.took[q] !== CLEAR) shown[p] = box.took[q];
+    const data = await this.words.of(w * h, bits, box, this);
+    for (let y = 0; y < h; y++) this.showRow(W * (y0 + y) + x0, w * y, w);
     return { x: x0, y: y0, width: w, height: h, bits, data };
+  }
+
+  // Hands `w` pixels from `p` on to the box the words are made of, at `q` there, and
+  // answers the highest color among them.
+  takeRow(t, p, q, w) {
+    const { shown, want, room, R, G, B, box } = this;
+    box.want.set(want.subarray(p, p + w), q);
+    box.shown.set(shown.subarray(p, p + w), q);
+    box.t.set(t.subarray(3 * p, 3 * (p + w)), 3 * q);
+    let top = 0;
+    for (let x = 0; x < w; x++, q++) {
+      const k = want[p + x];
+      if (!k) continue;
+      if (k > top) top = k;
+      const most = room[p + x];
+      box.room[q] = most;
+      const i = 3 * q;
+      box.reach[q] = most < 0 ? -1 : Math.sqrt(most) + Math.sqrt(apart(box.t[i], box.t[i + 1], box.t[i + 2], R[k], G[k], B[k])) + 1e-3;
+    }
+    want.fill(0, p, p + w);
+    return top;
+  }
+
+  // What the words drew of those.
+  showRow(p, q, w) {
+    const { shown, box } = this;
+    for (let x = 0; x < w; x++, p++, q++) if (box.took[q] !== CLEAR) shown[p] = box.took[q];
   }
 }
 // A shade is mixed where the nearest color is this far off, squared, and out of
@@ -842,7 +893,7 @@ class Words {
     this.out = Buffer.allocUnsafe(1 << 16);
   }
 
-  of(count, bits, { want, shown, room, reach, t, took }, { R, G, B, between, nearBy, nearCount }) {
+  async of(count, bits, { want, shown, room, reach, t, took }, { R, G, B, between, nearBy, nearCount }) {
     const { child, first, next, ways, value, parent, wayNode, wayOf, nodes, places } = this;
     const clear = 1 << bits;
     const end = clear + 1;
@@ -957,6 +1008,7 @@ class Words {
       return far;
     };
     for (let at = 0; at < count; ) {
+      if (breathe.due()) await breathe.now();
       let long = longest(at, TRIES, true);
       let code = node;
       if (long > 1 && long < SHORT && at + long < count) {

@@ -214,13 +214,13 @@ function fastestOf(v, fps) {
 
 // Hands raw frames of `size` bytes from a program's output on, one after
 // another: take(frame) gets a buffer of `held` that go round, and answers false
-// once it needs no more. `failed` is what it threw, as an error thrown in the
-// pipe's own event would end the process.
+// once it needs no more. What it answers is waited for, as one frame can take long
+// to draw. `failed` is what it threw, which the run it reads from does not tell.
 function framed(size, held, take) {
   const ring = Array.from({ length: held }, () => Buffer.allocUnsafe(size));
-  const got = { have: 0, failed: null, onStdout: null };
+  const got = { have: 0, failed: null, onChunk: null };
   let at = 0;
-  got.onStdout = (chunk) => {
+  got.onChunk = async (chunk) => {
     for (let o = 0; o < chunk.length; ) {
       const some = Math.min(size - got.have, chunk.length - o);
       chunk.copy(ring[at], got.have, o, o + some);
@@ -229,7 +229,7 @@ function framed(size, held, take) {
       if (got.have < size) return true;
       got.have = 0;
       try {
-        const said = take(ring[at]);
+        const said = await take(ring[at]);
         // One nobody keeps gives its buffer to the next.
         if (said !== null) at = (at + 1) % held;
         if (said === false) return false;
@@ -268,16 +268,16 @@ function framesOf({ info, name, picture, times, work, ends, till, passed, second
     const own = (seconds[delay] = seconds[delay] || []);
     let n = 0;
     let kept = 0;
-    const got = framed(3 * width * height, 3, (frame) => {
+    const got = framed(3 * width * height, 3, async (frame) => {
       const at = backAt(ctx.info, moment(n++).at);
       // To the thousandth, as the stretches passed over are given.
       const t = r3(at < till - 1e-6 ? at : last);
       if (passed.some((p) => t >= p.from - 1e-6 && t < p.to - 1e-6)) return null;
       own[kept++] = t;
-      return each(frame) !== false;
+      return (await each(frame)) !== false;
     });
     const what = `Reading the frames of ${name}`;
-    await mustRun(["-v", "error", ...openPicture(ctx.info), "-an", "-sn", "-dn", "-filter_complex", frameGraph({ width, height, trim, fps, hold: 0 }, ctx), "-map", "[v]", "-f", "rawvideo", "pipe:1"], what, { cwd: work, onStdout: got.onStdout });
+    await mustRun(["-v", "error", ...openPicture(ctx.info), "-an", "-sn", "-dn", "-filter_complex", frameGraph({ width, height, trim, fps, hold: 0 }, ctx), "-map", "[v]", "-f", "rawvideo", "pipe:1"], what, { cwd: work, onChunk: got.onChunk });
     done(got, what);
     if (!kept) throw new Error(`${what} failed: there is no picture in the part`);
   };
@@ -295,7 +295,7 @@ async function picturesOf(places, { w, h, delay, work }) {
     return n++ < last;
   });
   const what = `Reading ${GIF} back`;
-  await mustRun(["-v", "error", "-i", GIF, "-vf", `fps=100/${delay}:start_time=0,scale=${w}:${h}:flags=area+accurate_rnd+full_chroma_int,format=rgb24`, "-f", "rawvideo", "pipe:1"], what, { cwd: work, onStdout: got.onStdout });
+  await mustRun(["-v", "error", "-i", GIF, "-vf", `fps=100/${delay}:start_time=0,scale=${w}:${h}:flags=area+accurate_rnd+full_chroma_int,format=rgb24`, "-f", "rawvideo", "pipe:1"], what, { cwd: work, onChunk: got.onChunk });
   done(got, what);
   return out;
 }

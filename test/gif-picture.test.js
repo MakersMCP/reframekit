@@ -8,6 +8,7 @@ const assert = require("node:assert/strict");
 const path = require("node:path");
 const { dir, paintedVideo } = require("./helpers");
 const { made, refused, shownBy, drawn, awayFrom } = require("./gifs");
+const { run } = require("../skills/reframekit/scripts/lib/ffmpeg");
 const { gifInfo } = require("../skills/reframekit/scripts/lib/gifsize");
 const { Ground, Survey, Coder } = require("../skills/reframekit/scripts/lib/gif");
 
@@ -113,7 +114,7 @@ test("a first drawing at the smallest step there is refuses nothing: one that le
 // Whole numbers under n, the same each time.
 const dice = (seed) => (n) => ((seed = Math.imul(seed, 1103515245) + 12345) >>> 16) % n;
 
-test("the few dark pixels of letters keep a dark color in a recording whose ground goes through thousands", () => {
+test("the few dark pixels of letters keep a dark color in a recording whose ground goes through thousands", async () => {
   const [w, h] = [640, 360];
   const survey = new Survey(w, h);
   const any = dice(3);
@@ -128,10 +129,29 @@ test("the few dark pixels of letters keep a dark color in a recording whose grou
       const at = 3 * ((100 + any(12)) * w + 100 + any(200));
       for (let c = 0; c < 3; c++) px[at + c] = any(40);
     }
-    survey.next(px);
+    await survey.next(px);
   }
-  const off = Math.min(...survey.table(255).slice(1).map((q) => Math.max(...q.map((v) => Math.abs(v - 20)))));
+  const off = Math.min(...(await survey.table(255)).slice(1).map((q) => Math.max(...q.map((v) => Math.abs(v - 20)))));
   assert.ok(off <= 20, `the darkest of the ground is ${off} off the letters`);
+});
+
+test("a picture that takes its time to draw is waited for, though the program that read it has ended, and one that needs no more ends it", async () => {
+  // Node in ffmpeg's place writes three chunks and ends.
+  const writes = 'for (const c of "abc") process.stdout.write(c.repeat(40000));';
+  let at = 0;
+  let got = "";
+  const whole = await run(["-e", writes], { tool: process.execPath, onChunk: async (chunk) => {
+    assert.equal(at++, 0, "two at a time");
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    got += chunk;
+    at--;
+  } });
+  assert.deepEqual([whole.code, whole.enough, at], [0, undefined, 0]);
+  assert.ok(got === "a".repeat(40000) + "b".repeat(40000) + "c".repeat(40000), `${got.length} characters`);
+  const start = Date.now();
+  const some = await run(["-e", `${writes} setTimeout(() => {}, 60_000);`], { tool: process.execPath, onChunk: async () => false });
+  assert.deepEqual([some.code, some.enough], [0, true]);
+  assert.ok(Date.now() - start < 30_000, `${Date.now() - start} ms`);
 });
 
 // The pixels in one picture's codes, read by what GIF says of them alone: a
@@ -163,7 +183,7 @@ function readCodes(data, bits, count) {
   }
 }
 
-test("the codes of every picture end as GIF has it, also where the last one makes them a bit longer", () => {
+test("the codes of every picture end as GIF has it, also where the last one makes them a bit longer", async () => {
   const any = dice(9);
   const [w, h, colors] = [43, 13, 30];
   const table = [[0, 0, 0], ...Array.from({ length: colors }, () => [any(256), any(256), any(256)])];
@@ -173,8 +193,8 @@ test("the codes of every picture end as GIF has it, also where the last one make
   let count = 0;
   for (let k = 0, frame = make(0); k < 600; k++) {
     const then = make(k + 1);
-    ground.next(frame);
-    const image = coder.add(ground, then);
+    await ground.next(frame);
+    const image = await coder.add(ground, then);
     frame = then;
     if (!image) continue;
     count++;

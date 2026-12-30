@@ -16,6 +16,7 @@ const { keepGiven, forgetGiven } = require("./given");
 const { cut } = require("./params");
 const { escaped, terminal } = require("./text");
 const { findProgram } = require("./program");
+const { chunksOf } = require("./chunks");
 // Which ffmpeg and ffprobe a run starts (FFMPEG_PATH, FFPROBE_PATH, the
 // LAUNCH_FILM_ names, PATH), found and asked their versions before any
 // work, and what a run says of one it cannot start. ASK is the longest a
@@ -375,12 +376,13 @@ const START_MOST = 258;
 // text. `onLine` gets every stderr line; `onStdout` gets stdout as it
 // comes, for a stream of raw frames, and answers false once it needs no more,
 // which ends the run at once and well (`enough`): nobody reads that pipe any
-// longer, and ffmpeg would wait on it. `held` is a file held open that it
-// reads (media.js hold()). A run that is not done after `timeout`
-// milliseconds is killed. In a run's hidden folder ffmpeg starts in the very
-// folder the run made, or not at all (folder.js wayIn()), as it writes over
-// what has the names it is given.
-function run(args, { cwd, timeout = 0, onLine, onStdout, collect = false, keep = 200_000, tool = ffmpegPath(), held = null } = {}) {
+// longer, and ffmpeg would wait on it. `onChunk` is the same for one that takes
+// its time: what it answers is waited for, and ffmpeg waits with it, so that a
+// signal is heard meanwhile. `held` is a file held open that it reads (media.js
+// hold()). A run that is not done after `timeout` milliseconds is killed. In a
+// run's hidden folder ffmpeg starts in the very folder the run made, or not at
+// all (folder.js wayIn()), as it writes over what has the names it is given.
+function run(args, { cwd, timeout = 0, onLine, onStdout, onChunk, collect = false, keep = 200_000, tool = ffmpegPath(), held = null } = {}) {
   return new Promise((resolve, reject) => {
     let child;
     let timer = null;
@@ -419,12 +421,18 @@ function run(args, { cwd, timeout = 0, onLine, onStdout, collect = false, keep =
     let stderr = "";
     let partial = "";
     let enough = false;
-    child.stdout.on("data", (chunk) => {
+    const stop = () => {
+      enough = true;
+      kill(child);
+    };
+    const take = async () => {
+      for await (const chunk of chunksOf(child.stdout)) if ((await onChunk(chunk)) === false) return stop();
+    };
+    // The pipe's own error says no more than the run's end does.
+    const taken = onChunk && take().catch(() => {});
+    if (!onChunk) child.stdout.on("data", (chunk) => {
       if (enough) return;
-      if (onStdout && onStdout(chunk) === false) {
-        enough = true;
-        kill(child);
-      }
+      if (onStdout && onStdout(chunk) === false) stop();
       if (collect) out.push(chunk);
     });
     child.stderr.on("data", (chunk) => {
@@ -444,9 +452,14 @@ function run(args, { cwd, timeout = 0, onLine, onStdout, collect = false, keep =
       running.delete(child);
       if (timer) clearTimeout(timer);
       if (onLine && partial) onLine(partial);
-      if (enough) return resolve({ code: 0, signal: null, enough, stdout: collect ? Buffer.concat(out) : null, stderr });
-      if (signal ? stops(signal) : code !== 0) signaled = Date.now();
-      resolve({ code: signal ? -1 : code, signal, stdout: collect ? Buffer.concat(out) : null, stderr });
+      const over = () => {
+        if (enough) return resolve({ code: 0, signal: null, enough, stdout: collect ? Buffer.concat(out) : null, stderr });
+        if (signal ? stops(signal) : code !== 0) signaled = Date.now();
+        resolve({ code: signal ? -1 : code, signal, stdout: collect ? Buffer.concat(out) : null, stderr });
+      };
+      // The last chunks can still be with onChunk.
+      if (taken) taken.then(over);
+      else over();
     });
   });
 }

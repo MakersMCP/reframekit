@@ -30,13 +30,14 @@ const even = (x) => 2 * Math.round(x / 2);
 const widthOf = (width, own) => (width > own - 1 ? Math.round(own) : even(width));
 
 // The steps for a picture of this shape: [{ delay, most, least }], widths no
-// larger than its own, `fastest` the shortest a frame may stand.
+// larger than its own, `fastest` the shortest a frame may stand and `slowest` the
+// longest.
 const FASTEST = 4;
 const SLOWEST = 20;
-function stepsFor({ width, height, fastest = FASTEST }) {
+function stepsFor({ width, height, fastest = FASTEST, slowest = SLOWEST }) {
   const tall = height > 1.2 * width;
   const own = Math.min(width, (HIGHEST * width) / height, tall ? 640 : 1700);
-  const steps = (tall ? TALL : WIDE).filter(([delay]) => delay >= fastest).map(([delay, most, least]) => ({ delay, most: Math.min(own, most), least: Math.min(own, least) }));
+  const steps = (tall ? TALL : WIDE).filter(([delay]) => delay >= fastest && delay <= slowest).map(([delay, most, least]) => ({ delay, most: Math.min(own, most), least: Math.min(own, least) }));
   steps[0].most = own;
   return steps;
 }
@@ -154,7 +155,7 @@ class Purse {
 
 // What GIF writes round the bytes of a picture: its place, how long it stands,
 // and a byte before each 255.
-const around = (bytes) => 19 + Math.ceil(bytes / 255) + bytes;
+const around = (bytes) => 20 + Math.ceil(bytes / 255) + bytes;
 const HEAD = 13 + 768 + 19 + 1;
 
 // The part drawn once at a width and a rate: { images, bytes, lossy, whole,
@@ -170,9 +171,9 @@ async function draw({ frames, width, height, delay, table, lossy, purse = null, 
   let missed = false;
   let last = null;
   let told = 1;
-  const one = (frame, then) => {
-    ground.next(frame);
-    const image = coder.add(ground, then);
+  const one = async (frame, then) => {
+    await ground.next(frame);
+    const image = await coder.add(ground, then);
     let took = 0;
     if (image) {
       images.push({ from: n, until: n + 1, ...image });
@@ -187,12 +188,12 @@ async function draw({ frames, width, height, delay, table, lossy, purse = null, 
     missed = bytes > most || (!lowest && purse.done > 0.25 && purse.ends(MOST_LOSS) + HEAD > most);
     return !missed;
   };
-  await frames({ width, height, delay }, (frame) => {
-    const go = last ? one(last, frame) : true;
+  await frames({ width, height, delay }, async (frame) => {
+    const go = last ? await one(last, frame) : true;
     last = frame;
     return go;
   });
-  if (!missed) one(last, null);
+  if (!missed) await one(last, null);
   return { width, height, delay, images, bytes, list, frames: n, whole: purse ? purse.whole : 0, seen: purse ? purse.seen : 0, lossy: coder.lossy, missed };
 }
 
@@ -293,10 +294,12 @@ const COLORS = 255;
 
 // `frames({ width, height, delay }, each)` reads the part at that size, a frame
 // for every `delay` hundredths of a second, and gives each frame's red, green and
-// blue in a buffer of its own that stays as it is until two more have come; it
-// stops where `each` answers false.
-async function fitGif({ width, height, seconds, most, fastest = FASTEST, frames, log = () => {} }) {
-  const steps = stepsFor({ width, height, fastest });
+// blue in a buffer of its own that stays as it is until two more have come; it waits
+// for what `each` answers before it gives the next one, and stops where that is false.
+// Where nothing fits it answers `missed`, or, with `whole`, gives the smallest there
+// is, drawn to its end, and says so by `over`.
+async function fitGif({ width, height, seconds, most, fastest = FASTEST, slowest = SLOWEST, whole = false, frames, log = () => {} }) {
+  const steps = stepsFor({ width, height, fastest, slowest });
   const own = steps[0].most;
   const tall = height > 1.2 * width;
   const highOf = (w) => (w === width ? height : Math.max(2, even((w * height) / width)));
@@ -306,11 +309,11 @@ async function fitGif({ width, height, seconds, most, fastest = FASTEST, frames,
   log("Looking for its colors");
   const near = widthOf(tall ? own : Math.min(own, NEAR), own);
   let nearer = new Survey(near, highOf(near));
-  await frames({ width: near, height: highOf(near), delay: Math.max(20, Math.ceil((100 * seconds) / NEAR_FRAMES)) }, (frame) => {
-    nearer.next(frame);
+  await frames({ width: near, height: highOf(near), delay: Math.max(20, Math.ceil((100 * seconds) / NEAR_FRAMES)) }, async (frame) => {
+    await nearer.next(frame);
     return true;
   });
-  const first = nearer.table(COLORS);
+  const first = await nearer.table(COLORS);
 
   // The whole part small: the shades of its ground out of every frame, and what
   // each moment weighs out of every second one.
@@ -322,8 +325,8 @@ async function fitGif({ width, height, seconds, most, fastest = FASTEST, frames,
   let count = 0;
   const tried = await draw({
     frames: (size, take) =>
-      frames({ ...size, delay: fastest }, (frame) => {
-        all.next(frame);
+      frames({ ...size, delay: fastest }, async (frame) => {
+        await all.next(frame);
         return count++ % each ? true : take(Buffer.from(frame));
       }),
     width: small,
@@ -332,7 +335,7 @@ async function fitGif({ width, height, seconds, most, fastest = FASTEST, frames,
     table: first,
     lossy: USUAL,
   });
-  const table = nearer.table(COLORS, all);
+  const table = await nearer.table(COLORS, all);
   // A hundred megabytes each, which the drawings need no more.
   nearer = null;
   all = null;
@@ -340,13 +343,15 @@ async function fitGif({ width, height, seconds, most, fastest = FASTEST, frames,
   const search = new Search({ steps, most, room, unit: list.reduce((sum, [, b]) => sum + b, 0) / weighs(small, slow) });
 
   let best = null;
+  let over = null;
   for (let step; (step = search.next()); ) {
     const { width: wide, delay, lossy, guess, lowest, held } = step;
     const was = search.tries[search.tries.length - 1];
     log(`Drawing the GIF at ${wide}x${highOf(wide)}, ${rateText(delay)} frames a second${was ? `, as the one before ${was.over ? "came out too large" : "left room"}` : ""}`);
     const purse = new Purse({ room, guess, share: sharesOf(list), lossy, delay, held });
-    const made = await draw({ frames, width: wide, height: highOf(wide), delay, table, lossy, purse, most, lowest, log });
+    const made = await draw({ frames, width: wide, height: highOf(wide), delay, table, lossy, purse, most: whole && lowest ? Infinity : most, lowest, log });
     if (search.took({ bytes: made.bytes, whole: made.seen, missed: made.missed })) best = made;
+    else if (!made.missed && !(over && over.bytes < made.bytes)) over = made;
     // What this drawing showed: all it weighs, and where. The rest of one that was
     // given up lies as the drawing before it had it, and weighs as what came lately.
     const until = (made.frames * delay) / 100;
@@ -357,7 +362,8 @@ async function fitGif({ width, height, seconds, most, fastest = FASTEST, frames,
   }
   const { tries } = search;
   const { width: least, delay } = tries[tries.length - 1];
-  return best ? { ...best, table, tries, tried: { width: small, delay: slow, bytes: tried.bytes } } : { missed: true, tries, lowest: { width: least, height: highOf(least), delay } };
+  if (!best && !over) return { missed: true, tries, lowest: { width: least, height: highOf(least), delay } };
+  return { ...(best || over), over: !best, table, tries, tried: { width: small, delay: slow, bytes: tried.bytes } };
 }
 
 // ─── the file ──────────────────────────────────────────────────────────────
