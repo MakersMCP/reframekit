@@ -33,8 +33,9 @@ const HUE = 30;
 // each, sooner than a person presses the next time, or it has a step a second, as a
 // clock does: in the SPAN seconds before one and after it at least BEATS whole
 // seconds, and HITS of them with a step. What comes in its place is there within
-// COMES.
-const SOON = 0.3;
+// COMES. SOON is no longer than a figure rests between two presses when each has it
+// jump up or fade in.
+const SOON = 0.2;
 const SPAN = 5;
 const BEATS = 4;
 const HITS = 0.85;
@@ -94,10 +95,11 @@ class Changes {
     const round = Math.round(ROUND * fps);
     const span = Math.round(SPAN * fps);
     const soon = Math.floor(SOON * fps + 1e-6);
+    const rests = Math.round(RESTS * fps);
     // The copies of the seconds before one and after it, each with what changed in
     // it, by how much in every cell, and with what is new of that.
     const ring = Array.from({ length: 2 * span + 2 }, () => ({ copy: new Uint8Array(copy.length), by: new Uint8Array(cells), found: [], many: false, news: null }));
-    Object.assign(this, { fps, gw, gh, cells, round, span, soon, ring, firm: Uint8Array.from(copy), last: new Int32Array(copy.length), most: Math.max(MOST_CELLS, MOST * cells), inside: this.insideOf(gw, gh) });
+    Object.assign(this, { fps, gw, gh, cells, round, span, soon, rests, ring, firm: Uint8Array.from(copy), last: new Int32Array(copy.length), most: Math.max(MOST_CELLS, MOST * cells), inside: this.insideOf(gw, gh) });
   }
 
   insideOf(gw, gh) {
@@ -123,7 +125,7 @@ class Changes {
 
   take(copy, gw, gh, fps) {
     if (!this.steps.length) this.begin(copy, gw, gh, fps);
-    const { cells, round, span, firm, last, inside } = this;
+    const { cells, round, span, rests, firm, last, inside } = this;
     const k = this.steps.length;
     const here = this.at(k);
     here.copy.set(copy);
@@ -161,7 +163,6 @@ class Changes {
       last[i] = k;
     }
     this.steps.push({ energy, cols, rows, news: 0 });
-    const rests = Math.round(RESTS * fps);
     if (k >= rests) this.settle(k - rests, false);
     if (k >= span) this.steps[k - span].news = this.newsOf(k - span, Infinity);
   }
@@ -171,10 +172,11 @@ class Changes {
   settle(k, late) {
     const here = this.at(k);
     if (here.many || here.news) return;
-    const { cells, last } = this;
+    const { cells } = this;
     const at = new Map();
     for (const { i, by, far } of here.found) {
-      const news = Math.max(0, (!late && last[i] === k ? by : far) - CHANGED);
+      const least = i < cells ? CHANGED : COLOR;
+      const news = Math.max(0, (late || this.moves(k, i, least / 2) ? far : by) - least);
       for (const c of this.cellsOf(i)) {
         const one = at.get(c) || at.set(c, { by: 0, color: 0, news: 0 }).get(c);
         one.by = Math.max(one.by, by);
@@ -185,15 +187,20 @@ class Changes {
     here.news = at;
   }
 
+  // Whether a value goes on changing within RESTS after the copy, if only by more than
+  // `least`: at the rim of a wheel it can go back by a little less than a change.
+  moves(k, i, least) {
+    const value = this.at(k).copy[i];
+    for (let q = k + 1; q <= k + this.rests; q++) if (Math.abs(this.at(q).copy[i] - value) > least) return true;
+    return false;
+  }
+
   // How much of it is no number that goes on. The recording ends before copy `end`.
   newsOf(k, end) {
     if (this.at(k).many) return Infinity;
     this.settle(k, true);
     const at = this.at(k).news;
-    return touching(at.keys(), this.gw).reduce((sum, group) => {
-      const news = group.reduce((all, c) => all + at.get(c).news, 0);
-      return news && !this.goesOn(k, group, at, end) ? sum + news : sum;
-    }, 0);
+    return touching(at.keys(), this.gw).reduce((sum, group) => this.leftOf(k, group, at, end).reduce((all, c) => all + at.get(c).news, sum), 0);
   }
 
   // Whether the cell changed in one of these copies, or a color over it.
@@ -202,16 +209,20 @@ class Changes {
     return false;
   }
 
-  // Whether the cells of a group are of a number that goes on by itself. What a
-  // person does again and again in one place, as with a button that counts, comes
-  // slower than one that runs, and is not as even as a clock.
-  goesOn(k, group, at, end) {
-    if (group.some((c) => at.get(c).color > HUE)) return false;
+  // The cells of a group with something new that are of no number that goes on by
+  // itself. What a person does again and again in one place, as with a button that
+  // counts, comes slower than one that runs, and is not as even as a clock.
+  leftOf(k, group, at, end) {
+    const fresh = group.filter((c) => at.get(c).news);
+    if (!fresh.length || group.some((c) => at.get(c).color > HUE)) return fresh;
     // As far as the screen is the same.
     let [from, to] = [Math.max(0, k - this.span - 1), Math.min(end, k + this.span + 1)];
     for (let q = k - 1; q > from; q--) if (this.at(q).many) from = q;
     for (let q = k + 1; q < to; q++) if (this.at(q).many) to = q;
-    return this.runs(k, group, at, from, to) || this.ticks(k, group, at, from, to);
+    if (this.ticks(k, group, at, from, to)) return [];
+    // One that runs does so in each part of it that is new: a wheel can turn right
+    // round a number, and a figure that jumps up comes to rest for a moment.
+    return touching(fresh, this.gw).filter((part) => !this.runs(k, part, at, from, to)).flat();
   }
 
   // The copies between `from` and `to` are those looked at.
