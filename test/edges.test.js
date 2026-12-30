@@ -11,7 +11,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const test = require("node:test");
 const { spawnSync } = require("node:child_process");
-const { fixture, ffmpeg, movingBox, probe, loudness, frameAt, cli, outDir, dir, knows, CLI, ENCODE, SOUND } = require("./helpers");
+const { fixture, ffmpeg, movingBox, probe, loudness, frameAt, describePicture, cli, outDir, dir, knows, CLI, ENCODE, SOUND } = require("./helpers");
 
 const make = (name, args) => fixture(name, { name: "x", make: (file) => ffmpeg([...args, file]) });
 const moving = (size = "640x360", d = 2, rate = 30) => ["-f", "lavfi", "-i", `color=c=0x203040:s=${size}:r=${rate}:d=${d}`, "-f", "lavfi", "-i", `color=c=white:s=40x40:r=${rate}:d=${d}`];
@@ -105,6 +105,25 @@ test("a phone video stored sideways is shown upright, and its files are stored u
   assert.ok(!tall.video.sideData.some((d) => Number(d.rotation)), "no rotation left in the file");
   const crop = JSON.parse(fs.readFileSync(path.join(out, "crop.json"), "utf8"));
   assert.equal(crop.shots[0].windows["9:16"].mode, "full");
+});
+
+test("a video that hides the edges of its picture, as an iPhone's Live Photo does, is counted on by what it shows, its size and a place a person gives on it", () => {
+  const file = path.join(dir, "live.mp4");
+  ffmpeg(["-f", "lavfi", "-i", "color=c=0x203040:s=640x480:r=30:d=1", "-vf", "drawbox=x=440:y=120:w=40:h=40:color=white:t=fill", ...ENCODE, file]);
+  // Its middle 560 by 420 is what it shows.
+  const box = Buffer.alloc(40);
+  box.writeUInt32BE(40, 0);
+  box.write("clap", 4, "latin1");
+  [560, 1, 420, 1, 0, 1, 0, 1].forEach((n, i) => box.writeInt32BE(n, 8 + 4 * i));
+  describePicture(file, box);
+  // ffmpeg cuts the rest off from 7.1 on; one before it knows of none.
+  const cuts = spawnSync("ffmpeg", ["-v", "error", "-i", file, "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "gray", "-"]).stdout.length === 560 * 420;
+  const [width, height, left, top] = cuts ? [560, 420, 400, 90] : [640, 480, 440, 120];
+  const { out, formats } = run(file, ["--for", "readme", "--area", `${left - 20},${top - 20} 80x80`], "live");
+  assert.deepEqual([formats.source.width, formats.source.height], [width, height]);
+  const gif = frameAt(path.join(out, "readme.gif"), 0);
+  const light = (x, y) => gif.at(Math.round((x * gif.width) / 80), Math.round((y * gif.height) / 80))[0] > 200;
+  assert.deepEqual([light(40, 40), light(12, 40), light(68, 40), light(40, 12), light(40, 68)], [true, false, false, false, false], "the white sign stands in the middle of the part asked for");
 });
 
 test("pixels that are not square are made square first", () => {

@@ -706,8 +706,11 @@ function probe(file, name = file, held = null, given = false, asked = null) {
     const rotation = Number.isFinite(sideRotation) ? sideRotation : Number((v.tags || {}).rotate) || 0;
     const [sn, sd] = String(v.sample_aspect_ratio || "1:1").split(":").map(Number);
     const sar = sn > 0 && sd > 0 ? sn / sd : 1;
-    const width = Number(v.width) || 0;
-    const height = Number(v.height) || 0;
+    // Without the edges the file hides, as an iPhone's Live Photo does: ffmpeg cuts them
+    // off by itself from 7.1 on, and its ffprobe names them from then on.
+    const { crop_left: left = 0, crop_right: right = 0, crop_top: top = 0, crop_bottom: bottom = 0 } = (v.side_data_list || []).find((side) => side.side_data_type === "Frame Cropping") || {};
+    const width = Math.max(0, (Number(v.width) || 0) - left - right);
+    const height = Math.max(0, (Number(v.height) || 0) - top - bottom);
     // Square pixels first, then the turn.
     let w = Math.round(width * sar);
     let h = height;

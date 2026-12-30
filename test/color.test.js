@@ -13,7 +13,7 @@ const { spawnSync } = require("node:child_process");
 const { probe: kitProbe } = require("../skills/reframekit/scripts/lib/ffmpeg");
 const { toPlain, tableOf, tableName } = require("../skills/reframekit/scripts/lib/hdr");
 const { drawLooks } = require("../skills/reframekit/scripts/lib/sheet");
-const { dir, frameAt, paintedVideo, windowFrames, cli, runParams, outDir } = require("./helpers");
+const { describePicture, dir, frameAt, paintedVideo, windowFrames, cli, runParams, outDir } = require("./helpers");
 
 const PATCHES = [[238, 238, 233], [255, 255, 255], [128, 128, 128], [0, 0, 0], [26, 107, 69], [200, 30, 30], [30, 60, 200], [240, 200, 20], [246, 245, 241], [255, 0, 255], [90, 140, 200], [60, 60, 70]];
 // What a Mac shows of an HDR video on an ordinary screen, measured with macOS
@@ -94,7 +94,8 @@ function patches(name, { width, height, matrix, full = false, hdr = null, primar
   const r = spawnSync("ffmpeg", ["-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", pixels, "-s", `${width}x${height}`, ...(range ? ["-color_range", range] : []), "-framerate", "30", "-i", "pipe:0", ...said, "-c:v", "ffv1", "-pix_fmt", pixels, file], { input: Buffer.concat(Array(9).fill(one)), maxBuffer: 1 << 26 });
   assert.equal(r.status, 0, String(r.stderr));
   const { video } = kitProbe(file);
-  assert.deepEqual([video.colorSpace, video.colorTransfer, video.colorPrimaries].map((s) => (/^(|unknown)$/.test(s) ? "" : s)), [space || "", transfer || "", named || ""], `${name} says what it should of its colors`);
+  const known = (word) => (word === undefined || word === "unknown" ? "" : word);
+  assert.deepEqual([video.colorSpace, video.colorTransfer, video.colorPrimaries].map(known), [space, transfer, named].map(known), `${name} says what it should of its colors`);
   if (full) assert.equal(video.colorRange, "pc", name);
   return file;
 }
@@ -109,6 +110,8 @@ const VIDEOS = [
   ["SD that says BT.709", { width: 640, height: 360, matrix: "bt709", tags: T709 }],
   ["SD in full range that says no more", { width: 640, height: 360, matrix: "bt601", full: true, tags: ["pc"] }],
   ["BT.2020 without HDR", { width: 1280, height: 720, matrix: "bt2020", primaries: "bt2020", deep: true, tags: ["tv", "bt2020nc", "bt2020-10", "bt2020"] }],
+  // Its values are taken as they stand: nothing says what light they are.
+  ["BT.2020 that names no curve, as a camera's log picture", { width: 1280, height: 720, matrix: "bt2020", deep: true, tags: ["tv", "bt2020nc", "unknown", "bt2020"] }],
   ["Display P3 as the iOS Simulator records it", { width: 1280, height: 720, matrix: "bt709", primaries: "p3", tags: ["tv", "bt709", "iec61966-2-1", "smpte432"] }],
   ["Display P3 as an iPhone's Live Photo has it", { width: 640, height: 360, matrix: "bt601", full: true, primaries: "p3", tags: ["pc", "smpte170m", "bt709", "smpte432"] }],
 ];
@@ -172,10 +175,10 @@ test("a video's colors are its own in the files, in BT.709 and TV range, whateve
   }
 });
 
-// A phone's screen is a little higher than 9:16, so on its ground it comes to 295 of the
-// file's 360 columns, and its blurred copy to 45 by 98: ffmpeg's colorspace takes no odd size.
+// A phone's screen is higher than 9:16, so on its ground it comes to 305 of the file's
+// 360 columns, and its blurred copy to 46 by 97: ffmpeg's colorspace takes no odd size.
 test("a phone's recording in Display P3 has its colors on a ground of any kind, whatever size it comes to there", async () => {
-  const how = { width: 236, height: 512, matrix: "bt709", primaries: "p3", tags: ["tv", "bt709", "iec61966-2-1", "smpte432"] };
+  const how = { width: 244, height: 512, matrix: "bt709", primaries: "p3", tags: ["tv", "bt709", "iec61966-2-1", "smpte432"] };
   const file = fileOf("a phone's screen", how);
   for (const [place, pad] of [["360x640", { kind: "blur" }], ["360x640", { kind: "color", hex: "#1a6b45" }], ["360x360", { kind: "blur" }], ["640x360", { kind: "blur" }]]) {
     const seen = await windowFrames(file, { shots: [{ n: 1, start: 0, end: 0.2, fade: 0, windows: { "9:16": { mode: "pad" }, "1:1": { mode: "pad" }, "16:9": { mode: "pad" } } }], key: place === "360x640" ? "9:16" : place === "360x360" ? "1:1" : "16:9", place, pad });
@@ -243,27 +246,15 @@ test("a GIF for a README has the video's own colors, HDR ones as a Mac shows the
 });
 
 // An MP4 as an iPhone's HDR one is in this: it says how bright the room was that
-// its colors are made for (the box amve: 314 lux, white D65). The box goes into the
-// description of its picture; the index stands last, so no place in it moves.
+// its colors are made for (the box amve: 314 lux, white D65).
 function saysItsRoom(file) {
-  const bytes = fs.readFileSync(file);
   const box = Buffer.alloc(16);
   box.writeUInt32BE(16, 0);
   box.write("amve", 4, "latin1");
   box.writeUInt32BE(3140000, 8);
   box.writeUInt16BE(15635, 12);
   box.writeUInt16BE(16450, 14);
-  const inside = [];
-  let [from, to] = [0, bytes.length];
-  for (const name of ["moov", "trak", "mdia", "minf", "stbl", "stsd", "avc1"]) {
-    let at = from;
-    while (at < to && bytes.toString("latin1", at + 4, at + 8) !== name) at += bytes.readUInt32BE(at);
-    assert.ok(at < to, `${name} is in the file`);
-    inside.push(at);
-    [from, to] = [at + (name === "stsd" ? 16 : 8), at + bytes.readUInt32BE(at)];
-  }
-  for (const at of inside) bytes.writeUInt32BE(bytes.readUInt32BE(at) + box.length, at);
-  fs.writeFileSync(file, Buffer.concat([bytes.subarray(0, to), box, bytes.subarray(to)]));
+  describePicture(file, box);
 }
 
 test("the files of an HDR video say nothing of HDR, neither of its colors nor of the screen and the room it was made for, and the run says what became of its colors", () => {

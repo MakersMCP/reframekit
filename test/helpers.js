@@ -151,6 +151,23 @@ function frameAt(file, t) {
   } };
 }
 
+// Puts a box into the description of an MP4's picture, one a phone writes and this
+// ffmpeg does not. The index stands last, so no place in it moves.
+function describePicture(file, box) {
+  const bytes = fs.readFileSync(file);
+  const inside = [];
+  let [from, to] = [0, bytes.length];
+  for (const name of ["moov", "trak", "mdia", "minf", "stbl", "stsd", "avc1"]) {
+    let at = from;
+    while (at < to && bytes.toString("latin1", at + 4, at + 8) !== name) at += bytes.readUInt32BE(at);
+    if (at >= to) throw new Error(`${name} is not in ${file}`);
+    inside.push(at);
+    [from, to] = [at + (name === "stsd" ? 16 : 8), at + bytes.readUInt32BE(at)];
+  }
+  for (const at of inside) bytes.writeUInt32BE(bytes.readUInt32BE(at) + box.length, at);
+  fs.writeFileSync(file, Buffer.concat([bytes.subarray(0, to), box, bytes.subarray(to)]));
+}
+
 // Whether this ffmpeg takes an option, such as -fps_mode, which ffmpeg
 // 4.4 does not have.
 const known = new Map();
@@ -488,4 +505,4 @@ function phone(file, { seconds, cuts = [], width = 292, height = 632, rate = 60,
 // What is in a file: each stream's kind, its packets and how long it lasts.
 const inFile = (file) => JSON.parse(spawnSync("ffprobe", ["-v", "error", "-count_packets", "-show_entries", "stream=codec_type,nb_read_packets,duration", "-of", "json", file], { encoding: "utf8" }).stdout).streams.map((s) => ({ kind: s.codec_type, packets: Number(s.nb_read_packets) || 0, seconds: Number(s.duration) || 0 }));
 
-module.exports = { dir, CLI, ffmpeg, knows, phone, inFile, movingBox, keepsCase, fixture, wordedVideo, paintedVideo, recording, goesOn, numbered, numbersOf, fieldByField, windowFrames, probe, loudness, frameAt, cli, outDir, GIVEN, knows, paramsOf, runParams, TWO_SHOTS, ENCODE, SOUND };
+module.exports = { dir, CLI, ffmpeg, knows, phone, inFile, movingBox, keepsCase, fixture, wordedVideo, paintedVideo, recording, goesOn, numbered, numbersOf, fieldByField, windowFrames, probe, loudness, describePicture, frameAt, cli, outDir, GIVEN, knows, paramsOf, runParams, TWO_SHOTS, ENCODE, SOUND };
