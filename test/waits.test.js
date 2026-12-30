@@ -263,6 +263,20 @@ const small = (cell, x, y, n) => [...String(n)].forEach((one, k) => [53, 29, 71,
 const come = (times, t) => times.filter((at) => t >= at - 1e-6).length;
 // So many seconds after 2, each so long after the one before.
 const after = (...gaps) => gaps.reduce((times, gap) => [...times, times.at(-1) + gap], [2]);
+// The value at a second on the way from each of these to the next, [second, value].
+const along = (stops, t) => {
+  const i = stops.findIndex(([at]) => t < at);
+  if (i < 1) return stops.at(i ? -1 : 0)[1];
+  const [[a, x], [b, y]] = [stops[i - 1], stops[i]];
+  return x + ((y - x) * (t - a)) / (b - a);
+};
+// What `state` tells of the seconds and --waits 1 shows none of, and what it leaves out.
+const unseen = (seconds, state, paint, fps) => {
+  const gone = passedOf(waitsOf(seconds, paint, fps).map(([from, to]) => ({ from, to })), 1, [], seconds);
+  const at = range(0, 10 * seconds).map((k) => k / 10);
+  const shown = new Set(at.filter((t) => !gone.some((p) => t >= p.from && t < p.to)).map(state));
+  return { lost: [...new Set(at.map(state))].filter((s) => !shown.has(s)), gone };
+};
 
 test("what comes on the screen and stays, or takes another place, is on show with --waits 1, however small it is and whatever goes round beside it", () => {
   const scenes = {
@@ -292,6 +306,12 @@ test("what comes on the screen and stays, or takes another place, is on show wit
       if (n) cell(96, 40, 1, 1, 80);
       cell(96 + n, 40, 1, 4, 105);
     }],
+    // Seven letters in a second and a half, each where the caret stood.
+    "a short word typed fast": [8, (t) => come(after(0.25, 0.25, 0.25, 0.25, 0.25, 0.25), t), (t, cell) => {
+      const n = come(after(0.25, 0.25, 0.25, 0.25, 0.25, 0.25), t);
+      for (let k = 0; k < n; k++) cell(20 + 2 * k, 41 + (k % 2), 1, 5 - (k % 3), 150 + 15 * (k % 4));
+      cell(20 + 2 * n, 40, 1, 6, 210);
+    }],
     "a letter a second": [10, (t) => Math.max(0, Math.min(6, Math.floor(t - 2 + 1e-6))), (t, cell) => {
       const n = Math.max(0, Math.min(6, Math.floor(t - 2 + 1e-6)));
       for (let k = 0; k < n; k++) cell(20 + 5 * k, 40, 3, 6, 200);
@@ -312,15 +332,22 @@ test("what comes on the screen and stays, or takes another place, is on show wit
       cell(40 + Math.round(2 * Math.max(0, Math.min(6, t - 2))), 69, 4, 8, 220);
     }],
     // What a button counts up, one press after the other.
-    ...Object.fromEntries([[0.8, 0.8, 0.8, 0.8, 0.8, 0.8, 0.8], [1.3, 1.3, 1.3, 1.3, 1.3], [2.1, 2.1, 2.1, 2.1, 2.1], [2.8, 2.8, 2.8, 2.8]].map((gaps) => [`a number pressed up each ${gaps[0]} s`, [4 + after(...gaps).at(-1), (t) => come(after(...gaps), t), (t, cell) => small(cell, 60, 60, come(after(...gaps), t)), gaps[0] > 2 ? [10, 5, 2.5] : [10, 5]]])),
-    "a number pressed up beside a wheel": [16, (t) => come(after(2.1, 2.1, 2.1, 2.1), t), (t, cell) => {
+    ...Object.fromEntries([[0.35, 9], [0.5, 9], [0.8, 7], [1.3, 5], [2.1, 5], [2.8, 4]].map(([gap, n]) => {
+      const times = after(...Array(n).fill(gap));
+      return [`a number pressed up each ${gap} s`, [Math.ceil(4 + times.at(-1)), (t) => come(times, t), (t, cell) => small(cell, 60, 60, come(times, t)), gap > 2 ? [10, 5, 2.5] : [10, 5]]];
+    })),
+    ...Object.fromEntries([[2.1, 2.1, 2.1, 2.1], [2, 2, 2, 2], [2.2, 0.3]].map((gaps) => [`a number pressed up beside a wheel, after ${gaps.join(" and ")} s`, [16, (t) => come(after(...gaps), t), (t, cell) => {
       wheel(t, cell, 52, 60);
-      count(cell, 60, 60, come(after(2.1, 2.1, 2.1, 2.1), t));
+      count(cell, 60, 60, come(after(...gaps), t));
+    }, [10]]])),
+    "four presses a second apart between two screens": [13, (t) => come([3.4, 4, 5, 6, 7, 7.7], t), (t, cell) => {
+      if (t < 3.4 || t >= 7.7) cell(100, 20, 100, 60, 150);
+      small(cell, 60, 60, come([4, 5, 6, 7], t));
     }],
-    "three presses a second apart between two screens": [12, (t) => come([3.4, 4, 5, 6, 6.7], t), (t, cell) => {
-      if (t < 3.4 || t >= 6.7) cell(100, 20, 100, 60, 150);
-      small(cell, 60, 60, come([4, 5, 6], t));
-    }],
+    // A clock goes on for longer than that.
+    "eight presses a second apart, and nothing for five seconds before and after": [18, (t) => come(range(5, 13), t), (t, cell) => small(cell, 60, 60, come(range(5, 13), t))],
+    // Past 64 and back to it, whose figures were all there right before, and on.
+    "a number that goes with a slider, let stand for a moment on the way": [10, (t) => come([2, 3.4, 5.1, 6], t), (t, cell) => small(cell, 60, 60, Math.round(along([[2, 60], [3, 68], [3.4, 64], [5.1, 64], [6, 72]], t)))],
     "a wheel that gives way to a tick for two seconds": [12, (t) => come([4, 6.1], t), (t, cell) => {
       if (t < 4) return wheel(t, cell, 60, 60);
       if (t < 6.1) [[60, 63], [62, 65], [64, 62], [66, 60]].forEach(([x, y]) => cell(x, y, 2, 2, 200));
@@ -335,15 +362,31 @@ test("what comes on the screen and stays, or takes another place, is on show wit
       color(100, 60, 8, 8, u, v);
     }],
   };
-  // As often as once a second, but at times of their own.
-  const own = after(0.8, 1.3, 1.1, 0.7, 1.2, 0.9, 1.3, 0.8);
-  scenes["a number pressed up at uneven times"] = [16, (t) => come(own, t), (t, cell) => count(cell, 60, 60, come(own, t)), [10]];
+  // As often as once a second, but at times of their own, or as even as a person is.
+  for (const [k, [times, ...rates]] of [
+    [after(0.8, 1.3, 1.1, 0.7, 1.2, 0.9, 1.3, 0.8), [10]],
+    [[2.41, 3.38, 4.46, 5.55, 6.56, 7.56, 8.64, 9.65, 10.72, 11.74]],
+    [[2.92, 3.97, 4.98, 6.03, 6.96, 7.93, 8.85, 9.93, 10.97, 12.03], [10]],
+  ].entries()) scenes[`a number pressed up about once a second, ${k + 1}`] = [16, (t) => come(times, t), (t, cell) => small(cell, 60, 60, come(times, t)), ...rates];
   for (const [name, [seconds, state, paint, rates = [10, 5]]] of Object.entries(scenes)) for (const fps of rates) {
-    const gone = passedOf(waitsOf(seconds, paint, fps).map(([from, to]) => ({ from, to })), 1, [], seconds);
-    const at = range(0, 10 * seconds).map((k) => k / 10);
-    const shown = new Set(at.filter((t) => !gone.some((p) => t >= p.from && t < p.to)).map(state));
-    assert.deepEqual([...new Set(at.map(state))].filter((s) => !shown.has(s)), [], `${name}, ${fps} copies a second: ${JSON.stringify(gone)}`);
+    const { lost, gone } = unseen(seconds, state, paint, fps);
+    assert.deepEqual(lost, [], `${name}, ${fps} copies a second: ${JSON.stringify(gone)}`);
   }
+});
+
+test("a number someone presses up ends the waits at every pace, but for a press here and there where they are as even as a clock", () => {
+  let seed = 11;
+  const chance = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  // Ten presses, each so long after the one before, to a share of that: how many of
+  // twelve such series are not seen.
+  const lost = (pace, off) => range(0, 12).reduce((sum) => {
+    const times = [2 + chance()];
+    while (times.length < 10) times.push(times.at(-1) + pace * (1 + off * (2 * chance() - 1)));
+    return sum + unseen(Math.ceil(times.at(-1)) + 4, (t) => come(times, t), (t, cell) => small(cell, 60, 60, come(times, t)), 10).lost.length;
+  }, 0);
+  for (const pace of [0.35, 0.5, 0.75, 0.9, 1.1, 1.5]) assert.equal(lost(pace, 0.1), 0, `each ${pace} s`);
+  const even = [0.1, 0.15, 0.25].map((off) => lost(1, off));
+  assert.ok(even[0] <= 9 && even[1] <= 4 && even[2] === 0, `of 120 about once a second: ${even}`);
 });
 
 test("what goes round and a number that counts end no wait, but for the first round and the first step of theirs", () => {
@@ -368,8 +411,8 @@ test("what goes round and a number that counts end no wait, but for the first ro
       cell(60 + 2 * String(n).length, 60, 2, 3, 150 + 20 * (n % 2));
     }, [[1, 24]]],
     ["seconds from 290 on, whose three figures change at 300", 20, (t, cell) => small(cell, 60, 60, 290 + Math.floor(t + 1e-6)), [[1, 20]]],
-    // Of which the step at 6 cannot be seen.
-    ["seconds two of which look alike", 12, (t, cell) => small(cell, 60, 60, Math.floor(t + 1e-6) === 6 ? 5 : Math.floor(t + 1e-6) % 10), [[1, 12]]],
+    // Of which the step at 10 cannot be seen.
+    ["seconds two of which look alike", 20, (t, cell) => small(cell, 60, 60, 20 + (Math.floor(t + 1e-6) === 10 ? 9 : Math.floor(t + 1e-6))), [[1, 20]]],
     ["seconds that come a copy late every other time", 12, (t, cell) => small(cell, 60, 60, 10 + come(range(1, 12).map((n) => n + (n % 2) / 10), t)), [[1.1, 12]], [10]],
     ["seconds on two pages, one after the other", 14, (t, cell) => {
       if (t > 6.35) cell(100, 20, 100, 60, 150);
@@ -392,20 +435,40 @@ test("what goes round and a number that counts end no wait, but for the first ro
       count(cell, 60, 60, n);
       if (t > 6.75) cell(60, 61, 1, 2, DIGITS[n] & 2 ? 199 : 69);
     }, [[1, 10]]],
+    // Whose first step after the seconds it stood is on show, and no other.
+    ["a number that runs, stands and runs on", 10, (t, cell) => small(cell, 60, 60, Math.floor(along([[2, 10], [3, 20], [5, 20], [7, 40]], t) + 1e-6)), [[0, 1.8], [3, 4.8], [5.1, 6.7], [7, 10]], [10]],
+    ["a number beside a wheel that runs, stands and runs on", 10, (t, cell) => {
+      wheel(t, cell, 52, 59);
+      small(cell, 61, 60, Math.floor(along([[2, 10], [3, 20], [5, 20], [7, 40]], t) + 1e-6));
+    }, [[0.5, 1.8], [3, 4.8], [5.1, 6.7], [7, 10]], [10]],
+    ["a sign that comes right beside a wheel", 12, (t, cell) => {
+      wheel(t, cell, 60, 60);
+      if (t > 4.95) cell(68, 59, 5, 9, 170);
+    }, [[0.3, 4.7], [5, 12]], [10]],
     // Which is no number that runs from its first quick step on.
-    ["a number pressed up at 2, 4.2 and 4.6 s", 8, (t, cell) => small(cell, 60, 60, come([2, 4.2, 4.6], t)), [[0, 1.7], [2, 3.9], [4.6, 8]]],
+    ["a number pressed up at 2, 4.2 and 4.5 s", 8, (t, cell) => small(cell, 60, 60, come([2, 4.2, 4.5], t)), [[0, 1.7], [2, 3.9], [4.5, 8]]],
+    // What comes in its place comes up in three copies, and goes so.
+    ["seconds whose place fades to a word", 14, (t, cell) => {
+      small(cell, 60, 60, 10 + Math.floor(t + 1e-6));
+      if (t > 8.35) cell(59, 59, 6, 5, Math.round(60 + 130 * Math.min(1, (t - 8.35) / 0.3)));
+    }, [[1, 8.1], [8.6, 14]], [10]],
+    ["seconds in the place of a word that faded", 14, (t, cell) => {
+      if (t < 4.75) return cell(59, 59, 6, 5, Math.round(190 - 130 * Math.max(0, Math.min(1, (t - 4.35) / 0.3))));
+      return small(cell, 60, 60, 10 + Math.floor(t + 1e-6));
+    }, [[0, 4.1], [5, 14]], [10]],
   ]) for (const fps of rates) near(waitsOf(seconds, paint, fps), wanted, `${name}, ${fps} copies a second`);
   // What comes up a little way off is not of the number, whose next steps are.
   const step = (t, cell, w, h, rate) => cell(20, 30, w, h, 60 + 12 * (Math.floor(rate * t + 1e-6) % 12));
-  for (const rate of [1, 2]) {
+  for (const rate of [1, 4]) {
+    const first = Math.ceil(10 / rate) / 10;
     const beside = waitsOf(9, (t, cell) => {
       step(t, cell, 8, 10, rate);
       if (t > 3.35) cell(32, 32, 9, 5, 190);
     });
-    assert.deepEqual(beside, [[1 / rate, 3.1], [3.4, 9]]);
+    assert.deepEqual(beside, [[first, 3.1], [3.4, 9]]);
     // What is wider or higher than a number, or no more than a line, can be anything.
     const box = (w, h) => waitsOf(8.5, (t, cell) => step(t, cell, w, h, rate));
-    assert.deepEqual([box(20, 12), box(24, 10), box(14, 14), box(18, 2)], [[[1 / rate, 8.5]], [], [], []]);
+    assert.deepEqual([box(20, 12), box(24, 10), box(14, 14), box(18, 2)], [[[first, 8.5]], [], [], []]);
   }
 });
 
@@ -519,7 +582,7 @@ test("a short stretch that takes most of the size is named, with the --skip that
   const less = made(film, { mb: 0.5, skip: `${said[4]}-${said[5]}` });
   assert.ok(less.files[0].width * less.files[0].fps > 1.2 * 320 * 5 && less.gif.heavy === undefined, JSON.stringify([less.files[0].width, less.files[0].fps, less.gif.heavy]));
   // Behind what is left out already.
-  assert.match(made(film, { mb: 0.5, skip: "0-1" }).text(), /--skip 0-1,[45]\.\d-[67](\.\d)? leaves it out/);
+  assert.match(made(film, { mb: 0.5, skip: "0-1" }).text(), /--skip 0-1,[45](\.\d)?-[67](\.\d)? leaves it out/);
   // Three quarters of it, with something to see all the time.
   const { heavy } = made(screen("heavy-more", 12, busy(5, 7, 9)), { mb: 0.5 }).gif;
   assert.ok(heavy && heavy.share > 0.6 && heavy.share < 0.95 && heavy.to - heavy.from <= 3, JSON.stringify(heavy));

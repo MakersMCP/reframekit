@@ -14,8 +14,11 @@ const COLOR = 10;
 // A copy in which more of its cells change than this shows another screen.
 const MOST = 0.01;
 const MOST_CELLS = 40;
-// What a small change is, the seconds before it and after it tell.
+// What a small change is, the seconds before it and after it tell: a look its place
+// had within ROUND before is nothing new, and a place that keeps one for RESTS has
+// come to it.
 const ROUND = 2.5;
+const RESTS = 1.5;
 // A number that goes on by itself is a box of so many cells of a copy 256 wide or
 // high, no wider than FLAT times its height. What is next to it, up to NEAR away,
 // belongs to it, and a field that takes another color, by more than HUE, is no
@@ -27,12 +30,15 @@ const NEAR = 2;
 const SAME = 0.5;
 const HUE = 30;
 // It runs, as a percentage does, with a change there within SOON before and after
-// each, or it has a step a second, as a clock does: in the SPAN seconds before one
-// and after it at least BEATS whole seconds, and HITS of them with a step.
-const SOON = 0.6;
+// each, sooner than a person presses the next time, or it has a step a second, as a
+// clock does: in the SPAN seconds before one and after it at least BEATS whole
+// seconds, and HITS of them with a step. What comes in its place is there within
+// COMES.
+const SOON = 0.3;
 const SPAN = 5;
 const BEATS = 4;
-const HITS = 0.75;
+const HITS = 0.85;
+const COMES = 0.5;
 
 // The box round some cells, as its first and last columns and rows.
 const boxRound = (cells, gw) => {
@@ -87,10 +93,11 @@ class Changes {
     const cells = gw * gh;
     const round = Math.round(ROUND * fps);
     const span = Math.round(SPAN * fps);
+    const soon = Math.floor(SOON * fps + 1e-6);
     // The copies of the seconds before one and after it, each with what changed in
     // it, by how much in every cell, and with what is new of that.
     const ring = Array.from({ length: 2 * span + 2 }, () => ({ copy: new Uint8Array(copy.length), by: new Uint8Array(cells), found: [], many: false, news: null }));
-    Object.assign(this, { fps, gw, gh, cells, round, span, ring, firm: Uint8Array.from(copy), last: new Int32Array(copy.length), most: Math.max(MOST_CELLS, MOST * cells), inside: this.insideOf(gw, gh) });
+    Object.assign(this, { fps, gw, gh, cells, round, span, soon, ring, firm: Uint8Array.from(copy), last: new Int32Array(copy.length), most: Math.max(MOST_CELLS, MOST * cells), inside: this.insideOf(gw, gh) });
   }
 
   insideOf(gw, gh) {
@@ -154,7 +161,8 @@ class Changes {
       last[i] = k;
     }
     this.steps.push({ energy, cols, rows, news: 0 });
-    if (k >= round) this.settle(k - round, false);
+    const rests = Math.round(RESTS * fps);
+    if (k >= rests) this.settle(k - rests, false);
     if (k >= span) this.steps[k - span].news = this.newsOf(k - span, Infinity);
   }
 
@@ -196,7 +204,7 @@ class Changes {
 
   // Whether the cells of a group are of a number that goes on by itself. What a
   // person does again and again in one place, as with a button that counts, comes
-  // slower than one that runs and keeps no beat.
+  // slower than one that runs, and is not as even as a clock.
   goesOn(k, group, at, end) {
     if (group.some((c) => at.get(c).color > HUE)) return false;
     // As far as the screen is the same.
@@ -208,7 +216,7 @@ class Changes {
 
   // The copies between `from` and `to` are those looked at.
   runs(k, group, at, from, to) {
-    const soon = Math.round(SOON * this.fps);
+    const { soon } = this;
     const [first, last] = [Math.max(from + 1, k - this.round), Math.min(to - 1, k + this.round)];
     const near = this.placeOf(group, (c) => this.changedIn(c, first, k - 1) || this.changedIn(c, k + 1, last));
     // Its own cells, as a wheel may turn beside it.
@@ -217,17 +225,32 @@ class Changes {
     return this.stays(k, group, at, near, first, last, shared, 1 / 2);
   }
 
+  // With fewer copies a second no beat can be told. A clock's steps come up in one of
+  // two copies next to each other, the same two of every second.
   ticks(k, group, at, from, to) {
+    return this.fps >= 5 && [-1, 0].some((first) => this.onBeat(first, k, group, at, from, to));
+  }
+
+  // `first` is how far the earlier of the two is from the step's own copy.
+  onBeat(first, k, group, at, from, to) {
     const { fps } = this;
-    // With fewer copies a second no beat can be told.
-    if (fps < 5) return false;
-    // A copy is on the beat where it is whole seconds away, to a copy.
-    const off = (q) => Math.min(Math.abs(q - k) % fps, fps - (Math.abs(q - k) % fps)) > 1;
-    // Something else that comes in its place ends it, and a key frame's little does not.
+    const comes = Math.round(COMES * fps);
+    const off = (q) => (((q - k - first) % fps) + fps) % fps > 1;
+    // A key frame's little change is no step.
     const all = group.reduce((sum, c) => sum + at.get(c).by, 0);
-    const other = (q) => off(q) && group.reduce((sum, c) => sum + this.at(q).by[c], 0) > all / 4;
-    for (let q = k - 1; q > from; q--) if (other(q)) from = q;
-    for (let q = k + 1; q < to; q++) if (other(q)) to = q;
+    const step = (q) => group.reduce((sum, c) => sum + this.at(q).by[c], 0) > all / 4;
+    // Something else that comes in its place ends it. Where that goes on, it is
+    // someone who presses at a pace of their own.
+    for (let q = k - 1; q > from; q--) {
+      if (!off(q) || !step(q)) continue;
+      for (let p = q - comes - 1; p > from; p--) if (step(p)) return false;
+      from = q;
+    }
+    for (let q = k + 1; q < to; q++) {
+      if (!off(q) || !step(q)) continue;
+      for (let p = q + comes + 1; p < to; p++) if (step(p)) return false;
+      to = q;
+    }
     // A wheel beside it changes off the beat, and what comes on show there once.
     const near = this.placeOf(group, (c) => {
       let steps = 0;
@@ -241,9 +264,9 @@ class Changes {
     if (!near) return false;
     let [beats, hits] = [0, 0];
     for (let q = k - SPAN * fps; q <= k + SPAN * fps; q += fps) {
-      if (q === k || q - 1 <= from || q + 1 >= to) continue;
+      if (q === k || q + first <= from || q + first + 1 >= to) continue;
       beats++;
-      if (near.some((c) => this.changedIn(c, q - 1, q + 1))) hits++;
+      if (near.some((c) => this.changedIn(c, q + first, q + first + 1))) hits++;
     }
     // A digit that goes on once in ten steps is there with the one beside it.
     return beats >= BEATS && hits >= HITS * beats && this.stays(k, group, at, near, from + 1, to - 1, alongside, 1 / 4);

@@ -1048,4 +1048,4 @@ function jobsFor(places, ctx, before = 0) {
   return jobs;
 }
 
-module.exports = { outputRate, rateText, rateValue, rateFor, byRate, trimFor, fitSize, nudgeOf, roomForLast, shownTimes, cropCommands, fineCrops, padExpression, frameGraph, videoGraph, audioGraph, loudnormInput, measureLoudness, loudnessOf, encodeSound, sizeLimit, encodeJob, jobsFor, windowOf, bytesText };
+module.exports = { outputRate, rateText, rateValue, rateFor, byRate, trimFor, fitSize, nudgeOf, nudgeIn, roomForLast, shownTimes, cropCommands, fineCrops, padExpression, frameGraph, videoGraph, audioGraph, loudnormInput, measureLoudness, loudnessOf, encodeSound, sizeLimit, encodeJob, jobsFor, windowOf, bytesText };

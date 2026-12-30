@@ -10,7 +10,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const { spawnSync } = require("node:child_process");
-const { dir, ffmpeg, knows, cli, runParams, outDir, probe, paintedVideo, numbered, fixture } = require("./helpers");
+const { dir, ffmpeg, knows, cli, runParams, outDir, probe, paintedVideo, goesOn, numbered, fixture } = require("./helpers");
 const { run, made, refused, shownBy, numbersShown, range, lead, drawn } = require("./gifs");
 const { gifInfo } = require("../skills/reframekit/scripts/lib/gifsize");
 const { clockOf } = require("../skills/reframekit/scripts/lib/readme");
@@ -390,23 +390,43 @@ test("a recording that holds less than it states is told of by what it holds, an
 });
 
 test("a video whose frames go on past the length its file states for them is planned and made to the last of them", () => {
-  // As an MP4 whose repeated frames were dropped can state it: 2.08 s, with frames at 4 and 7 s.
-  const film = paintedVideo(path.join(dir, "goes-on.mp4"), {
-    rate: "25",
-    n: 176,
-    paint: numbered,
-    input: ["-f", "lavfi", "-i", "sine=f=330:r=48000:d=9"],
-    output: ["-map", "1:v", "-map", "0:a", "-c:a", "aac", "-bf", "3", "-vf", "select='lt(n,50)+eq(n,100)+eq(n,175)'", ...(knows("-fps_mode") ? ["-fps_mode", "vfr"] : ["-vsync", "vfr"])],
-  });
+  const film = goesOn(path.join(dir, "goes-on.mp4"), 9);
   for (const [from, more] of [[0, {}], [1, { from: 1 }], [1, { from: 1, to: 8 }]]) {
     const { gif, notes } = made(film, { ...more, plan: true });
     assert.ok(Math.abs(gif.whole - (7.04 - from)) < 0.011, JSON.stringify([more, gif.whole]));
     assert.match(notes.join(" "), /The last frame of goes-on\.mp4 is at 7\.00 s, though the file states 9\.\d\d s: there is no picture after it\./);
     assert.ok(gif.stills.length === 1 && Math.abs(gif.stills[0].from - 4) < 0.06 && gif.stills[0].to > 6.6, JSON.stringify(gif.stills));
   }
-  const { gif, file } = made(film, { skip: "2.5-3.5" });
-  assert.ok(Math.abs(gif.lasts - 6.04) < 0.011, String(gif.lasts));
+  // Which leaves out a second of one that stands.
+  const { gif, file, files: [f] } = made(film, { skip: "2.5-3.5" });
+  assert.ok(Math.abs(gif.lasts - 6.04) < 0.011 && Math.abs(f.seconds - (made(film).files[0].seconds - 1)) < 0.051, JSON.stringify([gif.lasts, f.seconds]));
   assert.deepEqual([...new Set(numbersShown(file, 4))], [...range(0, 50), 100, 175]);
+  // The file is no longer than the picture it states, or than a sound that ends before the last frames.
+  for (const sound of [0, 5]) {
+    const film = goesOn(path.join(dir, `goes-on-${sound}.mp4`), sound);
+    const { gif, notes } = made(film, { plan: true });
+    assert.ok(Math.abs(gif.whole - 7.04) < 0.011 && gif.stills.length === 1 && gif.stills[0].to > 6.6, JSON.stringify([sound, gif.whole, gif.stills]));
+    assert.doesNotMatch(notes.join(" "), /there is no picture after it/);
+    const part = made(film, { from: 1, skip: "5-5.5" });
+    assert.ok(Math.abs(part.gif.lasts - 5.54) < 0.011, String(part.gif.lasts));
+    assert.equal(numbersShown(part.file, 4).at(-1), 175);
+  }
+});
+
+test("--skip leaves out every frame of its stretch and no other, wherever the GIF's places fall", () => {
+  for (const rate of [24, 30]) {
+    const film = paintedVideo(path.join(dir, `skipped-${rate}.mp4`), { rate: String(rate), n: 5 * rate, paint: numbered });
+    // From one frame's own second to another's, as formats.json gives those of the shots, and to the end.
+    const at = (i) => Math.round((1000 * i) / rate) / 1000;
+    for (const [first, next] of [[41, 57], [53, 5 * rate], [62, 5 * rate], [71, 80]]) for (const more of [{}, { from: 0.4 }, { fps: 10 }]) {
+      const { file, files: [f] } = made(film, { skip: `${at(first)}-${next === 5 * rate ? 9 : at(next)}`, ...more });
+      const seen = numbersShown(file, Math.round(100 / f.fps));
+      assert.deepEqual(seen.filter((i) => i >= first && i < next), [], JSON.stringify([rate, first, next, more]));
+      // The frames beside it are there, but for those a slower GIF has no place for.
+      const near = Math.ceil(rate / f.fps);
+      assert.ok(seen.some((i) => i < first && i >= first - near) && (next === 5 * rate || seen.some((i) => i >= next && i < next + near)), JSON.stringify([rate, first, next, more, seen]));
+    }
+  }
 });
 
 test("the last picture of a recording is the GIF's, however short it stands and however few frames a second the GIF has", () => {
@@ -420,9 +440,15 @@ test("the last picture of a recording is the GIF's, however short it stands and 
   // At the video's own rate a part can take a place more than it lasts for it.
   const part = made(paintedVideo(path.join(dir, "at-last-25.mp4"), { rate: "25", n: 150, paint: numbered }), { from: 0.5, to: 5.01 });
   assert.deepEqual([numbersShown(part.file, 4).at(-1), part.gif.moments.at(-1)], [125, 5]);
-  // But not one that --skip leaves out, nor one that would take it over the seconds asked for.
+  // But not one that --skip leaves out, nor one behind the seconds asked for.
   assert.equal(numbersShown(made(film, { fps: 8, skip: "6-6.1" }).file, 1).at(-1), 179);
   assert.ok(numbersShown(made(film, { fps: 8, seconds: 4 }).file, 1).at(-1) < 121);
+  assert.equal(numbersShown(made(film, { fps: 8, seconds: 6.1 }).file, 1).at(-1), 182);
+  // A part that lasts as long as a GIF is cut to is not cut.
+  const minute = paintedVideo(path.join(dir, "at-last-60s.mp4"), { width: 160, height: 90, rate: "10", n: 600, paint: (i, y) => y.fill(i < 599 ? 40 + (i % 50) : 235) });
+  const { file, gif } = made(minute, { from: 1, to: 60, fps: 5 });
+  assert.deepEqual([gif.lasts, gif.ends], [59, null]);
+  assert.ok(shownBy(file, { delay: 20, width: 16, height: 9 }).at(-1).every((x) => x > 225), "the last picture is not the last frame");
 });
 
 test("the GIF's clock and the video's agree on both sides of what is left out", () => {

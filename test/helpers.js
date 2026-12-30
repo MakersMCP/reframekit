@@ -286,6 +286,18 @@ function paintedVideo(file, { width = 320, height = 180, rate = "30", n, paint, 
   return file;
 }
 
+// A recording ffmpeg left the repeated frames out of: frame i of 25 a second for i
+// up to 49, then those of 4 and 7 s, stored out of their order, so that the file
+// states 2.08 s for its picture. `sound` is the length of a sound beside it.
+const goesOn = (file, sound = 0) =>
+  paintedVideo(file, {
+    rate: "25",
+    n: 176,
+    paint: numbered,
+    input: sound ? ["-f", "lavfi", "-i", `sine=f=330:r=48000:d=${sound}`] : [],
+    output: [...(sound ? ["-map", "1:v", "-map", "0:a", "-c:a", "aac"] : []), "-bf", "3", "-vf", "select='lt(n,50)+eq(n,100)+eq(n,175)'", ...(knows("-fps_mode") ? ["-fps_mode", "vfr"] : ["-vsync", "vfr"])],
+  });
+
 // A video as a browser records a screen, a frame for each millisecond in `at`:
 // nothing in the file says how long one is shown, neither its last nor any
 // other (Matroska's DefaultDuration, made an element that says nothing), nor
@@ -476,4 +488,4 @@ function phone(file, { seconds, cuts = [], width = 292, height = 632, rate = 60,
 // What is in a file: each stream's kind, its packets and how long it lasts.
 const inFile = (file) => JSON.parse(spawnSync("ffprobe", ["-v", "error", "-count_packets", "-show_entries", "stream=codec_type,nb_read_packets,duration", "-of", "json", file], { encoding: "utf8" }).stdout).streams.map((s) => ({ kind: s.codec_type, packets: Number(s.nb_read_packets) || 0, seconds: Number(s.duration) || 0 }));
 
-module.exports = { dir, CLI, ffmpeg, knows, phone, inFile, movingBox, keepsCase, fixture, wordedVideo, paintedVideo, recording, numbered, numbersOf, fieldByField, windowFrames, probe, loudness, frameAt, cli, outDir, GIVEN, knows, paramsOf, runParams, TWO_SHOTS, ENCODE, SOUND };
+module.exports = { dir, CLI, ffmpeg, knows, phone, inFile, movingBox, keepsCase, fixture, wordedVideo, paintedVideo, recording, goesOn, numbered, numbersOf, fieldByField, windowFrames, probe, loudness, frameAt, cli, outDir, GIVEN, knows, paramsOf, runParams, TWO_SHOTS, ENCODE, SOUND };

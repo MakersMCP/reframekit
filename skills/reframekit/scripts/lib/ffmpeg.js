@@ -892,6 +892,32 @@ async function measureLength(info, name = info.file, { last = false } = {}) {
   return { ...info, origin, duration: Math.max(0, end - origin), unstated: false, measured: true, video, audio };
 }
 
+// The same of an MP4 or a MOV whose frames go on past the length it states for its
+// picture. That is how long they take to decode, which is less than they are shown
+// for where they stand for uneven times and are stored out of their order, as
+// ffmpeg writes a recording it left the repeated frames out of. A player shows them
+// all. Those the file itself keeps from being shown, as an editor leaves them that
+// only marks where a recording ends, do not count. A list that fails leaves the
+// video as it is stated, and so does a last frame more than an hour past that.
+async function framesPast(info, name = info.file) {
+  const { video: v } = info;
+  if (!/\bmov\b/.test(info.demuxer) || !(v.duration > 0)) return info;
+  const starts = v.startTime - (Number.isFinite(info.origin) ? info.origin : 0);
+  const stated = starts + v.duration;
+  let last = -Infinity;
+  try {
+    await packetsFrom(info, [v.index], { begin: stated - 1, what: `Looking for the last frame of ${name}` }, (_, at, lasts, hidden) => {
+      if (!hidden && at > last) last = at;
+    });
+  } catch (err) {
+    if (err.stopped) throw err;
+    return info;
+  }
+  if (!(last > stated - 0.0005) || last > stated + STANDS_MOST) return info;
+  const ends = last + 1 / (v.fps > 0 ? v.fps : 30);
+  return { ...info, duration: Math.max(info.duration, ends), video: { ...v, duration: ends - starts } };
+}
+
 // The video as a run that reads it opens it, and the seconds its filter
 // graph takes off every time, so that every run counts from the video's
 // origin. ffmpeg counts a run's time from the start of the streams the
@@ -1214,12 +1240,15 @@ async function partTimes(info, name) {
 // A stream copy passes over every packet until the first one marked as a key one.
 // Every packet of sound is one, and some files mark none of them.
 const ANY_SOUND = ["-copyinkf:a"];
+// What ffmpeg calls discarded, in the flags of a packet.
+const HIDDEN = 4;
 
 // The packets of some of the video's streams, `maps` by their numbers, from
 // `begin` on or a little before it, to `end` where one is given, else to the
 // file's end: `take` gets each one's place in `maps`, its second and how long
-// it lasts, NaN where the file does not say. They are copied to nothing, and
-// ffmpeg names each, as in partTimes().
+// it lasts, NaN where the file does not say, and whether the file keeps it from
+// being shown. They are copied to nothing, and ffmpeg names each, as in
+// partTimes(), with its flags (F=0x5) but for a plain key frame's.
 async function packetsFrom(info, maps, { begin, end = null, what }, take) {
   // The seconds of each stream's tick, which the first lines give.
   const ticks = [];
@@ -1228,8 +1257,9 @@ async function packetsFrom(info, maps, { begin, end = null, what }, take) {
     const rate = /^#tb (\d+): (\d+)\/(\d+)/.exec(line);
     if (rate) ticks[Number(rate[1])] = Number(rate[2]) / Number(rate[3]);
     const [stream, , pts, lasts] = line.split(",").map((s) => s.trim());
+    const [, flags = 0] = /, F=(0x[\dA-F]+)/.exec(line) || [];
     const tick = /^\d+$/.test(stream) ? ticks[Number(stream)] : 0;
-    if (tick > 0) take(Number(stream), Number(pts) * tick - Number(fromOrigin(info)), Number(lasts) * tick);
+    if (tick > 0) take(Number(stream), Number(pts) * tick - Number(fromOrigin(info)), Number(lasts) * tick, Boolean(Number(flags) & HIDDEN));
   };
   await mustRun(["-v", "error", "-nostats", ...seekTo(info, begin), ...openVideo(info), ...maps.flatMap((n) => ["-map", `0:${n}`]), "-c", "copy", ...ANY_SOUND, "-copypriorss", "1", ...(end === null ? [] : ["-to", (Number(fromOrigin(info)) + end).toFixed(3)]), "-f", "framecrc", "-"], what, {
     onStdout: (chunk) => {
@@ -1391,4 +1421,4 @@ function pickEncoder() {
   return encoder;
 }
 
-module.exports = { MISSING, ffmpegPath, ffprobePath, checkTools, unanswered, run, mustRun, unfinished, SHORT_FILE, sameGiven, withGiven, opening, probe, measureLength, UNSTATED, pickEncoder, rational, ratesOf, lastLine, ownLines, saidBy, unsaid, failure, refusal, endedBy, stops, stopAll, stoppedLately, openVideo, openPicture, openSound, soundThere, soundInPart, mediaEnd, standing, lastTill, fromOrigin, seekTo, shownPicture, colorOf, colorIn, SHIFT, unindexed, readableCopy, gapsOf, packetTimes, together, frameTimes, STANDS, onShow };
+module.exports = { MISSING, ffmpegPath, ffprobePath, checkTools, unanswered, run, mustRun, unfinished, SHORT_FILE, sameGiven, withGiven, opening, probe, measureLength, framesPast, UNSTATED, pickEncoder, rational, ratesOf, lastLine, ownLines, saidBy, unsaid, failure, refusal, endedBy, stops, stopAll, stoppedLately, openVideo, openPicture, openSound, soundThere, soundInPart, mediaEnd, standing, lastTill, fromOrigin, seekTo, shownPicture, colorOf, colorIn, SHIFT, unindexed, readableCopy, gapsOf, packetTimes, together, frameTimes, STANDS, onShow };

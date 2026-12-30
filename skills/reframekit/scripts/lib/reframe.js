@@ -10,7 +10,7 @@
 
 const fs = require("node:fs");
 const path = require("node:path");
-const { checkTools, probe, measureLength, UNSTATED, pickEncoder, stopAll, sameGiven, withGiven, unindexed, readableCopy, gapsOf, packetTimes, frameTimes, soundThere, soundInPart, mediaEnd, STANDS, ratesOf } = require("./ffmpeg");
+const { checkTools, probe, measureLength, framesPast, UNSTATED, pickEncoder, stopAll, sameGiven, withGiven, unindexed, readableCopy, gapsOf, packetTimes, frameTimes, soundThere, soundInPart, mediaEnd, STANDS, ratesOf } = require("./ffmpeg");
 const { analyze } = require("./analyze");
 const { shotsOf, planWindows, coverTime, cropJson, readCrop, changes, shapesFor } = require("./plan");
 const { parseCuts, timelineFor, stepsFor, readSteps, brandColor, normHex } = require("./hints");
@@ -779,6 +779,7 @@ async function reframed(video, options) {
   // its folder. Any other video is checked now, before any work.
   const copied = unindexed(found);
   const open = found.unstated || found.video.rateUnsaid;
+  if (!copied && !open) found = await framesPast(found, video);
   let fitted = copied || open ? null : fitArguments(args, found, shapes, options);
 
   if (gif) require("./readme").areaIn(options.area, found.video);

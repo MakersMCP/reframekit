@@ -12,7 +12,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const { mustRun, openPicture, probe, onShow, mediaEnd, STANDS } = require("./ffmpeg");
-const { trimFor, frameGraph, roomForLast } = require("./render");
+const { trimFor, frameGraph, roomForLast, shownTimes, nudgeIn } = require("./render");
 const { spanOf, onFilesClock, backAt } = require("./part");
 const { fitGif, gifFile, gifInfo, rateText, FASTEST, SLOWEST } = require("./gifsize");
 const { Changes, waitsIn, boxOf, momentsOf } = require("./changes");
@@ -189,9 +189,7 @@ function pictureTill(info, data, span) {
   const v = info.video;
   if (info.part && Number.isFinite(info.part.ends) && info.part.ends > span.from && info.part.ends < span.to - 0.05) return info.part.ends;
   if (info.part || info.last !== undefined) return span.to;
-  // The frames can go on past the length an MP4 of uneven times states for them.
-  const stated = v.duration > 0 ? v.startTime + v.duration - (Number.isFinite(info.origin) ? info.origin : 0) : 0;
-  const own = Math.max(stated, data.lastFrameTime + 1 / (v.fps > 0 ? v.fps : 30));
+  const own = v.duration > 0 ? v.startTime + v.duration - (Number.isFinite(info.origin) ? info.origin : 0) : data.lastFrameTime + 1 / (v.fps > 0 ? v.fps : 30);
   return own < span.to - 0.05 ? own : span.to;
 }
 
@@ -256,22 +254,24 @@ const done = (got, what) => {
 // { end, atCut, before } as trimFor() gives it, or null, and `till` where the
 // picture does: the last frame before it gets a place of its own, however short
 // it stands. `seconds` takes by its `delay` the video's second of each frame that
-// is kept.
-function framesOf({ info, name, picture, times, work, ends, till, passed, limits, seconds = {} }) {
+// is kept. A place shows a frame that comes up to half a place after its own second,
+// so it goes by that frame's (render.js shownTimes()).
+function framesOf({ info, name, picture, times, work, ends, till, passed, seconds = {} }) {
   return async ({ width, height, delay }, each) => {
     const fps = { num: 100, den: delay };
-    const ctx = roomForLast(onFilesClock({ info, picture, work, times, fps, cover: 0, shots: [{ start: 0, end: 0, windows: {} }] }, limits), limits, true);
+    const ctx = roomForLast(onFilesClock({ info, picture, work, times, fps, cover: 0, shots: [{ start: 0, end: 0, windows: {} }] }), [], true);
     let trim = null;
     // One frame at least.
     if (ends) trim = { ...ends, end: r6(Math.max(delay / 200, ends.end - (ctx.info.cut ? ctx.info.cut.zero : 0))) };
-    // The second of a place past the picture's end is that of the frame it shows.
+    const moment = shownTimes(ctx.times, 100 / delay, ctx.info.duration, nudgeIn(ctx));
     const { last } = info.part || info;
     const own = (seconds[delay] = seconds[delay] || []);
     let n = 0;
     let kept = 0;
     const got = framed(3 * width * height, 3, (frame) => {
-      const at = backAt(ctx.info, (n++ * delay) / 100);
-      const t = at < till - 1e-6 ? at : last;
+      const at = backAt(ctx.info, moment(n++).at);
+      // To the thousandth, as the stretches passed over are given.
+      const t = r3(at < till - 1e-6 ? at : last);
       if (passed.some((p) => t >= p.from - 1e-6 && t < p.to - 1e-6)) return null;
       own[kept++] = t;
       return each(frame) !== false;
@@ -360,7 +360,9 @@ async function makeGif({ video, options, info, stage, folder, dir, source, notes
   const data = await read(info, work, dir, (copy, gw, gh, fps) => seen.take(copy, gw, gh, fps));
   if (data.picture && !area) notes.push(`Black bars were found around the picture, so the GIF shows the ${data.picture.w}x${data.picture.h} inside them.`);
   const picture = area || data.picture || { x: 0, y: 0, w: v.displayWidth, h: v.displayHeight };
-  if (!times && (v.variable || v.fps < 1 / STANDS || info.last !== undefined)) times = await ifListed("times");
+  // A render leaves frames out by their own times. A plan's pages ask for them where
+  // a frame can stand long.
+  if (!times && (!options.plan || v.variable || v.fps < 1 / STANDS || info.last !== undefined)) times = await ifListed("times");
 
   // What it shows, and for how long.
   const stated = pictureTill(info, data, span);
@@ -442,10 +444,9 @@ async function makeGif({ video, options, info, stage, folder, dir, source, notes
     gif.moments = moments.map(r3);
     files.push(...earlierGif(place, folder, kept));
   } else {
-    const limits = [options.seconds, ...(options.trim !== false ? [LENGTH.max] : [])].filter((s) => s > 0);
     const seconds = {};
     const told = info.part || info.last !== undefined ? info : { ...info, duration: till, last: data.lastFrameTime };
-    const frames = framesOf({ info: told, name, picture, times, work, ends, till, passed: gone, limits, seconds });
+    const frames = framesOf({ info: told, name, picture, times, work, ends, till, passed: gone, seconds });
     const made = await fitGif({ width: picture.w, height: picture.h, seconds: lasts, most, fastest: delay, frames, log });
     if (made.missed) throw new Error(`${name} makes no GIF of ${options.mb} MB: ${words.secs(lasts)} of it weigh more even at ${made.lowest.width}x${made.lowest.height} and ${rateText(made.lowest.delay)} frames a second. Give a shorter part with --from and --to, a smaller part of its picture with --area, or a larger --mb`);
     fs.writeFileSync(path.join(wayIn(work), GIF), gifFile(made), NEW);
