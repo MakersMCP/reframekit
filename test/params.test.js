@@ -676,7 +676,13 @@ function readSlowly(argv) {
       stderr += d;
       if (stderr.includes("\n")) read();
     });
-    child.on("exit", read);
+    // On Windows a write into a pipe waits for its reader: there the kit gets
+    // to stderr only once stdout is read, so the reading starts by itself too.
+    const late = setTimeout(read, 5000);
+    child.on("exit", () => {
+      clearTimeout(late);
+      read();
+    });
     child.on("close", (status, signal) => resolve({ status, signal, stdout: Buffer.concat(chunks).toString("utf8"), stderr }));
   });
 }
