@@ -17,7 +17,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const { run, mustRun, unfinished, SHORT_FILE, opening, pickEncoder, probe, failure, refusal, saidBy, endedBy, openPicture, openSound, hearing, soundTo, standing, lastTill, fromOrigin, shownPicture, colorOf, colorIn, STANDS } = require("./ffmpeg");
-const { SIDES, sidesSaid, sideOf, onBoth, asOne, onTwoSides, TO_METER } = require("./tracks");
+const { SIDES, sidesSaid, sideOf, onBoth, asOne, onTwoSides, filling, TO_METER } = require("./tracks");
 const { wayIn, NEW } = require("./folder");
 const { windowPath, windowOf, shotAt, slackAt } = require("./plan");
 const { shapeOf, OWNERS } = require("./places");
@@ -647,7 +647,7 @@ async function sidesOf(info, { end, work }) {
   return new Map(sides.filter(([, side]) => side));
 }
 
-// How loud each of several sound tracks heard as one is there, over [0, end), in LUFS,
+// How loud each of several sound tracks heard as one is in the video, over [0, end), in LUFS,
 // or null for one in which nothing is heard: for the note on them. No meter that
 // fails stops a run for it: the note goes without.
 async function trackLevels(info, { end, work }) {
@@ -656,7 +656,7 @@ async function trackLevels(info, { end, work }) {
   const levels = await Promise.all(
     hearing(info).map(async (audio) => {
       const alone = { ...info, audio: { ...audio, side: null }, heard: null };
-      const chain = [...soundFrom(alone, till).chain, onTwoSides(audio), TO_METER, "ebur128=framelog=verbose"].join(",");
+      const chain = [...soundFrom(alone, till).chain, onTwoSides(alone.audio), TO_METER, "ebur128=framelog=verbose"].join(",");
       const r = await run(["-hide_banner", "-nostdin", "-nostats", "-loglevel", "info", ...openSound(alone), "-vn", "-sn", "-dn", "-map", `0:${audio.index}`, "-af", chain, "-f", "null", "-"], { cwd: work, held: info.held });
       const said = saidBy("ebur128", r.stderr);
       const m = /I:\s*(-?inf|nan|-?[\d.]+)/.exec(said.slice(said.indexOf("Integrated loudness:")));
@@ -735,8 +735,8 @@ function audioGraph(job, ctx, measured, ceiling = -2, aim = ctx.lufs) {
   if (!info.audio) return null;
   const { before, input, chain } = soundFrom(info, job.trim ? job.trim.end : 0);
   // Sound that starts after the picture starts with silence, so the two
-  // stay together.
-  chain.push("aresample=first_pts=0", "aformat=channel_layouts=stereo");
+  // stay together, and so does one that lacks a part of itself on the way.
+  chain.push(`aresample=first_pts=0${before ? "" : filling(info.audio)}`, "aformat=channel_layouts=stereo");
   const n = loudnormInput(measured, ceiling, aim);
   if (n) {
     if (n.gain) chain.push(`volume=${n.gain.toFixed(2)}dB`);

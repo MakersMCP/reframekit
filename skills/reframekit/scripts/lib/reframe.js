@@ -10,7 +10,7 @@
 
 const fs = require("node:fs");
 const path = require("node:path");
-const { checkTools, probe, measureLength, framesPast, UNSTATED, pickEncoder, stopAll, sameGiven, withGiven, unindexed, readableCopy, gapsOf, packetTimes, frameTimes, soundsThere, hearing, soundTo, soundInPart, mediaEnd, STANDS, ratesOf } = require("./ffmpeg");
+const { checkTools, probe, measureLength, framesPast, UNSTATED, pickEncoder, stopAll, sameGiven, withGiven, unindexed, readableCopy, gapsOf, packetTimes, frameTimes, soundsThere, hearing, soundTo, fillsOf, soundInPart, mediaEnd, STANDS, ratesOf } = require("./ffmpeg");
 const { sideWords, tracksWords, inWords, lateWords, readable } = require("./tracks");
 const { analyze } = require("./analyze");
 const { shotsOf, planWindows, coverTime, cropJson, readCrop, changes, shapesFor } = require("./plan");
@@ -1186,23 +1186,37 @@ async function reframed(video, options) {
     if (mode !== "fit") notes.push(...jumpNote(shots, (key) => Math.max(...jobs.filter((job) => job.key === key).map((job) => backAt(job.ctx.info, lasts(job))))));
     const longest = jobs.reduce((most, job) => (lasts(job) > lasts(most) ? job : most));
     const whole = { end: longest.trim ? longest.trim.end : 0, work };
-    // A sound on one side alone, or whose sides take each other away, goes to both.
+    // What is measured of the sound is measured once for each length the files are cut to.
+    const endOf = (job) => (job.trim ? job.trim.end : 0);
+    const once = async (measure) => {
+      const had = new Map();
+      const of = (job) => `${rateText(job.fps)} ${endOf(job)}`;
+      for (const job of jobs) if (!had.has(of(job))) had.set(of(job), await measure(job.ctx.info, { end: endOf(job), lufs, work }));
+      return jobs.map((job) => had.get(of(job)));
+    };
     if (info.audio && !silent) {
-      const sides = await sidesOf(longest.ctx.info, whole);
-      const sided = (one) => (sides.has(one.index) ? { ...one, side: sides.get(one.index) } : one);
-      const all = (one) => ({ ...one, audio: sided(one.audio), ...(one.heard ? { heard: one.heard.map(sided) } : {}) });
-      info = all(info);
-      for (const { ctx } of jobs) ctx.info = all(ctx.info);
-      for (const one of hearing(info)) if (sides.has(one.index)) notes.push(sideWords(sides.get(one.index), info.audioTracks > 1 ? `sound track ${one.track}` : "the sound", "The files have it on both."));
+      // Each sound track with more that is said of it, by its index in the file.
+      const known = (job, name, of) => {
+        const more = (one) => ({ ...one, [name]: of.get(one.index) ?? null });
+        const { info: its } = job.ctx;
+        job.ctx = { ...job.ctx, info: { ...its, audio: more(its.audio), ...(its.heard ? { heard: its.heard.map(more) } : {}) } };
+      };
+      const fills = await fillsOf(info, video);
+      for (const job of jobs) known(job, "fill", fills);
+      // One on one side alone, or whose sides take each other away, goes to both.
+      const sides = await once(sidesOf);
+      jobs.forEach((job, n) => known(job, "side", sides[n]));
+      for (const one of hearing(info)) for (const side of ["left", "right", "against"]) {
+        const those = jobs.filter((_, n) => sides[n].get(one.index) === side);
+        if (!those.length) continue;
+        const files = those.flatMap((job) => job.places.map((p) => `${p.name}.mp4`));
+        const [go, have] = files.length > 1 ? ["go", "Those files have"] : ["goes", "That file has"];
+        const all = those.length === jobs.length;
+        notes.push(sideWords(side, `${info.audioTracks > 1 ? `sound track ${one.track}` : "the sound"}${all ? "" : `, as far as ${inWords(files)} ${go},`}`, `${all ? "The files have" : have} it on both.`));
+      }
     }
-    // The sound measured once for each length the files are cut to.
-    const measured = new Map();
-    for (const job of jobs) {
-      const end = job.trim ? job.trim.end : 0;
-      const of = `${rateText(job.fps)} ${end}`;
-      if (!measured.has(of)) measured.set(of, await measureLoudness(job.ctx.info, { end, lufs, work }));
-      job.measured = measured.get(of);
-    }
+    const measured = await once(measureLoudness);
+    jobs.forEach((job, n) => Object.assign(job, { measured: measured[n] }));
     // Which of several tracks holds the voice, and whether it is heard beside the
     // others, their loudness tells, over the longest of the files.
     if (saidAt !== null && hearing(info).length > 1 && !silent) {

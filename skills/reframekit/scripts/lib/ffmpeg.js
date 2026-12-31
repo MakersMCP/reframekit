@@ -17,7 +17,7 @@ const { cut } = require("./params");
 const { escaped, terminal } = require("./text");
 const { findProgram } = require("./program");
 const { chunksOf } = require("./chunks");
-const { statedSound, statedEnd, lastStands, heardOf, soundEnd, unsure, noDecoder } = require("./tracks");
+const { statedSound, statedEnd, lastStands, heardOf, soundEnd, unsure, noDecoder, Clock } = require("./tracks");
 const { kindOf, isHdr } = require("./hdr");
 // Which ffmpeg and ffprobe a run starts (FFMPEG_PATH, FFPROBE_PATH, the
 // LAUNCH_FILM_ names, PATH), found and asked their versions before any
@@ -1438,6 +1438,21 @@ async function soundInPart(info, name) {
   return any;
 }
 
+// From how far off its own clock on each sound track heard is put right (Clock in
+// tracks.js), by its index, as a sound can lack packets. A look that fails tells nothing.
+async function fillsOf(info, name = info.file) {
+  const heard = hearing(info);
+  const clocks = heard.map(({ codec, sampleRate }) => new Clock({ codec, rate: sampleRate }));
+  const { from = null, to = null } = info.part || {};
+  try {
+    await packetsFrom(info, heard.map(({ index }) => index), { begin: (from ?? 0) - SOUND_AHEAD, end: to, what: `Reading when the sound of ${name} comes` }, (n, at, lasts) => clocks[n].take(at, lasts));
+  } catch (err) {
+    if (err.stopped) throw err;
+    return new Map();
+  }
+  return new Map(heard.map(({ index }, n) => [index, clocks[n].fill()]));
+}
+
 // The second the later of the picture and the sound ends at, where that is
 // before the end of the part a run is of, else null: the index of a file can
 // state more than the file holds, as that of a Matroska file whose times start
@@ -1557,4 +1572,4 @@ function pickEncoder() {
   return encoder;
 }
 
-module.exports = { MISSING, ffmpegPath, ffprobePath, checkTools, unanswered, run, mustRun, unfinished, SHORT_FILE, sameGiven, withGiven, opening, probe, measureLength, framesPast, UNSTATED, pickEncoder, rational, ratesOf, lastLine, ownLines, saidBy, unsaid, failure, refusal, endedBy, stops, stopAll, stoppedLately, openVideo, openPicture, openSound, soundThere, soundsThere, hearing, soundTo, soundInPart, mediaEnd, standing, lastTill, fromOrigin, seekTo, shownPicture, colorOf, colorIn, SHIFT, unindexed, readableCopy, gapsOf, packetTimes, together, frameTimes, STANDS, onShow };
+module.exports = { MISSING, ffmpegPath, ffprobePath, checkTools, unanswered, run, mustRun, unfinished, SHORT_FILE, sameGiven, withGiven, opening, probe, measureLength, framesPast, UNSTATED, pickEncoder, rational, ratesOf, lastLine, ownLines, saidBy, unsaid, failure, refusal, endedBy, stops, stopAll, stoppedLately, openVideo, openPicture, openSound, soundThere, soundsThere, hearing, soundTo, fillsOf, soundInPart, mediaEnd, standing, lastTill, fromOrigin, seekTo, shownPicture, colorOf, colorIn, SHIFT, unindexed, readableCopy, gapsOf, packetTimes, together, frameTimes, STANDS, onShow };
