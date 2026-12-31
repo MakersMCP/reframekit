@@ -13,7 +13,7 @@ const { spawnSync } = require("node:child_process");
 const { probe: kitProbe } = require("../skills/reframekit/scripts/lib/ffmpeg");
 const { toPlain, tableOf, tableName } = require("../skills/reframekit/scripts/lib/hdr");
 const { drawLooks } = require("../skills/reframekit/scripts/lib/sheet");
-const { describePicture, dir, frameAt, paintedVideo, windowFrames, cli, runParams, outDir } = require("./helpers");
+const { describePicture, dir, ffmpeg, frameAt, paintedVideo, windowFrames, cli, runParams, outDir } = require("./helpers");
 
 const PATCHES = [[238, 238, 233], [255, 255, 255], [128, 128, 128], [0, 0, 0], [26, 107, 69], [200, 30, 30], [30, 60, 200], [240, 200, 20], [246, 245, 241], [255, 0, 255], [90, 140, 200], [60, 60, 70]];
 // What a Mac shows of an HDR video on an ordinary screen, measured with macOS
@@ -187,6 +187,25 @@ test("a phone's recording in Display P3 has its colors on a ground of any kind, 
     const { rgb, got, off } = farthest((x, y) => shown(seen.at(1, Math.round((W - w) / 2 + w * x), Math.round(H * y))));
     assert.ok(off <= 5, `${place} on ${pad.kind}: ${rgb} came out as ${got}`);
   }
+});
+
+// A film cut free of its black bars hides them in the file: a player goes by the 720 lines
+// it is stored with, and so does ffmpeg from 7.1 on show its middle 536 alone.
+test("a video that does not name its matrix is read by the lines it is stored with, also where it hides some of them", async () => {
+  const file = path.join(dir, "hides-lines.mp4");
+  ffmpeg(["-i", fileOf(...VIDEOS[0]), "-c:v", "libx264", "-crf", "4", "-pix_fmt", "yuv420p", file]);
+  const box = Buffer.alloc(40);
+  box.writeUInt32BE(40, 0);
+  box.write("clap", 4, "latin1");
+  [1280, 1, 536, 1, 0, 1, 0, 1].forEach((n, i) => box.writeInt32BE(n, 8 + 4 * i));
+  describePicture(file, box);
+  const { video } = kitProbe(file);
+  assert.ok(video.colorSpace === "" || video.colorSpace === "unknown", video.colorSpace);
+  assert.ok([536, 720].includes(video.height), String(video.height));
+  const [W, H, key] = video.height === 536 ? [640, 268, "2.388:1"] : [640, 360, "16:9"];
+  const seen = await windowFrames(file, { shots: [{ n: 1, start: 0, end: 0.2, fade: 0, windows: { [key]: { mode: "full" } } }], key, place: `${W}x${H}` });
+  const { rgb, got, off } = farthest((x, y) => shown(seen.at(1, Math.round(W * x), Math.round(H * y))));
+  assert.ok(off <= 6, `${rgb} came out as ${got}`);
 });
 
 // Three colors as an HDR video stores them (of 1023), each with a channel that
