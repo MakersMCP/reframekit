@@ -21,8 +21,8 @@ const { fitFocus, focusShots, pagesFor, lookAt, apartWords, pagesAsJson, names }
 const { checkFile, layoutOf } = require("./check");
 const { cutText } = require("./mp4");
 const { hold } = require("./media");
-const { formatsJson, formatsMarkdown, planMarkdown, nextParams, madeBefore, resizedText } = require("./report");
-const { parsePlaces, placeFor, heldTo, askedMb, sized, othersPreview, shapeOf, PLACES, OWNERS } = require("./places");
+const { formatsJson, formatsMarkdown, planMarkdown, nextParams, madeBefore, resizedText, sendableText } = require("./report");
+const { parsePlaces, placeFor, heldTo, askedMb, sized, wholeSize, othersPreview, shapeOf, PLACES, OWNERS } = require("./places");
 const { askedPart, plannedPart, partWanted, partIn, partWords, timeWords, spanOf, cropOfPart, partShown, flashNotes, onFilesClock, backAt } = require("./part");
 const { slug, defaultOut, digestOf, handMade, planBehind, claim, wayTo, sweep, undoneNotes, openStage, wayIn, sure, NEW, finishStage, drop, turn, printOf, printOfBytes, readGiven, sizeOf, folded, pathFrom, fromStart, SHEET, LOOKS, WHY, LINK } = require("./folder");
 const version = require("./version");
@@ -291,6 +291,15 @@ function steadyRate(v) {
   let own = v.variable ? 0 : v.baseFps || v.fps;
   while (own > 60.5) own /= 2;
   return own >= 10 ? own : undefined;
+}
+
+// Whether a video is by itself what whole.mp4 is: H.264 in 4:2:0 with 8 bits and whole
+// frames, AAC or no sound beside it, in an MP4 or a MOV by its name too, no larger, at
+// a rate no higher and in ordinary color.
+function sendable({ video: v, sounds, demuxer }, name, lines) {
+  const { width, height } = wholeSize({ width: v.displayWidth, height: v.displayHeight }, lines);
+  return /\bmov\b/.test(demuxer) && /\.(mp4|mov)$/i.test(name) && v.codec === "h264" && /^yuvj?420p$/.test(v.pixFmt) && !v.interlaced && !/smpte2084|arib-std-b67/.test(v.colorTransfer)
+    && width > v.displayWidth - 2 && height > v.displayHeight - 2 && !((v.baseFps || v.fps) > 60.5) && sounds.length < 2 && sounds.every((s) => s.codec === "aac");
 }
 
 // The notes for the files that run slower than the others of a run, as their
@@ -980,7 +989,7 @@ async function reframed(video, options) {
     const saidAt = said ? notes.push(said) - 1 : null;
     const jump = soundTo(info);
     if (jump.late.length) notes.push(`${lateWords(jump.late.map((n) => hearing(info)[n].track), jump.end, "the video")}.`);
-    if (isHdr) notes.push(hdr("The files and the pictures of the plan have it"));
+    if (isHdr) notes.push(hdr(entire ? "whole.mp4 has it" : "The files and the pictures of the plan have it"));
     const timeline = given ? null : timelineFor(source, info.duration);
     if (timeline && timeline.ignored) notes.push(`${path.basename(timeline.file)} was left out: ${timeline.ignored}.`);
     const steps = given ? null : stepsFor(source, { given: options.steps || "", read: args.steps, duration: info.duration, width: v.displayWidth, height: v.displayHeight });
@@ -1188,6 +1197,8 @@ async function reframed(video, options) {
 
     // The whole video's sound keeps its loudness where no other is asked for.
     const lufs = options.lufs === undefined ? (entire ? null : -14) : options.lufs;
+    // Whether a sound of it is not the video's own on both sides.
+    let sided = false;
     // When each frame of the video is shown, for the files' places and for a
     // window that moves, which has to know it also where only reading the
     // frames themselves tells (ffmpeg.js frameTimes()).
@@ -1232,6 +1243,7 @@ async function reframed(video, options) {
       // One on one side alone, or whose sides take each other away, goes to both, and so do
       // a left and a right one of which one holds next to nothing.
       const sides = await once(sidesOf);
+      sided = sides.some(({ side }) => side.size);
       jobs.forEach((job, n) => ["side", "both"].forEach((name) => known(job, name, sides[n][name])));
       for (const one of hearing(info)) for (const side of ["left", "right", "against"]) {
         const those = jobs.filter((_, n) => sides[n].side.get(one.index) === side);
@@ -1334,6 +1346,10 @@ async function reframed(video, options) {
     // A file encoded again for its place's file size limit: a lower bit
     // rate over the most it takes, a steady one under the least.
     for (const f of files) if (!f.sameAs && (f.twoPass || f.raised)) notes.push(resizedText(f));
+    // Where the run changes nothing of the video and that is what every player takes, it goes as it is.
+    const { bytes: most = {} } = places[0].limits;
+    const edited = part || options.seconds || options.fps || options.lufs !== undefined || options.soundTracks || sided;
+    if (entire && !edited && sourceBytes <= (most.max || Infinity) && sendable(info, video, options.lines)) notes.push(sendableText({ name: video, bytes: sourceBytes, mb: most.asked, sound: Boolean(info.audio), saysPlace: info.saysPlace }));
     const misses = files.filter((f) => lufs !== null && !f.sameAs && f.lufs !== null && Math.abs(f.lufs - lufs) > 0.5);
     if (misses.length) notes.push(`${misses.map((f) => `${f.file} came out at ${f.lufs.toFixed(1)} LUFS`).join(", ")}, more than half a unit from ${lufs} LUFS after every try to set it.`);
 

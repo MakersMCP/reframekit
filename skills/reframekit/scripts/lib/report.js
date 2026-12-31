@@ -228,6 +228,13 @@ function dynamicText(dyn, loudnorm = {}) {
   return said.join(" ");
 }
 
+// The words for a video that needs no run to be sent, as it is by itself what
+// whole.mp4 is (reframe.js sendable()), under the size asked for where one was: each
+// encode takes something of a picture, so it is the better file of the two.
+function sendableText({ name, bytes, mb, sound, saysPlace }) {
+  return `The video itself ${mb ? `weighs ${size(bytes)}, within the ${mb} MB asked for, and ` : ""}is H.264${sound ? " with AAC" : ""} in ${/\.mov$/i.test(name) ? "a MOV" : "an MP4"} already, which browsers, phones and computers play. ${saysPlace ? "It could go as it is, but it says where it was filmed, which whole.mp4 does not." : "It can go as it is: whole.mp4 is made anew from it and holds no more."}`;
+}
+
 // The words for a file encoded again to meet its place's file size limit:
 // at a lower bit rate for one that came out over the most it takes, in
 // two passes with x264, up to five times, and at a steady bit rate for one under
@@ -566,4 +573,4 @@ function planMarkdown({ video, info, picture = null, shots, shapes, cover, notes
   return lines.join("\n").replace(/\n+$/, "") + "\n";
 }
 
-module.exports = { lengthText, quietWords, formatsJson, formatsMarkdown, planMarkdown, sourcesOf, nextParams, paramsLine, runWith, madeBefore, quote, codeSpan, size, limitSize, resizedText };
+module.exports = { lengthText, quietWords, formatsJson, formatsMarkdown, planMarkdown, sourcesOf, nextParams, paramsLine, runWith, madeBefore, quote, codeSpan, size, limitSize, resizedText, sendableText };

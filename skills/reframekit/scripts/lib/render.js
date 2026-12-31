@@ -794,7 +794,8 @@ const silentGraph = (end) => `anullsrc=channel_layout=stereo:sample_rate=48000,a
 // Both the video itself and a file made to a size look farther for what moved (`far`):
 // x264 looks 16 pixels round about by itself, and a page that scrolls moves by more from
 // one frame to the next. Four recordings held 0.5, 0.6, 2.7 and 8.6 dB more so in the same
-// two passes, the most where a phone's list scrolls, in a fifth more time.
+// two passes, the most where a phone's list scrolls, in 7 to 12 percent more time (on
+// leaves in the wind in half as much again).
 function videoArgs({ encoder, fps, maxrate, aim = 0, level = null, bitrate, floor = false, whole = false, pass, passlog, height, width }) {
   const gop = String(Math.max(1, Math.round(rateValue(fps) * (whole ? 10 : 2))));
   const far = whole || (bitrate && !floor);

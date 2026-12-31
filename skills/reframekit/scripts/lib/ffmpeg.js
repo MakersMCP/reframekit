@@ -818,6 +818,8 @@ function probe(file, name = file, held = null, given = false, asked = null) {
     sounds,
     heard,
     formatName: format.format_name || "",
+    // Whether it says where it was filmed, as an iPhone's and an Android phone's do.
+    saysPlace: Object.keys(format.tags || {}).some((key) => /\blocation\b/i.test(key)),
     bitRate: Number(format.bit_rate) || 0,
     startTime: Number(format.start_time) || 0,
     video,

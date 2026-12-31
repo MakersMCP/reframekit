@@ -92,6 +92,32 @@ test("a video that is under the size already is encoded once", () => {
   assert.doesNotMatch(notes, /encoded again/);
 });
 
+test("a video that fits by itself and is what every player takes is said to be ready to go as it is, and no other", () => {
+  const clip = (name, ext, ...how) => fixture(name, { name: "whole", ext, make: (file) => ffmpeg(["-f", "lavfi", "-i", "testsrc2=s=320x180:r=30:d=2", "-f", "lavfi", "-i", "sine=f=440:r=48000:d=2,volume=0.3", ...how, file]) });
+  const h264 = ["-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p"];
+  const plain = clip("plain", "mp4", ...h264, "-c:a", "aac");
+  const said = (video, params) => made(video, params).formats.notes.filter((note) => /as it is/.test(note));
+  const weighs = `${Math.round(fs.statSync(plain).size / 1e3)} KB`;
+  const END = "already, which browsers, phones and computers play. It can go as it is: whole.mp4 is made anew from it and holds no more.";
+  assert.deepEqual(said(plain, { mb: 1 }), [`The video itself weighs ${weighs}, within the 1 MB asked for, and is H.264 with AAC in an MP4 ${END}`]);
+  assert.deepEqual(said(plain, { for: "whole" }), [`The video itself is H.264 with AAC in an MP4 ${END}`]);
+  assert.deepEqual(said(plain, { resolution: "720p" }), [`The video itself is H.264 with AAC in an MP4 ${END}`]);
+  assert.deepEqual(said(clip("mute", "mov", ...h264, "-an"), { mb: 1 }).map((note) => note.replace(/ weighs \d+ KB, within the 1 MB asked for, and/, "")), [`The video itself is H.264 in a MOV ${END}`]);
+  // A phone's film can name the place it was filmed at, which no file of this kit holds.
+  assert.deepEqual(said(clip("placed", "mp4", ...h264, "-c:a", "aac", "-metadata", "location=+41.0082+028.9784/"), { for: "whole" }), ["The video itself is H.264 with AAC in an MP4 already, which browsers, phones and computers play. It could go as it is, but it says where it was filmed, which whole.mp4 does not."]);
+  // Not where the run changes something of it: a part, its rate, its loudness, its lines.
+  for (const params of [{ mb: 1, to: 1 }, { mb: 1, fps: 25 }, { mb: 1, lufs: -14 }, { mb: 1, resolution: "144p" }]) assert.deepEqual(said(plain, params), [], JSON.stringify(params));
+  // Nor where it weighs more, or some player shows no picture of it or plays it silent.
+  const large = grainy(8);
+  assert.ok(fs.statSync(large).size > 1e6);
+  assert.deepEqual(said(large, { mb: 1 }), []);
+  for (const [name, ext, ...how] of [["full", "mp4", ...h264.slice(0, 4), "-pix_fmt", "yuv444p", "-c:a", "aac"], ["mp3", "mp4", ...h264, "-c:a", "libmp3lame"], ["box", "mkv", ...h264, "-c:a", "aac"], ["fields", "mp4", ...h264, "-flags", "+ilme+ildct", "-x264-params", "tff=1", "-c:a", "aac"], ["left", "mp4", "-af", "pan=stereo|c0=c0|c1=0*c0", ...h264, "-c:a", "aac"]]) assert.deepEqual(said(clip(name, ext, ...how), { mb: 1 }), [], name);
+  // One in HDR gets ordinary colors, and its note names what there is: no plan and no pictures of one.
+  const { notes } = made(clip("hlg", "mp4", "-vf", "setparams=color_primaries=bt2020:color_trc=arib-std-b67:colorspace=bt2020nc", ...h264, "-color_primaries", "bt2020", "-color_trc", "arib-std-b67", "-colorspace", "bt2020nc", "-c:a", "aac"), { mb: 1 });
+  assert.match(notes, /^The video is in HDR\. whole\.mp4 has it in ordinary color \(SDR\), /m);
+  assert.doesNotMatch(notes, /as it is/);
+});
+
 test("the whole video's sound is as loud as it was, unless a loudness is asked for", () => {
   const film = fixture("twoShots");
   const was = loudness(film).integrated;
