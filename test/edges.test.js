@@ -126,6 +126,30 @@ test("a video that hides the edges of its picture, as an iPhone's Live Photo doe
   assert.deepEqual([light(40, 40), light(12, 40), light(68, 40), light(40, 12), light(40, 68)], [true, false, false, false, false], "the white sign stands in the middle of the part asked for");
 });
 
+test("a turn that a picture's frames alone name is left out, as players leave it out", () => {
+  // White, black, gray and light gray, a quarter each.
+  const plain = path.join(dir, "no-message.mp4");
+  ffmpeg(["-f", "lavfi", "-i", "color=c=white:s=640x360:r=30:d=1", "-vf", "drawbox=x=320:y=0:w=320:h=180:color=0x202020:t=fill,drawbox=x=0:y=180:w=320:h=180:color=0x606060:t=fill,drawbox=x=320:y=180:w=320:h=180:color=0xa0a0a0:t=fill", ...ENCODE, "-g", "10", plain]);
+  const quarters = (file) => {
+    const { width, height, at } = frameAt(file, 0.5);
+    return [[1, 1], [3, 1], [1, 3], [3, 3]].map(([x, y]) => at(Math.round((x * width) / 4), Math.round((y * height) / 4))[0]);
+  };
+  for (const angle of [90, 45]) {
+    const file = path.join(dir, `message-${angle}.mp4`);
+    // Each key frame names it, and no other does.
+    ffmpeg(["-i", plain, "-c", "copy", "-bsf:v", `h264_metadata=display_orientation=insert:rotate=${angle}`, file]);
+    assert.ok(!probe(file).video.sideData.some((side) => Number(side.rotation)), "the file names no turn");
+    const { out, formats } = run(file, ["--for", "320x180"], `message-${angle}`);
+    assert.deepEqual([formats.source.width, formats.source.height], [640, 360]);
+    const made = path.join(out, "320x180.mp4");
+    assert.ok(!probe(made).video.sideData.some((side) => Number(side.rotation)), "nor does the file made of it");
+    const seen = quarters(made);
+    assert.ok([255, 32, 96, 160].every((gray, i) => Math.abs(gray - seen[i]) <= 6), `${angle} degrees: ${seen}`);
+    const frames = spawnSync("ffprobe", ["-v", "error", "-select_streams", "v:0", "-count_packets", "-show_entries", "stream=nb_read_packets", "-of", "csv=p=0", made], { encoding: "utf8" });
+    assert.equal(parseInt(frames.stdout, 10), 30, "each of its frames is there once");
+  }
+});
+
 test("pixels that are not square are made square first", () => {
   const file = make("anamorphic", ["-f", "lavfi", "-i", "color=c=0x203040:s=480x360:r=30:d=2", "-f", "lavfi", "-i", "color=c=white:s=30x40:r=30:d=2", "-filter_complex", "[0][1]overlay=x='40+150*t':y=160,setsar=4/3[v]", "-map", "[v]", ...ENCODE]);
   const { out, formats } = run(file, ["--for", "360x640"], "anamorphic");

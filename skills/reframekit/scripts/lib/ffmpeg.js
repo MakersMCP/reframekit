@@ -702,13 +702,14 @@ function probe(file, name = file, held = null, given = false, asked = null) {
     // H.264 in an MP4 or a MOV.
     const unordered = v.codec_name === "h264" && /^(|unknown)$/.test(v.field_order || "");
     const fieldOrder = (unordered && fieldsOf(opened, v.index)) || v.field_order || "";
-    const sideRotation = (v.side_data_list || []).map((d) => Number(d.rotation)).find((n) => Number.isFinite(n));
+    const sides = v.side_data_list || [];
+    const sideRotation = sides.map((d) => Number(d.rotation)).find((n) => Number.isFinite(n));
     const rotation = Number.isFinite(sideRotation) ? sideRotation : Number((v.tags || {}).rotate) || 0;
     const [sn, sd] = String(v.sample_aspect_ratio || "1:1").split(":").map(Number);
     const sar = sn > 0 && sd > 0 ? sn / sd : 1;
     // Without the edges the file hides, as an iPhone's Live Photo does: ffmpeg cuts them
     // off by itself from 7.1 on, and its ffprobe names them from then on.
-    const { crop_left: left = 0, crop_right: right = 0, crop_top: top = 0, crop_bottom: bottom = 0 } = (v.side_data_list || []).find((side) => side.side_data_type === "Frame Cropping") || {};
+    const { crop_left: left = 0, crop_right: right = 0, crop_top: top = 0, crop_bottom: bottom = 0 } = sides.find((side) => side.side_data_type === "Frame Cropping") || {};
     const width = Math.max(0, (Number(v.width) || 0) - left - right);
     const height = Math.max(0, (Number(v.height) || 0) - top - bottom);
     // Square pixels first, then the turn.
@@ -731,6 +732,8 @@ function probe(file, name = file, held = null, given = false, asked = null) {
       displayWidth: w,
       displayHeight: h,
       rotation: ((Math.round(rotation) % 360) + 360) % 360,
+      // Whether the file says how its picture is turned or mirrored (see openVideo()).
+      placed: Boolean(Number((v.tags || {}).rotate)) || sides.some((side) => side.rotation !== undefined || side.side_data_type === "Display Matrix"),
       sar: Math.abs(sar - 1) < 0.001 ? "1:1" : `${sn}:${sd}`,
       sarValue: sar,
       // Its rates, and whether its frames do not come at one steady rate.
@@ -1040,8 +1043,17 @@ async function framesPast(info, name = info.file, to = null) {
 // window's crop can fail. -reinit_filter 0 keeps the graph, and every
 // graph that reads the picture starts with shownPicture(), which turns
 // each frame to the size and the format of the first.
+//
+// A turn that the picture's frames name and the file does not, a message in an
+// H.264 stream or the Exif of a motion JPEG, players leave out, and ffmpeg from
+// 6.1 on follows: a damaged one in a recording of a TV channel turns the
+// picture by any angle. It is left out here too, and shownPicture() takes it
+// off the frames, or a file made of them would name it. ffmpeg 6.1 builds the
+// graph again, whatever -reinit_filter says, at each frame that begins or ceases
+// to name a turn: with one of 0 given for the whole picture, every frame names that.
 const SHIFT = 1;
-const openVideo = (info, file = info.file) => ["-copyts", "-itsoffset", String(SHIFT), "-reinit_filter:v", "0", ...opening(info, file)];
+const noTurn = () => ["-noautorotate", ...(/^n?6\.1\b/.test(found() ? checked.version : "") ? ["-display_rotation", "0"] : [])];
+const openVideo = (info, file = info.file) => ["-copyts", "-itsoffset", String(SHIFT), "-reinit_filter:v", "0", ...(info.video && !info.video.placed ? noTurn() : []), ...opening(info, file)];
 const fromOrigin = (info) => ((Number.isFinite(info.origin) ? info.origin : 0) + SHIFT).toFixed(6);
 
 // The options, before openVideo()'s, that have a reading of the frames from
@@ -1090,7 +1102,7 @@ function together(list, keys) {
 
 // The picture at the size it is shown, in square pixels, a frame of
 // another size scaled to it; `how` adds scale's own options.
-const shownPicture = (info, how = "") => `scale=${info.video.displayWidth}:${info.video.displayHeight}${how},setsar=1`;
+const shownPicture = (info, how = "") => `${info.video.placed ? "" : "sidedata=mode=delete:type=DISPLAYMATRIX,"}scale=${info.video.displayWidth}:${info.video.displayHeight}${how},setsar=1`;
 
 // The pixel formats that store a picture as red, green and blue, or gray.
 const RGB_FORMATS = /^(rgb|bgr|argb|abgr|rgba|bgra|gbr|0rgb|0bgr|rgb0|bgr0|pal8|ya8|gray)/;
