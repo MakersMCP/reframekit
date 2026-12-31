@@ -18,7 +18,7 @@ const { escaped, terminal } = require("./text");
 const { findProgram } = require("./program");
 const { chunksOf } = require("./chunks");
 const { statedSound, statedEnd, lastStands, heardOf, soundEnd, unsure, noDecoder, Clock } = require("./tracks");
-const { fieldsNamed, LOOK, framesWhole, madeWhole } = require("./fields");
+const { fieldsNamed, fieldsFound, linesTurned, madeWhole } = require("./fields");
 const { kindOf, isHdr } = require("./hdr");
 // Which ffmpeg and ffprobe a run starts (FFMPEG_PATH, FFPROBE_PATH, the
 // LAUNCH_FILM_ names, PATH), found and asked their versions before any
@@ -732,8 +732,8 @@ function probe(file, name = file, held = null, given = false, asked = null) {
       displayWidth: w,
       displayHeight: h,
       rotation: ((Math.round(rotation) % 360) + 360) % 360,
-      // How far with the clock ffmpeg turns it, which the older tag counts so.
-      clockwise: Number.isFinite(sideRotation) ? -sideRotation : rotation,
+      // How far with the clock ffmpeg turns its lines, which the older tag counts so.
+      clockwise: linesTurned(sides, Number.isFinite(sideRotation) ? -sideRotation : rotation),
       // Whether the file says how its picture is turned or mirrored (see openVideo()).
       placed: Boolean(Number((v.tags || {}).rotate)) || sides.some((side) => side.rotation !== undefined || side.side_data_type === "Display Matrix"),
       sar: Math.abs(sar - 1) < 0.001 ? "1:1" : `${sn}:${sd}`,
@@ -882,15 +882,17 @@ function fieldsOf(opened, index) {
   return first("eq(interlace_type,BOTTOMFIRST)") ? "bb" : "tt";
 }
 
-// The video, and whether its frames have to be made whole (`interlaced`), as those of two
-// fields each do: by what it says of them, then by the pictures themselves (fields.js). A
-// look that fails tells nothing, and they are as it says.
+// The video, and what its frames need to be whole pictures (`interlaced`), as those of two
+// fields each do, or null: by what it says of them, then by the pictures themselves
+// (fields.js). A look that fails tells nothing, and they are as it says.
 async function fieldsIn(info) {
-  let interlaced = fieldsNamed({ codec: "", fieldOrder: info.video.fieldOrder }) === true;
-  if (interlaced) {
-    const { stderr } = await run(["-hide_banner", "-nostdin", "-nostats", "-loglevel", "info", "-noautorotate", ...opening(info), "-map", `0:${info.video.index}`, ...LOOK], { held: info.held });
-    interlaced = !framesWhole(stderr);
-  }
+  const { fieldOrder, index } = info.video;
+  const look = async (how, level) => {
+    const { stdout, stderr } = await run(["-hide_banner", "-nostdin", "-nostats", "-loglevel", level, "-noautorotate", ...opening(info), "-map", `0:${index}`, ...how], { held: info.held, collect: true });
+    return `${stdout}\n${stderr}`;
+  };
+  // Where it names no order the first frame has been asked (fieldsOf()).
+  const interlaced = fieldsNamed({ codec: "", fieldOrder }) ? await fieldsFound({ codec: "", fieldOrder }, look) : null;
   return { ...info, video: { ...info.video, interlaced } };
 }
 
@@ -1121,8 +1123,8 @@ const shownPicture = (info, how = "") => `${unturned(info)}scale=${info.video.di
 
 // The same of an interlaced one (fieldsIn()), each of its frames made a whole picture.
 const wholePicture = (info) => {
-  const { displayWidth: w, displayHeight: h, clockwise } = info.video;
-  return `${unturned(info)}${madeWhole(clockwise, (onSide) => `scale=${onSide ? `${h}:${w}` : `${w}:${h}`}:flags=lanczos:interl=-1,setsar=1,`)}`;
+  const { displayWidth: w, displayHeight: h, clockwise, interlaced } = info.video;
+  return `${unturned(info)}${madeWhole(clockwise, { ...interlaced, scaled: (onSide) => `scale=${onSide ? `${h}:${w}` : `${w}:${h}`}:flags=lanczos:interl=-1,setsar=1,` })}`;
 };
 
 // The pixel formats that store a picture as red, green and blue, or gray.

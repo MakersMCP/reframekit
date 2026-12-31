@@ -17,7 +17,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const { run, mustRun, unfinished, SHORT_FILE, opening, pickEncoder, probe, failure, refusal, saidBy, endedBy, openPicture, openSound, hearing, soundTo, standing, lastTill, fromOrigin, shownPicture, wholePicture, colorOf, colorIn, STANDS } = require("./ffmpeg");
-const { SIDES, sidesSaid, sideOf, onBoth, placed, wideOf, ownSide, asOne, onTwoSides, filling, TO_METER } = require("./tracks");
+const { SIDES, sidesSaid, sideOf, onBoth, placed, wideOf, ownSide, lopsided, asOne, onTwoSides, filling, TO_METER } = require("./tracks");
 const { wayIn, NEW } = require("./folder");
 const { windowPath, windowOf, shotAt, slackAt } = require("./plan");
 const { shapeOf, OWNERS } = require("./places");
@@ -628,21 +628,26 @@ async function measureLoudness(info, { end, lufs, work }) {
   return { i: num("input_i"), tp: num("input_tp"), lra: num("input_lra"), thresh: num("input_thresh"), offset: Number(raw.target_offset) };
 }
 
-// The side each sound track heard is on, where it is on one of its two alone or they take
-// each other away (tracks.js sideOf()), over [0, end): by the track's index in the file. No
-// reading that fails stops a run for it: such a track is heard as it is.
+// The `side` each sound track heard is on, where it is on one of its two alone or they take
+// each other away (tracks.js sideOf()), and those of a left and a right one that belong on
+// `both` (lopsided()), over [0, end): each by the track's index in the file. No reading
+// that fails stops a run for it: such a track is heard as it is.
 async function sidesOf(info, { end, work }) {
   const till = soundTo(info).late.length ? soundTill(info, end) : end;
-  const two = hearing(info).filter((one) => wideOf(one) === 2);
-  const sides = await Promise.all(
-    two.map(async (audio) => {
+  const heard = hearing(info);
+  const told = await Promise.all(
+    heard.map(async (audio) => {
+      const own = ownSide(audio, heard);
+      if (!own && wideOf(audio) !== 2) return [];
       const alone = { ...info, audio, heard: [audio] };
-      const r = await run(["-hide_banner", "-nostdin", "-nostats", "-loglevel", "info", ...openSound(alone), "-vn", "-sn", "-dn", "-map", `0:${audio.index}`, "-af", [...soundFrom(alone, till).chain, SIDES].join(","), "-f", "null", "-"], { cwd: work, held: info.held });
+      const chain = [...soundFrom(alone, till).chain, ...(own ? [onTwoSides({ channels: 1 })] : []), SIDES].join(",");
+      const r = await run(["-hide_banner", "-nostdin", "-nostats", "-loglevel", "info", ...openSound(alone), "-vn", "-sn", "-dn", "-map", `0:${audio.index}`, "-af", chain, "-f", "null", "-"], { cwd: work, held: info.held });
       const levels = r.code === 0 ? sidesSaid(r.stderr) : [];
-      return [audio.index, levels.length === 4 ? sideOf(levels) : null];
+      return levels.length === 4 ? levels : [];
     }),
   );
-  return new Map(sides.filter(([, side]) => side));
+  const side = heard.flatMap((one, n) => (wideOf(one) === 2 && told[n].length && sideOf(told[n]) ? [[one.index, sideOf(told[n])]] : []));
+  return { side: new Map(side), both: new Map(lopsided(heard, told.map(([level = NaN]) => level)).map(({ index }) => [index, true])) };
 }
 
 // How loud each of several sound tracks heard as one is in the video, over [0, end), in LUFS,
@@ -651,10 +656,11 @@ async function sidesOf(info, { end, work }) {
 async function trackLevels(info, { end, work }) {
   // Each as far as the one sound goes, where the times of one jump past that.
   const till = soundTo(info).late.length ? soundTill(info, end) : end;
+  const heard = hearing(info).map((one) => ({ ...one, side: null, both: false }));
   const levels = await Promise.all(
-    hearing(info).map(async (audio) => {
-      const alone = { ...info, audio: { ...audio, side: null }, heard: null };
-      const chain = [...soundFrom(alone, till).chain, onTwoSides({ ...alone.audio, own: ownSide(audio, hearing(info)) }), TO_METER, "ebur128=framelog=verbose"].join(",");
+    heard.map(async (audio) => {
+      const alone = { ...info, audio, heard: null };
+      const chain = [...soundFrom(alone, till).chain, onTwoSides({ ...audio, own: ownSide(audio, heard) }), TO_METER, "ebur128=framelog=verbose"].join(",");
       const r = await run(["-hide_banner", "-nostdin", "-nostats", "-loglevel", "info", ...openSound(alone), "-vn", "-sn", "-dn", "-map", `0:${audio.index}`, "-af", chain, "-f", "null", "-"], { cwd: work, held: info.held });
       const said = saidBy("ebur128", r.stderr);
       const m = /I:\s*(-?inf|nan|-?[\d.]+)/.exec(said.slice(said.indexOf("Integrated loudness:")));

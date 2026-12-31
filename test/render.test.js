@@ -1339,10 +1339,11 @@ test("whole pictures a file writes as interlaced stay as they are, a tape's fiel
   const CODED = ["-c:v", "libx264", "-pix_fmt", "yuv420p", "-qp", "4", "-flags", "+ildct+ilme", "-x264-params", "tff=1"];
   // Fine lines all over that move: how far each row is from the two beside it. Made whole
   // once more, the picture would lose them.
+  const LINES = "mandelbrot=s=320x180:r=25:start_scale=1.5:end_scale=0.3:end_pts=100";
   const whole = path.join(dir, "whole-as-fields.mp4");
-  ffmpeg(["-f", "lavfi", "-i", "mandelbrot=s=320x180:r=25:start_scale=1.5:end_scale=0.3:end_pts=100", "-t", "2", ...CODED, whole]);
-  const fine = (file) => {
-    const y = light(file);
+  ffmpeg(["-f", "lavfi", "-i", LINES, "-t", "2", ...CODED, whole]);
+  const fine = (file, from = 0) => {
+    const y = light(file).subarray(from * 57_600);
     let off = 0;
     for (let k = 0; k < y.length; k++) if (k % 57_600 >= 320 && k % 57_600 < 57_280) off += Math.abs(2 * y[k] - y[k - 320] - y[k + 320]);
     return off / y.length;
@@ -1364,6 +1365,18 @@ test("whole pictures a file writes as interlaced stay as they are, a tape's fiel
   const left = comb(made(tape, "768x576"), 768, 576);
   assert.ok(left < 0.1, `${left} pixels a row differ from the row above`);
 
+  // A film that says of each frame by itself what it holds: two seconds of a bar in fields,
+  // then two of such lines, which stay as they are.
+  const both = path.join(dir, "both.mkv");
+  ffmpeg(["-f", "lavfi", "-i", "color=c=0x303030:s=320x180:r=50:d=2", "-f", "lavfi", "-i", "color=c=white:s=40x180:r=50:d=2", "-f", "lavfi", "-i", `${LINES},trim=duration=2`, "-filter_complex", "[0][1]overlay=x=20+t*100,format=yuv420p,interlace=scan=tff:lowpass=0[a];[2]format=yuv420p,setfield=prog[b];[a][b]concat=n=2:v=1", "-r", "25", "-c:v", "ffv1", "-level", "3", "-flags", "+ildct+ilme", both]);
+  const [first, then] = [both, made(both, "320x180")].map((file) => fine(file, 50));
+  assert.ok(Math.abs(then - first) < 0.1 * first, `${first} behind the fields, then ${then}`);
+
+  // A HuffYUV, whose decoder says nothing of its frames, by what the file names.
+  const huff = crossing("huff.mkv", "320x180", "interlace=scan=tff:lowpass=0", ["-c:v", "huffyuv", "-pix_fmt", "yuv422p", "-flags", "+ildct+ilme"]);
+  assert.ok(comb(huff) > 2, `the HuffYUV has a comb: ${comb(huff)}`);
+  assert.ok(comb(made(huff, "320x180")) < 0.1, `${comb(made(huff, "320x180"))} pixels a row differ from the row above`);
+
   // Turned a quarter either way and upside down it comes out as it does upright, here with
   // pixels that are not square.
   const fields = crossing("lies.mp4", "240x180", "interlace=scan=tff:lowpass=0,setsar=4/3", CODED);
@@ -1376,6 +1389,40 @@ test("whole pictures a file writes as interlaced stay as they are, a tape's fiel
     const most = y.reduce((far, one, k) => Math.max(far, Math.abs(one - upright[k])), 0);
     assert.ok(most < 40, `turned by ${turn} a point is off by ${most}`);
   }
+  // Mirrored too, where ffmpeg knows how: 4.4 does not.
+  for (const [flip, back] of knows("-display_hflip") ? [["-display_hflip", "hflip"], ["-display_vflip", "vflip"]] : []) {
+    const file = path.join(dir, `lies${flip}.mp4`);
+    ffmpeg([flip, "-i", fields, "-c", "copy", file]);
+    const y = light(made(file, "320x180"), back);
+    const most = y.reduce((far, one, k) => Math.max(far, Math.abs(one - upright[k])), 0);
+    assert.ok(most < 40, `with ${flip} a point is off by ${most}`);
+  }
+});
+
+test("a part of a film whose first minute is whole pictures has no comb where the film has fields by then", () => {
+  // Written as interlaced from end to end: 62 seconds of 25 whole pictures each, then two of
+  // 50 fields, over which a bar goes four pixels a field.
+  const film = path.join(dir, "later.mp4");
+  ffmpeg([
+    "-f", "lavfi", "-i", "color=c=0x303030:s=160x96:r=50:d=64", "-f", "lavfi", "-i", "color=c=white:s=20x96:r=50:d=64",
+    "-filter_complex", "[0][1]overlay=x='mod(n*4,140)',format=yuv420p,split[a][b];[a]trim=end=62,select='not(mod(n,2))',setpts=N/25/TB,setfield=tff[x];[b]trim=start=62,setpts=N/50/TB,interlace=scan=tff:lowpass=0,setfield=tff[y];[x][y]concat=n=2:v=1",
+    "-r", "25", "-c:v", "libx264", "-preset", "ultrafast", "-qp", "4", "-flags", "+ildct+ilme", "-x264-params", "tff=1", film,
+  ]);
+  const out = outDir("later");
+  const run = cli([film, "--for", "160x96", "--from", "62", "--to", "64", "--out", out]);
+  assert.equal(run.status, 0, run.stderr);
+  // All but the first frames, by which it is told.
+  const rows = (file) => {
+    const y = light(file, "trim=start_frame=4,setpts=PTS-STARTPTS");
+    let off = 0;
+    for (let k = 0; k < y.length; k++) if (k % 15_360 >= 160 && Math.abs(y[k] - y[k - 160]) > 60) off++;
+    return off / (y.length / 160);
+  };
+  const part = path.join(dir, "later-part.mp4");
+  ffmpeg(["-ss", "62", "-i", film, "-c:v", "libx264", "-qp", "4", part]);
+  assert.ok(rows(part) > 4, `the part has a comb: ${rows(part)}`);
+  const left = rows(path.join(out, "160x96.mp4"));
+  assert.ok(left < 0.1, `${left} pixels a row differ from the row above`);
 });
 
 test("a window that moves shows what it follows where the path has it, within a pixel of the file, with no tremble in a video of 20 fps and no steps", async () => {

@@ -1204,11 +1204,12 @@ async function reframed(video, options) {
       };
       const fills = await fillsOf(info, video);
       for (const job of jobs) known(job, "fill", fills);
-      // One on one side alone, or whose sides take each other away, goes to both.
+      // One on one side alone, or whose sides take each other away, goes to both, and so do
+      // a left and a right one of which one holds next to nothing.
       const sides = await once(sidesOf);
-      jobs.forEach((job, n) => known(job, "side", sides[n]));
+      jobs.forEach((job, n) => ["side", "both"].forEach((name) => known(job, name, sides[n][name])));
       for (const one of hearing(info)) for (const side of ["left", "right", "against"]) {
-        const those = jobs.filter((_, n) => sides[n].get(one.index) === side);
+        const those = jobs.filter((_, n) => sides[n].side.get(one.index) === side);
         if (!those.length) continue;
         const files = those.flatMap((job) => job.places.map((p) => `${p.name}.mp4`));
         const [go, have] = files.length > 1 ? ["go", "Those files have"] : ["goes", "That file has"];

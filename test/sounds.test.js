@@ -138,9 +138,9 @@ test("a bell on both sides beside a voice on one is as loud over it as it was, i
   ffmpeg(["-i", sides("bell.mp4", "0", "0"), "-f", "lavfi", "-i", `aevalsrc=0.5*sin(2*PI*1000*t)+${bell}|${bell}:s=48000:d=4`, "-map", "0:v", "-map", "1:a", "-c:v", "copy", "-c:a", "pcm_s16le", file]);
   const { file: made, report } = run(file, {}, "bell");
   assert.equal(report.notes.filter((note) => /on the left side alone/.test(note)).length, 1);
-  // Six of its waves, and ten of the voice's.
+  // Three of its six waves, and five of the voice's.
   for (const side of [0, 1]) {
-    const over = db(level(made, [600], 2.0025, 2.0125, side) / level(made, VOICE, 0.3, 1.8, side));
+    const over = db(level(made, [600], 2.0025, 2.0075, side) / level(made, VOICE, 0.3, 1.8, side));
     assert.ok(Math.abs(over - db(1.6 / 0.5)) < 1, `the bell is ${over.toFixed(1)} dB over the voice`);
   }
 });
@@ -218,6 +218,10 @@ test("a sound whose channels ffmpeg's converter has no place for is in the files
   const pair = made("pair.mov", [[1, ":c=FL"], [1, ":c=FR"]]);
   assert.deepEqual(where(run(pair).file, 2), [[0], [1]]);
   assert.deepEqual(where(run(pair, { "sound-tracks": "2" }, "pair-one").file, 2), [[], [0, 1]]);
+  // One microphone on a recorder with two inputs: its voice on the left one, on the right next to nothing.
+  const hiss = path.join(dir, "pair-hiss.mov");
+  ffmpeg(["-i", pair, "-map", "0", "-c:v", "copy", "-c:a", "pcm_s16le", "-filter:a:1", "volume=-34dB", "-disposition:a", "default", hiss]);
+  assert.deepEqual(where(run(hiss).file, 2), [[0, 1], []]);
 });
 
 test("where ffmpeg's loudnorm left its last step before the end of a sound nothing is filled, of a part that ends behind it neither", async () => {
