@@ -17,7 +17,7 @@ const { cut } = require("./params");
 const { escaped, terminal } = require("./text");
 const { findProgram } = require("./program");
 const { chunksOf } = require("./chunks");
-const { statedSound, heardOf, soundEnd, unsure, noDecoder } = require("./tracks");
+const { statedSound, statedEnd, lastStands, heardOf, soundEnd, unsure, noDecoder } = require("./tracks");
 const { kindOf, isHdr } = require("./hdr");
 // Which ffmpeg and ffprobe a run starts (FFMPEG_PATH, FFPROBE_PATH, the
 // LAUNCH_FILM_ names, PATH), found and asked their versions before any
@@ -768,7 +768,7 @@ function probe(file, name = file, held = null, given = false, asked = null) {
   const sounds = spoken.map((s, n) => ({ ...soundOf(s), track: n + 1, on: !(indexed && s.disposition && s.disposition.default === 0) }));
   if (sounds.length > 1) for (const one of sounds) if (unsure(one)) one.undecoded = undecodedIn(opened, one.index);
   // Those the files have, as one.
-  const says = indexed && sounds.length > 1 ? soundStated(file, held) : null;
+  const says = indexed && sounds.length > 1 ? indexSays(statedSound, file, held) : null;
   if (says && says.length === sounds.length) for (const [n, { pause }] of says.entries()) sounds[n].pause = pause;
   const hears = asked ? asked.filter((n) => n < sounds.length) : heardOf(sounds, says);
   const heard = hears.map((n) => sounds[n]);
@@ -820,12 +820,13 @@ function probe(file, name = file, held = null, given = false, asked = null) {
   };
 }
 
-// What the index of an MP4 or a MOV says of its sound tracks, or null.
-function soundStated(file, held) {
+// What the index of an MP4 or a MOV says of its tracks, as one of the readers of
+// tracks.js takes it from there, or null.
+function indexSays(reader, file, held) {
   let fd = null;
   try {
     fd = held ? held.fd : fs.openSync(file, "r");
-    return statedSound(fd);
+    return reader(fd);
   } catch {
     return null;
   } finally {
@@ -966,20 +967,20 @@ async function measureLength(info, name = info.file, { last = false } = {}) {
 }
 
 // The last picture of a video, out of its packets in the file's order: take() gets each
-// one's second and how long it lasts, `at` is the second the last one shown comes at, and
-// end() the one it goes at, `step` after it where the file does not say. An MP4 or a MOV
-// (`info`) says of a packet how long it is until the next one is decoded. That is how long
-// its picture is shown only where they are stored in the order they are shown in: of a
-// recording that ffmpeg left the repeated frames out of, the last picture can be followed
-// by one shown before it, and seconds stand beside it that are no time of its own. The
-// file's last packet alone has its own length there, and the last picture stands no longer.
+// one's second, how long it lasts and whether the file keeps it from being shown, `at` is
+// the second the last one shown comes at, and end() the one it goes at, `step` after it
+// where the file does not say: what stands beside it is that in an MP4 or a MOV (`info`)
+// only where tracks.js lastStands() finds it so.
 function lastPicture(info) {
   const gaps = /\bmov\b/.test(info.demuxer);
   let at = -Infinity;
   let own = 0;
   let tail = 0;
+  let before = false;
   return {
-    take(t, lasts) {
+    take(t, lasts, hidden = false) {
+      before = !hidden && t < at;
+      if (hidden) return;
       tail = lasts;
       if (t > at) [at, own] = [t, lasts];
     },
@@ -987,8 +988,9 @@ function lastPicture(info) {
       return at;
     },
     end(step) {
-      const stands = gaps && tail > 0 ? Math.min(own, tail) : own;
-      return at + (stands > 0 ? stands : step);
+      if (!gaps) return at + (own > 0 ? own : step);
+      const clock = Number.isFinite(info.origin) ? info.origin : 0;
+      return at + (lastStands({ at: at + clock, own, tail, before }, indexSays(statedEnd, info.file, info.held)) || step);
     },
   };
 }
@@ -1010,9 +1012,7 @@ async function framesPast(info, name = info.file, to = null) {
   if (to !== null && to <= stated) return info;
   const last = lastPicture(info);
   try {
-    await packetsFrom(info, [v.index], { begin: stated - 1, what: `Looking for the last frame of ${name}` }, (_, at, lasts, hidden) => {
-      if (!hidden) last.take(at, lasts);
-    });
+    await packetsFrom(info, [v.index], { begin: stated - 1, what: `Looking for the last frame of ${name}` }, (_, at, lasts, hidden) => last.take(at, lasts, hidden));
   } catch (err) {
     if (err.stopped) throw err;
     return info;

@@ -16,6 +16,7 @@ const { fixture, ffmpeg, probe, inFile, loudness, frameAt, cli, outDir, dir, CLI
 const { layoutOf } = require("../skills/reframekit/scripts/lib/check");
 const { encodeJob, jobsFor, outputRate, sizeLimit } = require("../skills/reframekit/scripts/lib/render");
 const { probe: kitProbe, framesPast } = require("../skills/reframekit/scripts/lib/ffmpeg");
+const { asNine } = require("./fixtures/nine");
 const { parsePlaces } = require("../skills/reframekit/scripts/lib/places");
 
 const white = (r, g, b) => r > 200 && g > 200 && b > 200;
@@ -1142,9 +1143,9 @@ test("the last frame of a recording that never says how long a frame is shown is
 });
 
 test("a video whose frames go on past the length its file states for them is in the files to the last of them, and what an editor cut off without coding it again is not", async () => {
-  const filed = (file, lasts, more = [], never = /The picture of \S+ ends|shorter than/) => {
-    const out = outDir(path.basename(file, ".mp4") + more.join(""));
-    const run = cli([file, "--for", "320x180", "--out", out, ...more]);
+  const filed = (file, lasts, more = [], never = /The picture of \S+ ends|shorter than/, env = process.env) => {
+    const out = outDir(path.basename(file, ".mp4") + more.join("") + (env === process.env ? "" : "-nine"));
+    const run = cli([file, "--for", "320x180", "--out", out, ...more], { env });
     assert.equal(run.status, 0, run.stderr);
     assert.doesNotMatch(run.stdout, never);
     const { source, files } = JSON.parse(fs.readFileSync(path.join(out, "formats.json"), "utf8"));
@@ -1163,13 +1164,16 @@ test("a video whose frames go on past the length its file states for them is in 
   // The last of a few frames, seconds apart, stands for no longer than one of the source's: the
   // file has that beside it, or, where a frame shown before it is stored after it, the
   // seconds until that one is decoded, 2.8 of them. ffmpeg 4.4 takes 0.4 s for any of them.
+  // ffmpeg 9.1 has 7.16 s beside the one stored last, the time until the next is shown.
   for (const [name, at, end, order] of [["past-few", [0, 50, 110, 150, 220, 260, 330, 375], 15.04, ["-bf", "3"]], ["past-late", [0, 20, 50, 120, 299], 12, ["-bf", "1", "-x264-params", "b-adapt=0"]]]) {
     const few = paintedVideo(path.join(dir, `${name}.mp4`), { rate: "25", n: at.at(-1) + 1, paint: numbered, output: [...order, "-vf", `select='${at.map((n) => `eq(n,${n})`).join("+")}'`, ...(knows("-fps_mode") ? ["-fps_mode", "vfr"] : ["-vsync", "vfr"])] });
     assert.ok(inFile(few).find((s) => s.kind === "video").seconds < end - 0.05);
     const stored = spawnSync("ffprobe", ["-v", "error", "-select_streams", "v", "-show_entries", "packet=pts_time", "-of", "csv=p=0", few], { encoding: "utf8" }).stdout.trim().split("\n").map(parseFloat);
     assert.equal(stored.at(-1) < Math.max(...stored), name === "past-late", `${name}: ${stored}`);
-    const shown = filed(few, (seconds) => seconds.every((s) => s > end - 0.02 && s < end + 0.38));
-    assert.deepEqual([...new Set(shown)], at);
+    for (const env of [process.env, asNine(dir)]) {
+      const shown = filed(few, (seconds) => seconds.every((s) => s > end - 0.02 && s < end + 0.38), [], undefined, env);
+      assert.deepEqual([...new Set(shown)], at);
+    }
   }
   // As a phone cuts a recording of its screen: the frames go on in the file, and its
   // edit list ends it at 2.4 s, whatever ffprobe says of its length (4.4 gives the 4 s).
