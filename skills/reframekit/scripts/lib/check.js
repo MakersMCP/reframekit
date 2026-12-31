@@ -13,7 +13,7 @@ const crypto = require("node:crypto");
 const { probe, measureLength, soundThere, hearing, packetTimes, sameGiven, withGiven } = require("./ffmpeg");
 const { names } = require("./focus");
 const { partWords } = require("./part");
-const { SOURCES, placeFor, parsePlaces, SOCIAL, PLACES, sized, sizeWords, shapeOf, safeAreaFor } = require("./places");
+const { SOURCES, placeFor, parsePlaces, heldTo, askedMb, SOCIAL, PLACES, sized, sizeWords, shapeOf, safeAreaFor } = require("./places");
 const { readCaptions, boxesFor, SLIMMEST } = require("./captions");
 const { slug, readJson, readText, marked, pathFrom, fromHere, real, apart, unwritable, wayTo, reportWritten, makeMissing, removeMade, hold: holdFolder, letGo, into, through, reach, halfChanged, turn, WHY, LINK, LINKED, isLink } = require("./folder");
 const { layoutOf, cutText, strayText, MOST } = require("./mp4");
@@ -151,7 +151,8 @@ function checkFile(file, place, { info = null, layout = null, gif } = {}) {
   if (L.width) add("width", w <= L.width.max ? "pass" : level(L.width), `${L.width.max} px at most`, `${w} px`, L.width);
   if (place.custom) {
     if (place.width) add("size", w === place.width && h === place.height ? "pass" : "warn", `${place.width}x${place.height}`, `${w}x${h}`, null);
-  } else if (!L.side && !L.size && !L.width && !L.pixels && !L.exact) add("size", w >= place.width * 0.66 || h >= place.height * 0.66 ? "pass" : "warn", `about ${place.width}x${place.height}`, `${w}x${h}`, null);
+  } else if (place.whole) add("size", "info", "", `${w}x${h}`, null);
+  else if (!L.side && !L.size && !L.width && !L.pixels && !L.exact) add("size", w >= place.width * 0.66 || h >= place.height * 0.66 ? "pass" : "warn", `about ${place.width}x${place.height}`, `${w}x${h}`, null);
   if (v.sar !== "1:1") add("square pixels", "warn", "1:1", v.sar, null);
   if (v.rotation) add("rotation", "warn", "none: the picture stored upright", `${v.rotation} degrees in the metadata`, null);
 
@@ -177,7 +178,7 @@ function checkFile(file, place, { info = null, layout = null, gif } = {}) {
   } else add("length", "info", "", secs(d), null);
   if (L.bytes) {
     const ok = (L.bytes.min === undefined || i.bytes >= L.bytes.min) && (L.bytes.max === undefined || i.bytes <= L.bytes.max);
-    const limit = (n) => (n >= 1e9 ? `${Math.round(n / 1e7) / 100} GB` : n >= 1e6 ? `${Math.round(n / 1e4) / 100} MB` : `${Math.round(n / 10) / 100} KB`);
+    const limit = (n) => (n >= 1e9 ? `${Math.round(n / 1e7) / 100} GB` : n >= 5e5 ? `${Math.round(n / 1e4) / 100} MB` : `${Math.round(n / 10) / 100} KB`);
     const want = L.bytes.min !== undefined ? `${limit(L.bytes.min)} to ${limit(L.bytes.max)}` : `${limit(L.bytes.max)} at most`;
     add("file size", ok ? "pass" : level(L.bytes), want, size(i.bytes), L.bytes);
   } else add("file size", "info", "", size(i.bytes), null);
@@ -561,7 +562,8 @@ function listedFiles(formats, places = null, given = false) {
     if (!f || typeof f.file !== "string" || !f.file) throw new Error(`${formats}: file ${i + 1} has no file name`);
     if (places && !places.some((p) => p.name === f.place)) continue;
     const place = places ? places.find((p) => p.name === f.place) : listedPlace(f.place, f.label);
-    files.push({ file: path.join(base, path.basename(f.file)), place, part });
+    // A file made under a size asked for is held to that size.
+    files.push({ file: path.join(base, path.basename(f.file)), place: askedMb(f.mb) ? heldTo(place, f.mb) : place, part });
   }
   if (!files.length) throw new Error(`${formats} lists no file for ${places ? places.map((p) => p.name).join(", ") : "any place"}`);
   return files;

@@ -4,7 +4,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const version = require("./lib/version");
-const { PLACES, NAMES, parsePlaces, shapeOf, shapeWords } = require("./lib/places");
+const { PLACES, NAMES, parsePlaces, heldTo, askedMb, MB_LEAST, MB_MOST, askedLines, LINES_LEAST, WHOLE_MOST, shapeOf, shapeWords } = require("./lib/places");
 const { SECONDS_LIST, normHex } = require("./lib/hints");
 const { askedPart, partWords, timeWords } = require("./lib/part");
 
@@ -27,6 +27,11 @@ product, a corner.
 With --for readme it makes a GIF instead, for the README of a repository: as
 wide and as smooth as the megabytes asked for allow, letters kept sharp.
 
+With --for whole, or --mb alone, it makes the video itself as an MP4 that
+browsers, phones and computers play, under the megabytes asked for, as a
+chat, a mail or an issue takes it: all of its picture, in its own size, or
+in a smaller one where so few megabytes would leave that in blocks.
+
 Options:
   --for <places>     any of tiktok, reels, shorts, youtube, x, linkedin,
                      feed, square, or all of these (the default); the shops
@@ -38,7 +43,7 @@ Options:
                      ebay and amazon keep the video's shape, and so do x and
                      linkedin where it is not wider than high: give
                      1920x1080 for a wide file of such a video. readme,
-                     alone, makes a GIF
+                     alone, makes a GIF, and whole, alone, the video itself
   --mode <mode>      follow (default), center, pad (the whole picture on a
                      blurred copy or a color) or fit (keep the picture's
                      shape, only fit each place's limits)
@@ -81,8 +86,13 @@ Options:
                      5 to 50 (default: 25), as its size allows
   --cover <time>     the moment the covers show (default: picked, and
                      5 seconds into an app preview)
-  --mb <n>           of a GIF: the most megabytes it may weigh, 0.5 to 10
-                     (default: 5)
+  --mb <n>           the most megabytes each file may weigh, 0.5 to 10000,
+                     where its place does not take less; without --for the
+                     video itself is made, as with --for whole. Of a GIF:
+                     0.5 to 10 (default: 5)
+  --resolution <n>   of the video itself: the most lines its picture may
+                     have, counted on its shorter side, such as 1080p or
+                     720p (default: its own)
   --area <place>     of a GIF: the part of the picture it shows, in the
                      video's pixels, its left and top edge and then its
                      size, such as '700,60 2080x1580' (default: all of it)
@@ -92,8 +102,9 @@ Options:
   --skip <times>     of a GIF: stretches of the video to leave out, such as
                      19-22.5 or 1:05-1:20,1:31-1:34
   --out <dir>        where to save (default: ./reframekit-<video name>, or
-                     ./reframekit-gif-<video name> for a GIF, with the
-                     part's times, as -12m30s-13m15s). A folder of an
+                     ./reframekit-gif-<video name> for a GIF and
+                     ./reframekit-whole-<video name> for the video itself,
+                     with the part's times, as -12m30s-13m15s). A folder of an
                      earlier run of the same video is used again: the files
                      this run makes are replaced, the other places' files
                      kept, and a crop.json edited by hand is only rendered
@@ -132,10 +143,11 @@ Its members are command (reframe, the default, or check), video, target
 (what check measures), plan (true or false) and each option by its
 flag's name without the two dashes, as {"video": "film.mp4", "for":
 "tiktok,square", "lufs": -16}: for takes a text or a list of places,
-from, to, seconds, cover, lufs, fps, close, steady, mb and waits a text or a
-number, look and sound-tracks those or a list, and a switch true or false. On
-the command line -- ends the options: the word after it is the video, or what
-check measures, also one whose name starts with a dash.
+from, to, seconds, cover, lufs, fps, close, steady, mb, resolution and
+waits a text or a number, look and sound-tracks those or a list, and a
+switch true or false. On the command line -- ends the options: the word
+after it is the video, or what check measures, also one whose name starts
+with a dash.
 
 focus is a member of the parameters only: a point, or a list of up to 40,
 each {"at": 2, "x": 1400, "y": 620}, a second of the video and a place in
@@ -153,14 +165,14 @@ Needs Node 22 or newer and ffmpeg 4.4 or newer in a build made with
 
 // Each option by its flag's name without the two dashes, as the parameters
 // of --params name it too (see lib/params.js).
-const VALUED_NAMES = ["for", "mode", "pad", "brand", "crop", "cuts", "steps", "close", "steady", "look", "from", "to", "seconds", "lufs", "sound-tracks", "fps", "cover", "mb", "area", "waits", "skip", "out", "captions"];
+const VALUED_NAMES = ["for", "mode", "pad", "brand", "crop", "cuts", "steps", "close", "steady", "look", "from", "to", "seconds", "lufs", "sound-tracks", "fps", "cover", "mb", "resolution", "area", "waits", "skip", "out", "captions"];
 const SWITCH_NAMES = ["plan", "json", "dry-run", "no-trim"];
 const VALUED = new Set(VALUED_NAMES.map((n) => `--${n}`));
 const SWITCHES = new Set(SWITCH_NAMES.map((n) => `--${n}`));
 // The options whose value the parameters may give as a JSON number too: a
-// time as seconds, the loudness, the frame rate, the window's lines and a
-// GIF's megabytes as that number.
-const NUMBERS = new Set(["from", "to", "seconds", "cover", "lufs", "fps", "close", "steady", "mb", "waits"]);
+// time as seconds, the loudness, the frame rate, the window's or the picture's
+// lines and the megabytes as that number.
+const NUMBERS = new Set(["from", "to", "seconds", "cover", "lufs", "fps", "close", "steady", "mb", "resolution", "waits"]);
 const MODES = ["follow", "center", "pad", "fit"];
 const COMMANDS = ["reframe", "check"];
 // The longest path a value may give: no file's path is longer, as Linux's
@@ -358,7 +370,7 @@ function takeChecks(options) {
     // reframekit-<name> in the folder it runs in, or reframekit-<name>-2
     // to -50 where that holds another video's run (lib/reframe.js
     // pickFolder()).
-    const name = require("./lib/folder").defaultOut(options.video, askedPart(options), options.places.some((p) => p.gif));
+    const name = require("./lib/folder").defaultOut(options.video, askedPart(options), options.places.some((p) => p.gif) ? "gif" : options.places.some((p) => p.whole) ? "whole" : "");
     const size = pathSize(path.resolve(name)) + "-50".length;
     if (size > OUT_MOST) throw new Error(`The folder by default, ${cut(name)}, would be up to ${size} bytes as a whole path in the folder reframekit runs in, past the ${OUT_MOST} bytes reframekit takes for the folder it writes in, so that what it makes in it, up to ${OUT_ROOM} bytes more, stays within the ${PATH_MOST} bytes a path may have. Give a folder with --out.`);
   }
@@ -502,6 +514,43 @@ function bounded(command, raw, inputs) {
   }
 }
 
+// What the video itself, --for whole, has no use for, as all of its picture is in it
+// and no window moves over it.
+const NOT_WHOLE = {
+  mode: "it has all of the picture, neither cropped nor padded",
+  pad: "nothing in it is padded",
+  brand: "nothing in it is padded",
+  crop: "it has no windows",
+  cuts: "it has no windows",
+  steps: "it has no windows",
+  focus: "it has no windows",
+  close: "it has no windows",
+  steady: "it has no windows",
+  look: "it has no windows",
+};
+function refuseForWhole(places, raw, plan) {
+  if (!places.some((p) => p.whole)) return;
+  const asked = raw.for === undefined ? `the video itself, which --${raw.mb === undefined ? "resolution" : "mb"} without --for asks for: ` : "--for whole, the video itself: ";
+  if (places.length > 1) throw new Error("--for whole makes the video itself in a run of its own: give the other places a run of theirs");
+  if (plan) throw new Error(`--plan is not for ${asked}it has no windows to plan`);
+  for (const [key, why] of Object.entries(NOT_WHOLE)) if (raw[key] !== undefined) throw new Error(`${key === "focus" ? "focus" : `--${key}`} is not for ${asked}${why}`);
+}
+
+function readMb(value) {
+  const m = /^(\d+(?:\.\d+)?)\s*(?:mb)?$/i.exec(String(value).trim());
+  const mb = m ? Number(m[1]) : NaN;
+  if (!askedMb(mb)) throw new Error(`--mb takes the most megabytes a file may weigh, ${MB_LEAST} to ${MB_MOST}, not ${cut(String(value))}`);
+  return mb;
+}
+
+// The most lines of the video itself, as 1080p, 1080 or the number.
+function readLines(value) {
+  const m = /^(\d+)\s*p?$/i.exec(String(value).trim());
+  const lines = m ? Number(m[1]) : NaN;
+  if (!askedLines(lines)) throw new Error(`--resolution takes the most lines of the picture, counted on its shorter side, such as 1080p or 720p, ${LINES_LEAST} to ${WHOLE_MOST}, not ${cut(String(value))}`);
+  return lines;
+}
+
 function build(r) {
   const { command } = r;
   const flags = { help: r.help, version: r.version, plan: r.switches.has("plan"), json: r.switches.has("json"), dryRun: r.switches.has("dry-run"), trim: !r.switches.has("no-trim") };
@@ -526,8 +575,10 @@ function build(r) {
   }
   if (rest.length !== 1) throw new Error(`Give one video, for example: ${example("reframekit film.mp4 --for tiktok,square", '{"video": "film.mp4", "for": "tiktok,square"}')}`);
   if ("captions" in raw) throw new Error(`--captions is a check option, for example: ${example("reframekit check reframekit-film --captions captions.ass", '{"command": "check", "target": "reframekit-film", "captions": "captions.ass"}')}`);
-  const options = { ...flags, command: "reframe", video: rest[0], places: parsePlaces(raw.for === undefined ? "all" : raw.for), mode: "follow" };
+  // A size in megabytes or in lines alone asks for the video itself under it.
+  const options = { ...flags, command: "reframe", video: rest[0], places: parsePlaces(raw.for !== undefined ? raw.for : raw.mb !== undefined || raw.resolution !== undefined ? "whole" : "all"), mode: "follow" };
   refuseForGif(options.places, raw);
+  refuseForWhole(options.places, raw, flags.plan);
   if (raw.mode !== undefined) {
     options.mode = raw.mode.toLowerCase();
     if (!MODES.includes(options.mode)) throw new Error(`--mode takes ${MODES.join(", ")}`);
@@ -578,6 +629,16 @@ function build(r) {
     if (options.cover > 43200) throw new Error("--cover takes a moment of the video, in seconds");
   }
   gifOptions(options, raw, parseTime);
+  if (raw.mb !== undefined && !options.places.some((p) => p.gif)) {
+    options.mb = readMb(raw.mb);
+    options.places = options.places.map((place) => heldTo(place, options.mb));
+  }
+  if (raw.resolution !== undefined) {
+    if (!options.places.some((p) => p.whole)) throw new Error("--resolution is for the video itself, --for whole: a place's file has the size the place takes, and one of another size is a place of its own, such as --for 720x1280");
+    options.lines = readLines(raw.resolution);
+    options.places = options.places.map((place) => ({ ...place, lines: options.lines }));
+  }
+  if (options.places.some((p) => p.whole)) options.mode = "fit";
   printable(options);
   fitsAsGiven(options);
   return options;
@@ -657,6 +718,7 @@ function dryRunPlan(options) {
   }
   if (refused && from !== options) refused = refused.split(crop).join(options.crop);
   const gif = options.places.some((p) => p.gif);
+  const whole = options.places.some((p) => p.whole);
   const range = args && args.part ? { from: args.part.from, to: args.part.to } : {};
   if (gif) {
     return {
@@ -696,7 +758,9 @@ function dryRunPlan(options) {
     ...range,
     seconds: options.seconds ?? null,
     trim: options.trim,
-    lufs: options.lufs ?? -14,
+    lufs: options.lufs ?? (whole ? null : -14),
+    ...(options.mb ? { mb: options.mb } : {}),
+    ...(options.lines ? { resolution: options.lines } : {}),
     ...(options.soundTracks ? { soundTracks: options.soundTracks.map((n) => n + 1) } : {}),
     fps: options.fps ?? null,
     cover: options.cover ?? null,
@@ -721,21 +785,22 @@ function dryRunText(d) {
   const lines = [];
   if (d.command === "check") {
     lines.push(`reframekit would check ${d.target}${d.places ? ` against ${d.places.join(", ")}` : ""}${d.captions ? `, with ${d.captions}` : ""}, and write CHECK.md to ${d.out}.`);
-  } else if (d.mb) {
+  } else if (d.places[0].gif) {
     const { areaText } = require("./lib/gifreport");
     lines.push(`reframekit would ${d.command === "plan" ? "plan a GIF" : "make a GIF"} of ${d.video} in ${d.out} (${d.command === "plan" ? "" : "readme.gif, "}sheet.png, look.png, formats.json and FORMATS.md):`);
     lines.push(`  ${d.area ? `${areaText(d.area)} of its picture` : "its whole picture"}, at most ${d.mb} MB${d.fps ? ` and ${d.fps} frames a second` : ""}, ${d.seconds && (d.seconds < 60 || !d.trim) ? `at most ${d.seconds} s` : d.trim ? "cut to a minute" : "up to 3 minutes"}${d.waits ? `, waits longer than ${d.waits} s cut to that` : ""}${d.skip ? `, without ${d.skip.map((s) => `${s.from} s to ${s.to} s`).join(" and ")}` : ""}`);
     if (d.from !== undefined) lines.push(`  ${d.to === null ? `the part from ${timeWords(d.from)} on` : partWords(d)}`);
   } else {
     const looks = d.look || (d.mode === "follow" && !d.crop) ? ", look.png" : "";
-    lines.push(`reframekit would ${d.command === "plan" ? "plan" : "reframe"} ${d.video} in ${d.out}${d.command === "plan" ? ` (crop.json, sheet.png${looks}${d.focus ? ", followed.png" : ""} and FORMATS.md)` : ""}:`);
+    lines.push(`reframekit would ${d.command === "plan" ? "plan" : d.places[0].name === "whole" ? "encode" : "reframe"} ${d.video} in ${d.out}${d.command === "plan" ? ` (crop.json, sheet.png${looks}${d.focus ? ", followed.png" : ""} and FORMATS.md)` : ""}:`);
     const wide = Math.max(10, ...d.places.map((p) => p.name.length));
     for (const p of d.places) {
       const limits = [p.seconds && !p.over ? `${p.seconds} s` : "", p.bytes ? limitSize(p.bytes) : ""].filter(Boolean).join(" and ");
       lines.push(`  ${p.name.padEnd(wide)} ${p.shape || `${p.width}x${p.height}`}${p.upright ? `, or ${p.upright} where it is not wider than high` : ""}${limits ? `, at most ${limits}` : ""}${p.over ? `, cut to ${p.seconds} s when over ${p.over} s` : ""}${p.recommended ? `, ${p.recommended} s recommended` : ""}`);
     }
     const behind = d.pad === "blur" ? "a blurred copy" : d.pad === "brand" ? "the brand's background" : d.pad;
-    lines.push(`  mode ${d.mode}, padded shots on ${behind}, loudness ${d.lufs} LUFS${d.soundTracks ? `, sound track${d.soundTracks.length > 1 ? "s" : ""} ${inWords(d.soundTracks)}` : ""}${d.seconds ? `, at most ${d.seconds} s` : ""}${d.trim ? "" : ", no cutting to length"}`);
+    const whole = d.places[0].name === "whole";
+    lines.push(`  ${whole ? "all of the picture" : `mode ${d.mode}, padded shots on ${behind}`}, ${d.lufs === null ? "the sound as loud as it is" : `loudness ${d.lufs} LUFS`}${d.soundTracks ? `, sound track${d.soundTracks.length > 1 ? "s" : ""} ${inWords(d.soundTracks)}` : ""}${d.seconds ? `, at most ${d.seconds} s` : ""}${d.trim || whole ? "" : ", no cutting to length"}`);
     if (d.from !== undefined) lines.push(`  ${d.to === null ? `the part from ${timeWords(d.from)} on` : partWords(d)}`);
     if (d.focus) lines.push(`  focus on ${d.focus.map((p) => `${p.x}, ${p.y} from ${p.at} s`).join("; ")}, ${typeof d.close === "number" ? `${d.close} lines high` : d.close}, ${d.steady} s steady`);
   }
@@ -793,7 +858,8 @@ function summary(result) {
   }
   const f = result.formats;
   const made = f.files.filter((x) => !x.earlier);
-  lines.push(`Reframed ${f.video} (${f.source.width}x${f.source.height}, ${lengthText(f, f.source.seconds)}, ${f.shots.length} ${f.shots.length === 1 ? "shot" : "shots"}) into ${result.dir}`);
+  const entire = made.some((x) => x.place === "whole");
+  lines.push(`${entire ? "Encoded" : "Reframed"} ${f.video} (${f.source.width}x${f.source.height}, ${lengthText(f, f.source.seconds)}, ${entire ? bytes(f.source.bytes) : `${f.shots.length} ${f.shots.length === 1 ? "shot" : "shots"}`}) into ${result.dir}`);
   const width = Math.max(...f.files.map((x) => x.file.length)) + 2;
   for (const x of f.files) {
     const fails = x.pass ? "" : `, fails ${x.checks.filter((c) => c.status === "fail").map((c) => c.name).join(", ")}`;
@@ -829,7 +895,8 @@ function summary(result) {
   for (const n of f.notes) lines.push(`  Note: ${n}`);
   if (result.removed.length) lines.push(`  Removed from the earlier run: ${result.removed.join(", ")}`);
   if (!made.length) lines.push("  Nothing was made.");
-  lines.push("", `Read ${readable(path.join(result.dir, "FORMATS.md"))} and look at ${names(["sheet.png", ...(result.followed ? ["followed.png"] : [])].map((s) => readable(path.join(result.dir, s))))}. After editing ${readable(path.join(result.dir, "crop.json"))}, render it again, from the folder this run was started in: write these parameters to a new file and run ${runWith(result.program || "reframekit")}.`, `  ${paramsLine(result.next)}`);
+  if (entire) lines.push("", `Read ${readable(path.join(result.dir, "FORMATS.md"))}.`);
+  else lines.push("", `Read ${readable(path.join(result.dir, "FORMATS.md"))} and look at ${names(["sheet.png", ...(result.followed ? ["followed.png"] : [])].map((s) => readable(path.join(result.dir, s))))}. After editing ${readable(path.join(result.dir, "crop.json"))}, render it again, from the folder this run was started in: write these parameters to a new file and run ${runWith(result.program || "reframekit")}.`, `  ${paramsLine(result.next)}`);
   return terminal(lines);
 }
 

@@ -13,6 +13,7 @@ const { partWords } = require("./part");
 const { focusWords, pageWords, howWords, names } = require("./focus");
 // A name an earlier run's formats.json or the folder gives, a note and what
 // a check found, as Markdown on one line (kit lessons 3.18).
+const { soFar, rateWords } = require("./render");
 const { md, escaped, HIDES } = require("./text");
 
 const r2 = (x) => Math.round(x * 100) / 100;
@@ -21,9 +22,9 @@ const secs = (t) => `${Number(t).toFixed(2)} s`;
 // Sizes as the places' limits are read: a thousand bytes to a KB, a
 // million to a MB.
 const size = (bytes) => (bytes >= 1e9 ? `${(bytes / 1e9).toFixed(2)} GB` : bytes >= 1e6 ? `${(bytes / 1e6).toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1e3))} KB`);
-// A limit as its page gives it: 300 MB, 4 GB, 75 KB.
+// A limit as its page gives it, 300 MB, 4 GB, 75 KB, or as a run asks for it, 0.5 MB.
 const limitSize = (bytes) => {
-  const [unit, n] = bytes >= 1e9 ? ["GB", bytes / 1e9] : bytes >= 1e6 ? ["MB", bytes / 1e6] : ["KB", bytes / 1e3];
+  const [unit, n] = bytes >= 1e9 ? ["GB", bytes / 1e9] : bytes >= 5e5 ? ["MB", bytes / 1e6] : ["KB", bytes / 1e3];
   return `${Math.round(n * 100) / 100} ${unit}`;
 };
 // At most this many shots in the table at the end of FORMATS.md.
@@ -155,9 +156,11 @@ const codeSpan = (text) => {
 // reframekit 0.1.5 gave as a command line holding every name, quoted for
 // a shell, where cmd on Windows takes no single quotes, so the & of a
 // video named a$&calc&.mp4 would have started calc there.
-function nextParams({ video, dir, places, pad = null, brand = null, from = null, to = null, seconds = null, trim = true, lufs = null, tracks = null, fps = null, platform = process.platform }) {
+function nextParams({ video, dir, places, windows = true, pad = null, brand = null, from = null, to = null, seconds = null, trim = true, lufs = null, tracks = null, fps = null, mb = null, lines = null, platform = process.platform }) {
   const crop = platform === "win32" ? `${dir.replace(/[\\/]+$/, "")}\\crop.json` : `${dir.replace(/\/+$/, "")}/crop.json`;
-  const next = { video, crop, for: places.join(","), out: dir };
+  const next = { video, ...(windows ? { crop } : {}), for: places.join(","), out: dir };
+  if (mb) next.mb = mb;
+  if (lines) next.resolution = `${lines}p`;
   if (from !== null) next.from = from;
   if (to !== null) next.to = to;
   if (brand) next.brand = brand;
@@ -227,27 +230,31 @@ function dynamicText(dyn, loudnorm = {}) {
 
 // The words for a file encoded again to meet its place's file size limit:
 // at a lower bit rate for one that came out over the most it takes, in
-// two passes with x264, and at a steady bit rate for one under the least,
-// as LinkedIn takes 75 KB at least; up to three times either way, and
-// what it came to when the last time still missed.
+// two passes with x264, up to five times, and at a steady bit rate for one under
+// the least, as LinkedIn takes 75 KB at least, up to three times; and what it came
+// to when the last time still missed. One no place could take ended
+// as it went over the most, and `overAt` says how many of its seconds were made.
 function resizedText(f) {
-  const rate = (x) => `${(x.bitrate / 1e6).toFixed(2)} Mb/s`;
+  const rate = (x) => rateWords(x.bitrate, x.asked);
   const known = (x) => typeof x.firstBytes === "number" && typeof x.limit === "number";
-  // Whose limit: the place's owner, as "the 300 MB Instagram takes".
-  const whose = (x) => (typeof x.by === "string" && x.by) || (typeof x.place === "string" && x.place) || "its place";
+  const ended = (x) => typeof x.overAt === "number" && typeof x.limit === "number";
+  // Whose limit: the place's owner, as "the 300 MB Instagram takes", or the run's own.
+  const whose = (x) => (x.asked ? "asked for" : `${(typeof x.by === "string" && x.by) || (typeof x.place === "string" && x.place) || "its place"} takes`);
   const times = (x) => (x.rounds === 2 ? "twice" : x.rounds === 3 ? "three times" : `${x.rounds} times`);
   const missed = (x, over) => (typeof f.bytes === "number" && typeof x.limit === "number" && (over ? f.bytes > x.limit : f.bytes < x.limit) ? ` It still came out at ${size(f.bytes)}.` : "");
   const t = f.twoPass;
   if (t && typeof t.bitrate === "number") {
     // A file within 2% of the limit is encoded again too, for room.
-    const over = known(t) && t.firstBytes > t.limit;
-    const came = known(t) ? `came out at ${size(t.firstBytes)}, ${over ? "over" : "within 2% of"} the ${limitSize(t.limit)} ${whose(t)} takes` : "came out over its place's file size limit, or near it";
+    const over = ended(t) || (known(t) && t.firstBytes > t.limit);
+    const came = ended(t) ? `was over the ${limitSize(t.limit)} ${whose(t)} ${soFar(t.overAt)}` : known(t) ? `came out at ${size(t.firstBytes)}, ${over ? "over" : "within 2% of"} the ${limitSize(t.limit)} ${whose(t)}` : "came out over its place's file size limit, or near it";
     const how = `encoded again${t.passes === 1 ? "" : " in two passes"} at a lower bit rate`;
     const sound = typeof t.sound === "number" ? `, with its sound at ${Math.round(t.sound / 1000)} kb/s` : "";
-    return `${f.file} ${came}, so it was ${t.rounds > 1 ? `${how}, ${times(t)} in all as it ${over ? "still" : "then"} came out over, the last at ${rate(t)}` : `${how}, ${rate(t)}`}${sound}.${missed(t, true)}`;
+    // Fewer pixels, where the bits were too few for the picture's own size.
+    const fewer = t.ownSize && typeof f.width === "number" && typeof f.height === "number" ? ` Its picture was made smaller for that, ${f.width}x${f.height} in place of ${t.ownSize.width}x${t.ownSize.height}, as so few bits show one of its own size in blocks.` : "";
+    return `${f.file} ${came}, so it was ${t.rounds > 1 ? `${how}, ${times(t)} in all as it ${over ? "still" : "then"} came out over, the last at ${rate(t)}` : `${how}, ${rate(t)}`}${sound}.${fewer}${missed(t, true)}`;
   }
   const r = f.raised;
-  const came = known(r) ? `came out at ${size(r.firstBytes)}, under the ${limitSize(r.limit)} ${whose(r)} takes at least` : "came out under the least file size its place takes";
+  const came = known(r) ? `came out at ${size(r.firstBytes)}, under the ${limitSize(r.limit)} ${whose(r)} at least` : "came out under the least file size its place takes";
   const how = r.rounds > 1 ? `encoded again at a steady bit rate, padded where the picture needs less, ${times(r)} in all as it still came out under, the last at ${rate(r)}` : `encoded again at a steady ${rate(r)}, padded where the picture needs less`;
   return `${f.file} ${came}, so it was ${how}.${missed(r, false)}`;
 }
@@ -334,12 +341,15 @@ function formatsMarkdown(r, { modeNotes = [], next = null, program = "reframekit
   const lines = [];
   const made = r.files.filter((f) => !f.earlier);
   const kept = r.files.filter((f) => f.earlier);
+  // A run for the video itself, which has one file, no windows and no place's
+  // limits, in a folder of its own (places.js).
+  const entire = made.length === 1 && made[0].place === "whole";
   // The video's name, which is the user's and can hold Markdown, written
   // as the names a folder's files give are (kit lessons 3.18).
-  lines.push(`# ${md(r.video)} for ${made.length} ${made.length === 1 ? "place" : "places"}`, "");
+  lines.push(entire ? `# The whole of ${md(r.video)}` : `# ${md(r.video)} for ${made.length} ${made.length === 1 ? "place" : "places"}`, "");
   const s = r.source;
   const part = typeof r.from === "number" && typeof r.to === "number";
-  lines.push(`From ${md(r.video)}: ${s.width}x${s.height} at ${s.fps} fps, ${lengthText(r, s.seconds)}, ${r.shots.length} ${r.shots.length === 1 ? "shot" : "shots"}${s.sound ? "" : ", no sound"}. ${r.mode === "fit" ? "Each file keeps the picture's own shape (--mode fit), as large as the place's frame allows." : `${goBy(r.focus, r.shots.length, given, Object.keys(r.shots[0].windows).length)}, so look at ${names([...sheets, ...(followed ? ["followed.png"] : [])])} before the files go out.`}`, "");
+  lines.push(`From ${md(r.video)}: ${entire && s.bytes ? `${size(s.bytes)}, ` : ""}${s.width}x${s.height} at ${s.fps} fps, ${lengthText(r, s.seconds)}, ${r.shots.length} ${r.shots.length === 1 ? "shot" : "shots"}${s.sound ? "" : ", no sound"}. ${entire ? "whole.mp4 has all of its picture, in H.264 with 8 bits in 4:2:0, which browsers, phones and computers play." : r.mode === "fit" ? "Each file keeps the picture's own shape (--mode fit), as large as the place's frame allows." : `${goBy(r.focus, r.shots.length, given, Object.keys(r.shots[0].windows).length)}, so look at ${names([...sheets, ...(followed ? ["followed.png"] : [])])} before the files go out.`}`, "");
   lines.push("| File | For | Size | Length | File size | Loudness | Limits |", "| --- | --- | --- | --- | --- | --- | --- |");
   for (const f of r.files) {
     const loud = f.lufs === null || f.lufs === undefined ? quietWords(f, s.sound) : `${f.lufs.toFixed(1)} LUFS, ${f.truePeak.toFixed(1)} dBTP`;
@@ -369,7 +379,7 @@ function formatsMarkdown(r, { modeNotes = [], next = null, program = "reframekit
   // The second of the video, and for a part that of the file too, as a place
   // that takes no picture, such as the App Store, asks for that one.
   const into = (t) => (part ? `, ${secs(t - r.from)} into the file` : "");
-  if (plain.length) lines.push("", [`Each file has a cover next to it, like ${plain[0].cover}: the frame at ${secs(r.cover)} of ${part ? "the video" : "that file"}${into(r.cover)}.`, ...early.map((f) => `${f.file}'s cover is from ${secs(f.coverAt)}${into(f.coverAt)}, ${coverWhy(f)}.`), ...(posters.length ? [`${posters.length > 1 ? `The covers of ${names(posters.map((f) => f.file))} are` : `${posters[0].file}'s cover is`} ${posterWords()}.`] : [])].join(" "));
+  if (plain.length) lines.push("", [`${entire ? `It has a cover next to it, ${plain[0].cover}` : `Each file has a cover next to it, like ${plain[0].cover}`}: the frame at ${secs(r.cover)} of ${part ? "the video" : "that file"}${into(r.cover)}.`, ...early.map((f) => `${f.file}'s cover is from ${secs(f.coverAt)}${into(f.coverAt)}, ${coverWhy(f)}.`), ...(posters.length ? [`${posters.length > 1 ? `The covers of ${names(posters.map((f) => f.file))} are` : `${posters[0].file}'s cover is`} ${posterWords()}.`] : [])].join(" "));
   else if (made.length) lines.push("", `Each file has a cover next to it, like ${made[0].cover}: ${posterWords()}.`);
   if (kept.length) lines.push("", `${names(kept.map((f) => md(f.file)))} ${kept.length === 1 ? "was" : "were"} not made again: ${kept.length === 1 ? "it is" : "they are"} from an earlier run in this folder, for ${kept.length === 1 ? "a place" : "places"} this run was not asked for, and may come from other windows than these. Give ${kept.length === 1 ? "its place" : "their places"} in --for to make ${kept.length === 1 ? "it" : "them"} again.`);
   const before = kept.filter((f) => madeBefore(f, r));
@@ -391,7 +401,8 @@ function formatsMarkdown(r, { modeNotes = [], next = null, program = "reframekit
     lines.push(`- ${f.file} is ${c.found}, ${c.status === "fail" ? `outside what ${f.label} takes` : `${over ? "longer" : "shorter"} than ${f.label} asks for`} (${c.expected})${why}.`);
   }
   for (const f of made.filter((x) => x.short && !x.sameAs)) lines.push(`- ${f.file} is ${secs(f.seconds)}, shorter than the ${secs(f.short)} planned: the video's picture or sound ends before its stated length.`);
-  if (!cut.length && !outside.length) lines.push(r.trim === false ? "- No file was cut to its place's length (--no-trim), and every file is within it." : `- No file was cut: the ${part ? "part" : "video"} fits every place's length.`);
+  if (entire && !cut.length) lines.push(`- The file is as long as the ${part ? "part" : "video"}.`);
+  else if (!cut.length && !outside.length) lines.push(r.trim === false ? "- No file was cut to its place's length (--no-trim), and every file is within it." : `- No file was cut: the ${part ? "part" : "video"} fits every place's length.`);
   else if (!cut.length && r.trim === false) lines.push("- No file was cut to its place's length (--no-trim).");
   lines.push("");
 
@@ -402,7 +413,7 @@ function formatsMarkdown(r, { modeNotes = [], next = null, program = "reframekit
   if (!s.sound || (made.length && made.every((f) => f.silentTrack || mute(f)))) {
     const none = s.emptyTracks ? `The video's sound track${s.emptyTracks.length > 1 ? "s" : ""} ${names(s.emptyTracks)} ${s.emptyTracks.length > 1 ? "hold" : "holds"} no sound` : `The video has no sound${s.sound ? " in this part" : ""}`;
     // Where every file has such a track there are no others to speak of.
-    lines.push(silent.length && silent.length === r.files.length ? `${none}. App Store Connect refuses a preview without a sound track, so ${silent.length > 1 ? `${names(silent.map((f) => f.file))} each have` : `${silent[0].file} has`} a silent one.` : `${none}, so neither ${s.emptyTracks ? "do" : "have"} the files${theirs ? `, but for ${theirs}` : ""}.`);
+    lines.push(silent.length && silent.length === r.files.length ? `${none}. App Store Connect refuses a preview without a sound track, so ${silent.length > 1 ? `${names(silent.map((f) => f.file))} each have` : `${silent[0].file} has`} a silent one.` : `${none}, so neither ${entire ? (s.emptyTracks ? "does the file" : "has the file") : `${s.emptyTracks ? "do" : "have"} the files`}${theirs ? `, but for ${theirs}` : ""}.`);
   }
   else {
     const own = made.filter((f) => !f.sameAs && f.lufs !== null);
@@ -411,19 +422,20 @@ function formatsMarkdown(r, { modeNotes = [], next = null, program = "reframekit
     if (!own.length) lines.push(`${before ? `Nothing is heard in the ${part ? "part" : "video"} before the files end, so they are silent.` : "The sound is silent, so its level was left as it is."} The files carry it as AAC at 48 kHz.`);
     else {
       const dyn = own.filter((f) => f.normalization === "dynamic");
-      const over = own.filter((f) => f.truePeak !== null && f.truePeak > -1);
+      const over = own.filter((f) => r.lufs !== null && f.truePeak !== null && f.truePeak > -1);
       const lowered = own.filter((f) => f.ceiling !== null && f.ceiling < -2);
-      const missed = own.filter((f) => Math.abs(f.lufs - r.lufs) > 0.5);
+      const missed = own.filter((f) => r.lufs !== null && Math.abs(f.lufs - r.lufs) > 0.5);
       const low = Math.min(...own.map((f) => f.lufs));
       const high = Math.max(...own.map((f) => f.lufs));
       const range = low === high ? `${low.toFixed(1)} LUFS` : `${low.toFixed(1)} to ${high.toFixed(1)} LUFS`;
       const hushed = made.filter((f) => f.lufs === null && !f.silentTrack && !mute(f));
-      lines.push(`${hushed.length ? `The sound of each file but ${names(hushed.map((f) => f.file))}, which ${hushed.length > 1 ? "are" : "is"} silent,` : "Each file's sound"} was set to ${r.lufs} LUFS with ffmpeg's loudnorm and encoded as stereo AAC at 48 kHz, then measured again: ${range}, ${over.length ? `with true peaks under -1 dBTP except in ${over.map((f) => `${f.file} (${f.truePeak.toFixed(1)} dBTP)`).join(", ")}` : "every true peak under -1 dBTP"}.`);
+      if (r.lufs === null) lines.push(`The sound has the loudness it has in the video, ${range}, and is encoded as stereo AAC at 48 kHz. --lufs sets another.`);
+      else lines.push(`${hushed.length ? `The sound of each file but ${names(hushed.map((f) => f.file))}, which ${hushed.length > 1 ? "are" : "is"} silent,` : "Each file's sound"} was set to ${r.lufs} LUFS with ffmpeg's loudnorm and encoded as stereo AAC at 48 kHz, then measured again: ${range}, ${over.length ? `with true peaks under -1 dBTP except in ${over.map((f) => `${f.file} (${f.truePeak.toFixed(1)} dBTP)`).join(", ")}` : "every true peak under -1 dBTP"}.`);
       const aimed = own.filter((f) => f.aimed !== null && f.aimed !== undefined);
       if (aimed.length) lines.push("", aimed.map((f) => setAgain(f, r.lufs, r.loudnorm && Object.hasOwn(r.loudnorm, f.file) ? r.loudnorm[f.file].first : null)).join(" "));
       if (missed.length) lines.push("", missed.map((f) => `${f.file} still measures ${f.lufs.toFixed(1)} LUFS after the last try, more than half a unit from ${r.lufs} LUFS${f.heldByPeak ? ": a try nearer it put the true peak over -1 dBTP and was set aside" : ""}.`).join(" "));
       if (lowered.length) lines.push("", `The AAC encoder rounds the waveform and lifts its peaks, so for ${names(lowered.map((f) => f.file))} loudnorm held them under a lower ceiling (${lowered.map((f) => `${f.ceiling.toFixed(1)} dBTP`).join(", ")}) until the encoded file stayed under -1 dBTP.`);
-      lines.push("", dyn.length ? dynamicText(dyn, r.loudnorm) : "One gain change did it, so the mix is unchanged.");
+      if (r.lufs !== null) lines.push("", dyn.length ? dynamicText(dyn, r.loudnorm) : "One gain change did it, so the mix is unchanged.");
     }
   }
   lines.push("");
@@ -448,7 +460,7 @@ function formatsMarkdown(r, { modeNotes = [], next = null, program = "reframekit
   // the index stands.
   const has = (name) => r.files.some((f) => f.checks.some((c) => c.name === name));
   const what = [has("shape") && "shape", "size", "frame rate", "length", "file size", "codecs", has("index first") && "how the MP4 is laid out"].filter(Boolean);
-  lines.push(`Every file was measured against its place's limits: ${what.slice(0, -1).join(", ")} and ${what[what.length - 1]}. Loudness, black, still and silent stretches are launch-film's check's job.`, "");
+  lines.push(`${entire ? "The file was measured" : "Every file was measured against its place's limits"}: ${what.slice(0, -1).join(", ")} and ${what[what.length - 1]}. Loudness, black, still and silent stretches are launch-film's check's job.`, "");
   if (!r.files.some((f) => f.checks.some(odd))) lines.push("Every check passed.");
   lines.push(...rows);
   if (shared) lines.push("", "A copy's warnings and failures that are those of the file it copies are given once, under that file.");
@@ -460,7 +472,34 @@ function formatsMarkdown(r, { modeNotes = [], next = null, program = "reframekit
     lines.push("");
   }
 
-  lines.push("## Limits", "");
+  // What the video itself was held to is the size asked for, not a place's limits.
+  const asked = entire && r.limits.whole && r.limits.whole.bytes ? r.limits.whole.bytes.max : 0;
+  if (asked) lines.push("## Size", "", `It was to have at most ${limitSize(asked)}, ${asked.toLocaleString("en-US")} bytes, and has ${made[0].bytes.toLocaleString("en-US")}.`, "");
+  if (!entire) lines.push(...limitsSection(r));
+
+  lines.push("## Change it", "");
+  if (entire) lines.push(`- Its size in MB: ${codeSpan('"mb": 10')} in the parameters below keeps it under 10. A shorter part of the video, by from and to, keeps more of its quality in the same size, and so do fewer frames a second, by fps.`, `- Its picture: ${codeSpan('"resolution": "720p"')} gives it 720 lines at most, counted on its shorter side.`);
+  else if (r.mode === "fit") lines.push("- These files keep the picture's shape, as crop.json's top mode, fit, says. To crop or pad each shot to each place's shape instead, set that mode to windows and render again with the parameters below: crop.json holds the windows planned for each shot.");
+  else {
+    lines.push("- Move a window: edit its path in crop.json (seconds, then x and y of the window's top left corner in the video's pixels, and its width there as a fourth number to zoom).");
+    lines.push("- Show a shot whole: set its window's mode to pad. Crop it instead: set mode to follow.");
+    lines.push("- Switch between crop and pad inside a shot: split it in crop.json into two shots, each with its own windows.");
+  }
+  lines.push(`- The cover: add the moment it shows, in seconds, to the parameters below, as ${codeSpan('"cover": 4.5')}.`);
+  if (next) lines.push(`- Then render again, from the folder this run was started in: write the parameters below to a new file and run ${codeSpan(runWith(program))}, which reads that file and removes it before it starts. They have the options this run had.${entire ? "" : " Without crop a run plans afresh, which it does not do over a crop.json edited by hand."}`, "", "```json", paramsLine(next), "```");
+  lines.push("");
+
+  if (entire) return lines.join("\n").replace(/\n+$/, "") + "\n";
+  lines.push("## Shots", "");
+  const keys = Object.keys(r.shots[0].windows);
+  if (keys.length && r.mode !== "fit") lines.push(...shotTable(r.shotsFull, keys), LEGEND, "", ...reasons(r.shotsFull, keys, { given, padsOnly: true }));
+  else lines.push(`${r.shots.length} ${r.shots.length === 1 ? "shot" : "shots"}, starting at ${r.shots.slice(0, TABLE_ROWS).map((x) => secs(x.start)).join(", ")}${r.shots.length > TABLE_ROWS ? " and more" : ""}.`, "");
+  return lines.join("\n").replace(/\n+$/, "") + "\n";
+}
+
+// Each place's limits, with the page each comes from.
+function limitsSection(r) {
+  const lines = ["## Limits", ""];
   lines.push("| Place | Length | File size | Frame rate | Other | Source |", "| --- | --- | --- | --- | --- | --- |");
   for (const f of r.files) {
     const L = r.limits[f.place] || {};
@@ -476,23 +515,7 @@ function formatsMarkdown(r, { modeNotes = [], next = null, program = "reframekit
   lines.push(`A KB here is a thousand bytes and a MB a million, so a file under "300 MB" is under 300,000,000 bytes, the stricter reading of each place's limit.${read.length ? ` Each page was read on ${[read.slice(0, -1).join(", "), ...read.slice(-1)].filter(Boolean).join(" or ")}. A place can change its limits at any time.` : ""}`, "");
   const extra = limitNotes(r);
   if (extra.length) lines.push(...extra.map((n) => `- ${n}`), "");
-
-  lines.push("## Change it", "");
-  if (r.mode === "fit") lines.push("- These files keep the picture's shape, as crop.json's top mode, fit, says. To crop or pad each shot to each place's shape instead, set that mode to windows and render again with the parameters below: crop.json holds the windows planned for each shot.");
-  else {
-    lines.push("- Move a window: edit its path in crop.json (seconds, then x and y of the window's top left corner in the video's pixels, and its width there as a fourth number to zoom).");
-    lines.push("- Show a shot whole: set its window's mode to pad. Crop it instead: set mode to follow.");
-    lines.push("- Switch between crop and pad inside a shot: split it in crop.json into two shots, each with its own windows.");
-  }
-  lines.push(`- The cover: add the moment it shows, in seconds, to the parameters below, as ${codeSpan('"cover": 4.5')}.`);
-  if (next) lines.push(`- Then render again, from the folder this run was started in: write the parameters below to a new file and run ${codeSpan(runWith(program))}, which reads that file and removes it before it starts. They have the options this run had. Without crop a run plans afresh, which it does not do over a crop.json edited by hand.`, "", "```json", paramsLine(next), "```");
-  lines.push("");
-
-  lines.push("## Shots", "");
-  const keys = Object.keys(r.shots[0].windows);
-  if (keys.length && r.mode !== "fit") lines.push(...shotTable(r.shotsFull, keys), LEGEND, "", ...reasons(r.shotsFull, keys, { given, padsOnly: true }));
-  else lines.push(`${r.shots.length} ${r.shots.length === 1 ? "shot" : "shots"}, starting at ${r.shots.slice(0, TABLE_ROWS).map((x) => secs(x.start)).join(", ")}${r.shots.length > TABLE_ROWS ? " and more" : ""}.`, "");
-  return lines.join("\n").replace(/\n+$/, "") + "\n";
+  return lines;
 }
 
 function limitNotes(r) {

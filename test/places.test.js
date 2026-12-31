@@ -30,7 +30,7 @@ test("all stands for the eight places it stood for before the shops came in, sho
   assert.deepEqual(names("all"), ["tiktok", "reels", "shorts", "youtube", "x", "linkedin", "feed", "square"]);
   assert.deepEqual(names("shops"), ["etsy", "shopify", "ebay", "google-shopping", "amazon", "trendyol", "tiktok-shop"]);
   assert.deepEqual(names("etsy,shops"), ["etsy", "shopify", "ebay", "google-shopping", "amazon", "trendyol", "tiktok-shop"]);
-  assert.deepEqual([...SOCIAL, "pinterest", ...SHOPS, "readme", ...PREVIEWS], NAMES);
+  assert.deepEqual([...SOCIAL, "pinterest", ...SHOPS, "readme", "whole", ...PREVIEWS], NAMES);
   for (const name of NAMES) assert.equal(names(name)[0], name);
   assert.throws(() => parsePlaces("etzy"), /It takes tiktok, .*etsy, .*tiktok-shop, .*appstore-mac, all, shops, or a size/);
   assert.throws(() => parsePlaces("all,shops"), /at most 12 places in one run, not 15/);
@@ -263,7 +263,7 @@ test("each file is reported with its own place's reason for its length, where on
   for (const file of formats.files) for (const name of [file.file, file.cover]) assert.ok(fs.statSync(path.join(two, name)).size > 0, name);
   assert.deepEqual(fs.readFileSync(path.join(two, "shopify.mp4")).compare(fs.readFileSync(path.join(two, "square.mp4"))), 0);
   const read = fs.readFileSync(path.join(two, "FORMATS.md"), "utf8");
-  assert.match(read, /tiktok-shop\.mp4 came out at [\d.]+ MB, over the 5 MB TikTok Shop takes, so it was encoded again in two passes at a lower bit rate, [^.]*[\d.]+ Mb\/s, with its sound at 128 kb\/s\./);
+  assert.match(read, /tiktok-shop\.mp4 (came out at [\d.]+ MB, over the 5 MB TikTok Shop takes|was over the 5 MB TikTok Shop takes (within its first second|after its first [\d.]+ s)), so it was encoded again in two passes at a lower bit rate, [^.]*[\d.]+ Mb\/s, with its sound at 128 kb\/s\./);
   // The next run for another place keeps what is said of it.
   const next = runParams({ video: noisy, for: "240x240", out: two, json: true, fps: 24, seconds: 1 });
   assert.equal(next.status, 0, next.stderr);

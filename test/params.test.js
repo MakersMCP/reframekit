@@ -626,11 +626,11 @@ test("an object of more than 64 members is refused before JSON.parse meets it, b
   assert.equal(over.stderr, "reframekit: What --params - read on stdin holds more than 64 members, more than any parameters have\n");
 });
 
-test("SKILL.md and README name the members that take a number, the ones the parameters take one for, from, to, seconds, cover, lufs, fps, close, steady, look, sound-tracks, mb and waits, and README says a lone - on the command line is a video", () => {
+test("SKILL.md and README name the members that take a number, the ones the parameters take one for, from, to, seconds, cover, lufs, fps, close, steady, look, sound-tracks, mb, resolution and waits, and README says a lone - on the command line is a video", () => {
   const { readObject } = require("../skills/reframekit/scripts/reframekit");
   // Each option that takes a value, given a number: read, or refused as
   // a member that takes a text.
-  const valued = ["for", "mode", "pad", "brand", "crop", "cuts", "steps", "close", "steady", "look", "from", "to", "seconds", "lufs", "sound-tracks", "fps", "cover", "out", "captions", "mb", "area", "waits", "skip"];
+  const valued = ["for", "mode", "pad", "brand", "crop", "cuts", "steps", "close", "steady", "look", "from", "to", "seconds", "lufs", "sound-tracks", "fps", "cover", "out", "captions", "mb", "resolution", "area", "waits", "skip"];
   const numbers = valued.filter((member) => {
     try {
       readObject({ video: "a.mp4", [member]: 5 });
@@ -639,11 +639,11 @@ test("SKILL.md and README name the members that take a number, the ones the para
       return !/takes a text/.test(err.message);
     }
   });
-  assert.deepEqual(numbers, ["close", "steady", "look", "from", "to", "seconds", "lufs", "sound-tracks", "fps", "cover", "mb", "waits"]);
+  assert.deepEqual(numbers, ["close", "steady", "look", "from", "to", "seconds", "lufs", "sound-tracks", "fps", "cover", "mb", "resolution", "waits"]);
   const skill = fs.readFileSync(path.join(__dirname, "..", "skills", "reframekit", "SKILL.md"), "utf8").replace(/\s+/g, " ");
-  assert.ok(skill.includes("Each option below is the member named by its flag without the two dashes, its value as text (`from`, `to`, `seconds`, `cover`, `lufs`, `fps`, `close`, `steady`, `look`, `sound-tracks`, `mb` and `waits` also as a number, `for`, `look` and `sound-tracks` also as a list), a switch as true"), "SKILL.md");
+  assert.ok(skill.includes("Each option below is the member named by its flag without the two dashes, its value as text (`from`, `to`, `seconds`, `cover`, `lufs`, `fps`, `close`, `steady`, `look`, `sound-tracks`, `mb`, `resolution` and `waits` also as a number, `for`, `look` and `sound-tracks` also as a list), a switch as true"), "SKILL.md");
   const readme = fs.readFileSync(path.join(__dirname, "..", "README.md"), "utf8").replace(/\s+/g, " ");
-  assert.ok(readme.includes("`from`, `to`, `seconds`, `cover`, `lufs`, `fps`, `close`, `steady`, `look`, `sound-tracks`, `mb` and `waits` as text or a number (a time as that many seconds), `look` and `sound-tracks` as a list too"), "README's members");
+  assert.ok(readme.includes("`from`, `to`, `seconds`, `cover`, `lufs`, `fps`, `close`, `steady`, `look`, `sound-tracks`, `mb`, `resolution` and `waits` as text or a number (a time as that many seconds), `look` and `sound-tracks` as a list too"), "README's members");
   assert.ok(readme.includes("any other name that starts with a dash is refused as an option reframekit does not know, but a lone `-`, which is a video of that name."), "README's lone -");
   const lone = kit(["-", "--dry-run", "--json"]);
   assert.equal(JSON.parse(lone.stdout).video, "-");
@@ -1524,7 +1524,7 @@ test("the parameters refuse with exit 2, in a flag's words and on one line, what
     [{ video: "a.mp4", plan: 1 }, "--plan takes true or false, not 1"],
     [{ video: "a.mp4", for: 5 }, "--for takes a text or a list of texts, not 5"],
     [{ video: "a.mp4", for: ["tiktok", 5] }, '--for takes a text or a list of texts, not ["tiktok",5]'],
-    [{ video: "a.mp4", for: ["tiktok,reels"] }, "--for does not know tiktok,reels. It takes tiktok, reels, shorts, youtube, x, linkedin, feed, square, pinterest, etsy, shopify, ebay, google-shopping, amazon, trendyol, tiktok-shop, readme, appstore-iphone, appstore-ipad, appstore-mac, all, shops, or a size such as 1080x1350"],
+    [{ video: "a.mp4", for: ["tiktok,reels"] }, "--for does not know tiktok,reels. It takes tiktok, reels, shorts, youtube, x, linkedin, feed, square, pinterest, etsy, shopify, ebay, google-shopping, amazon, trendyol, tiktok-shop, readme, whole, appstore-iphone, appstore-ipad, appstore-mac, all, shops, or a size such as 1080x1350"],
     [{ video: 5 }, "video takes the video's path, not 5"],
     [{ video: ["a.mp4"] }, 'video takes the video\'s path, not ["a.mp4"]'],
     [{ command: "check", target: null }, "target takes the path of the folder, the formats.json or the file to check, not null"],

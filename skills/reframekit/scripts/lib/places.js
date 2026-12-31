@@ -17,7 +17,9 @@
 // the nearest of the shapes it takes (`shapes`) or of the sizes it takes and
 // no other (the limit `exact`), once the video is read (sized()). One with
 // `gif` gets a GIF in the video's shape, as large as its size in bytes lets it
-// be, in a run of its own (readme.js).
+// be, in a run of its own (readme.js). One with `whole` is no place but the
+// video itself: all of its picture, in its own size while a size asked for holds that
+// (render.js smallerSize()), in a run of its own too.
 
 const { cut } = require("./params");
 
@@ -462,6 +464,12 @@ const PLACES = {
     gif: true,
     limits: { bytes: { max: 10 * MB, hard: true, source: "github" } },
   },
+  // The video itself, as an MP4 every player takes, under the size asked for.
+  whole: {
+    label: "The whole video",
+    whole: true,
+    limits: {},
+  },
   // Every iPhone with Face ID or a Dynamic Island, and the iPhone Duo; every iPad
   // but the oldest; a Mac, whose 1920x1080 an Apple TV takes too.
   "appstore-iphone": preview("iPhone", [[886, 1920], [1920, 886]], { sizes: [[1080, 1920], [1920, 1080], [750, 1334], [1334, 750]], of: "iPhones with a Home button" }),
@@ -508,7 +516,21 @@ const nearestSize = (sizes, picture) => sizes.reduce((best, one) => (farFrom(pic
 // that has a name gets that shape, as two files of one shape are one encode.
 const SHORT = 1080;
 const LONG = 1920;
+// The whole video has the size it is shown at, less the last row or column where
+// that is odd, which H.264 in 4:2:0 does not hold, and no side over the most a
+// player's H.264 decoder takes. Given the most lines its picture may have (`lines`),
+// counted on its shorter side as 1080p and 720p are, it is made smaller to them, and
+// never larger.
+const WHOLE_MOST = 4096;
+const LINES_LEAST = 144;
+const askedLines = (lines) => Number.isInteger(lines) && lines >= LINES_LEAST && lines <= WHOLE_MOST;
+function wholeSize({ width, height }, lines = 0) {
+  const by = Math.min(1, WHOLE_MOST / Math.max(width, height), lines ? (lines - (lines % 2)) / Math.min(width, height) : 1);
+  const side = (n) => 2 * (by < 1 ? Math.max(1, Math.round((n * by) / 2)) : Math.floor(n / 2));
+  return { width: side(width), height: side(height) };
+}
 function sized(place, { width, height }) {
+  if (place.whole) return { ...place, ...wholeSize({ width, height }, place.lines) };
   const { exact } = place.limits;
   if (exact) {
     const [w, h] = nearestSize(exact.sizes, { width, height });
@@ -556,7 +578,7 @@ function othersPreview(places, picture) {
 
 const sizeWords = (sizes) => sizes.map(([w, h]) => `${w}x${h}`).join(" or ");
 // What a place without a size of its own says of it before the video is read.
-const shapeWords = (place) => (place.width ? `${place.width}x${place.height}` : place.limits.exact ? sizeWords(place.limits.exact.sizes) : place.shapes ? `the nearest of ${place.shapes.join(", ")}` : "the video's shape");
+const shapeWords = (place) => (place.whole ? `the video's own size${place.lines ? `, ${place.lines}p at most` : ""}` : place.width ? `${place.width}x${place.height}` : place.limits.exact ? sizeWords(place.limits.exact.sizes) : place.shapes ? `the nearest of ${place.shapes.join(", ")}` : "the video's shape");
 
 // At most this many places in one run: each is an encode of its own.
 const MAX_PLACES = 12;
@@ -618,9 +640,23 @@ function placeFor(name) {
     preview: p.preview || null,
     poster: p.poster || null,
     gif: Boolean(p.gif),
+    whole: Boolean(p.whole),
     note: p.note || null,
     custom: false,
   };
+}
+
+// The megabytes, of a million bytes, a run can be asked to keep its files under.
+const MB_LEAST = 0.5;
+const MB_MOST = 10_000;
+const askedMb = (mb) => typeof mb === "number" && mb >= MB_LEAST && mb <= MB_MOST;
+
+// A place whose files are held to that many, where it does not take less by itself.
+function heldTo(place, mb) {
+  const { bytes = {} } = place.limits;
+  const max = Math.round(mb * MB);
+  if (bytes.max && bytes.max <= max) return place;
+  return { ...place, limits: { ...place.limits, bytes: { ...bytes, max, hard: true, source: null, asked: mb } } };
 }
 
 // The safe area for text, as shares of the frame, where a place publishes
@@ -643,4 +679,4 @@ function safeAreaFor(place) {
   return null;
 }
 
-module.exports = { PLACES, NAMES, SOCIAL, SHOPS, PREVIEWS, SOURCES, OWNERS, SAFE, READ, MAX_PLACES, parsePlaces, placeFor, sized, othersPreview, sizeWords, shapeWords, shapeOf, safeAreaFor };
+module.exports = { PLACES, NAMES, SOCIAL, SHOPS, PREVIEWS, SOURCES, OWNERS, SAFE, READ, MAX_PLACES, parsePlaces, placeFor, heldTo, askedMb, MB_LEAST, MB_MOST, askedLines, LINES_LEAST, WHOLE_MOST, sized, wholeSize, othersPreview, sizeWords, shapeWords, shapeOf, safeAreaFor };

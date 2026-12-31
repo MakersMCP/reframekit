@@ -102,8 +102,9 @@ const joined = (list) => {
 };
 
 // Reads the options of a GIF's run from the raw values, those of --for readme
-// alone. `parseTime` is reframekit.js's.
-const OWN = ["mb", "area", "waits", "skip"];
+// alone but `mb`, which other files take too (reframekit.js). `parseTime` is
+// reframekit.js's.
+const OWN = ["area", "waits", "skip"];
 const NONE = {
   mode: "it keeps the picture's own shape, or that of the part --area gives",
   pad: "it keeps the picture's own shape, or that of the part --area gives",
@@ -114,6 +115,7 @@ const NONE = {
   focus: "it has no windows that move: --area gives the part of the picture it shows",
   close: "it has no windows that move: --area gives the part of the picture it shows",
   steady: "it has no windows that move: --area gives the part of the picture it shows",
+  resolution: "it is as wide as its megabytes allow, up to what the recording shows",
   lufs: "it has no sound",
   "sound-tracks": "it has no sound",
   cover: "it has no cover: a page shows its first picture until it plays",

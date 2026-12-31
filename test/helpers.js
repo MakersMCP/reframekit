@@ -185,7 +185,7 @@ function cli(args, options = {}) {
 
 // The options that take the word after them, and the switches, as the
 // kit's table has them.
-const VALUED = new Set(["--for", "--mode", "--pad", "--brand", "--crop", "--cuts", "--steps", "--close", "--steady", "--look", "--from", "--to", "--seconds", "--lufs", "--fps", "--cover", "--out", "--captions", "--mb", "--area", "--waits", "--skip"]);
+const VALUED = new Set(["--for", "--mode", "--pad", "--brand", "--crop", "--cuts", "--steps", "--close", "--steady", "--look", "--from", "--to", "--seconds", "--lufs", "--fps", "--cover", "--out", "--captions", "--mb", "--resolution", "--area", "--waits", "--skip"]);
 const SWITCHES = new Set(["--plan", "--json", "--dry-run", "--no-trim"]);
 
 // The parameters a command line gives, as the one JSON object --params

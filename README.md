@@ -2,7 +2,7 @@
 
 # reframekit
 
-Turn one finished video into the version each place takes: 9:16 for TikTok, Reels and Shorts, 4:5 for the feeds, 1:1, 16:9 for YouTube, X and LinkedIn, what Etsy, Shopify, eBay, Google Shopping, Amazon, Trendyol and TikTok Shop take on a product's page, the App Store's app previews, and a [GIF for a README](#a-gif-for-a-readme). Give it all of the video or [a part of it](#use-a-part-of-it). In each shot the crop follows what moves, or the one thing you point at; a shot whose action or words are wider than the crop is shown whole on a blurred copy of itself instead. Every video file is cut at a shot change to the place's length, kept under its file size limit and set to -14 LUFS, and gets a cover.
+Turn one finished video into the version each place takes: 9:16 for TikTok, Reels and Shorts, 4:5 for the feeds, 1:1, 16:9 for YouTube, X and LinkedIn, what Etsy, Shopify, eBay, Google Shopping, Amazon, Trendyol and TikTok Shop take on a product's page, the App Store's app previews, a [GIF for a README](#a-gif-for-a-readme), and [the video itself under a size in MB](#the-video-itself-under-a-size). Give it all of the video or [a part of it](#use-a-part-of-it). In each shot the crop follows what moves, or the one thing you point at; a shot whose action or words are wider than the crop is shown whole on a blurred copy of itself instead. Every video file is cut at a shot change to the place's length, kept under its file size limit and set to -14 LUFS, and gets a cover.
 
 ```json
 {"video": "film.mp4"}
@@ -166,6 +166,10 @@ or
 
 > Make a GIF for my README from recording.mov, 0:55 to 1:20, under 3 MB
 
+or
+
+> Make recording.mov small enough for an issue on GitHub, under 10 MB
+
 For the goalkeeper your agent has a plan show it what moves where, points at the goalkeeper and looks at what was followed. It asks you only when several things fit what you said.
 
 The skill carries its own script, so it installs nothing else and needs no API key, and has your agent run it with `--params-once`, as above.
@@ -189,7 +193,7 @@ Options:
                      ebay and amazon keep the video's shape, and so do x and
                      linkedin where it is not wider than high: give
                      1920x1080 for a wide file of such a video. readme,
-                     alone, makes a GIF
+                     alone, makes a GIF, and whole, alone, the video itself
   --mode <mode>      follow (default), center, pad (the whole picture on a
                      blurred copy or a color) or fit (keep the picture's
                      shape, only fit each place's limits)
@@ -232,8 +236,13 @@ Options:
                      5 to 50 (default: 25), as its size allows
   --cover <time>     the moment the covers show (default: picked, and
                      5 seconds into an app preview)
-  --mb <n>           of a GIF: the most megabytes it may weigh, 0.5 to 10
-                     (default: 5)
+  --mb <n>           the most megabytes each file may weigh, 0.5 to 10000,
+                     where its place does not take less; without --for the
+                     video itself is made, as with --for whole. Of a GIF:
+                     0.5 to 10 (default: 5)
+  --resolution <n>   of the video itself: the most lines its picture may
+                     have, counted on its shorter side, such as 1080p or
+                     720p (default: its own)
   --area <place>     of a GIF: the part of the picture it shows, in the
                      video's pixels, its left and top edge and then its
                      size, such as '700,60 2080x1580' (default: all of it)
@@ -243,8 +252,9 @@ Options:
   --skip <times>     of a GIF: stretches of the video to leave out, such as
                      19-22.5 or 1:05-1:20,1:31-1:34
   --out <dir>        where to save (default: ./reframekit-<video name>, or
-                     ./reframekit-gif-<video name> for a GIF, with the
-                     part's times, as -12m30s-13m15s). A folder of an
+                     ./reframekit-gif-<video name> for a GIF and
+                     ./reframekit-whole-<video name> for the video itself,
+                     with the part's times, as -12m30s-13m15s). A folder of an
                      earlier run of the same video is used again: the files
                      this run makes are replaced, the other places' files
                      kept, and a crop.json edited by hand is only rendered
@@ -274,7 +284,7 @@ Check options:
   It exits with 1 when a file fails a place's limits.
 ```
 
-The options can come as one JSON object instead, alone on the command line: `--params -` reads it from stdin, `--params-once <file>` from a file it removes once it takes the parameters, before any other work, and leaves as it was when it refuses them, as the refusal then says wherever a file was there to leave, and `--params <file>` from a file it keeps, as a job file of your own. Its members are `command` (`reframe`, the default, or `check`), `video`, `target` (what a check measures), `plan` and each option by its flag's name without the two dashes, a value as text, `for` as text or a list of places, `from`, `to`, `seconds`, `cover`, `lufs`, `fps`, `close`, `steady`, `look`, `sound-tracks`, `mb` and `waits` as text or a number (a time as that many seconds), `look` and `sound-tracks` as a list too, and a switch as true or false, so `{"video": "film.mp4", "for": ["tiktok", "square"], "lufs": -16, "plan": true}` is `film.mp4 --for tiktok,square --lufs -16 --plan` and `{"command": "check", "target": "reframekit-film", "captions": "captions.ass"}` is `check reframekit-film --captions captions.ass`. `focus`, the points of [Follow one thing](#follow-one-thing), is a member only and no flag. A member no option has, `help`, `version` and a value of another kind are refused with exit code 2, in the words the flag's own refusal uses, on one line with no usage after it, as are, before the text is parsed, a text that is not UTF-8, a list at its top, an object nested more than 8 levels deep, one of more than 64 members and one of more than 65,536 values in all, which no parameters reach, and, right after it is parsed, a text, a number, true, false or null at its top; asked for JSON (`"json": true`, or `--json` before any `--`), a refusal goes to stdout as JSON too, after flags as well since 0.2.0, but a refusal of the file of parameters or of its text, made before the object is read, goes to stderr only, as its `json` is not read then. stdin is read to its end within 120 s and 64 MiB, and never from a terminal; a file only as a regular file of 64 MiB at most, not a link, owned by the user who runs reframekit (on Windows the owner is not checked); a `--params-once` file is not taken either where the way to it goes through a link that leads out of the folder reframekit runs in, that another user of the computer made in a folder that is not theirs, or that cannot be followed to its end, nor by a name with a `..` after a link, which leads to another file than it reads as, as the run would remove a file wherever that link leads: give it by its real path, or keep it with `--params`, which removes nothing and goes through any link, and where the link cannot be followed give a file that is not below it; and a `--params-once` file that has a second name (a hard link), that is replaced or written anew while it is read, or that cannot be removed refuses the run, and is left as it was, or, where its name was taken again meanwhile, or on a disk without hard links (FAT, exFAT), where it cannot be linked back, beside it under the private name the refusal gives. A file named `.<name>.params-` and 32 hex digits beside a file of parameters, `<name>` its name or the start of a long one, that no refusal named holds the parameters of a run killed in the instant of their removal, and is safe to remove; one that a refusal named can hold another file, put at that name in the instant of the removal, so look at it first; "has another name too" means the file has a second name, a hard link elsewhere or, on NTFS, the short DOS name Windows gives a long name: write the parameters to a new file, or keep this one with `--params`. A value from the parameters is never read as an option, so a video named `-h` or `--out=x` is that video. Before any other check, a path of more than 4095 bytes, which names no file, as Linux's PATH_MAX of 4096 counts the NUL that ends a path, `--for` of more than 4096 bytes and `--cuts` given as seconds of more than 1 MiB are refused, a flag's value as the parameters', where a word of a command line could hold 128 KiB and the parameters hold 64 MiB. The paths are held closer still before any work, as the next part of [Limits](#limits) says. `--` ends the options on the command line: the word after it is the video, or what a check measures, so a name that starts with a dash, or a video named `check`, can follow it, where 0.1.5 refused `--` and took `-h`, `--help`, `-v` and `--version` for the help and the version wherever they stood. Before it they still are, and any other name that starts with a dash is refused as an option reframekit does not know, but a lone `-`, which is a video of that name.
+The options can come as one JSON object instead, alone on the command line: `--params -` reads it from stdin, `--params-once <file>` from a file it removes once it takes the parameters, before any other work, and leaves as it was when it refuses them, as the refusal then says wherever a file was there to leave, and `--params <file>` from a file it keeps, as a job file of your own. Its members are `command` (`reframe`, the default, or `check`), `video`, `target` (what a check measures), `plan` and each option by its flag's name without the two dashes, a value as text, `for` as text or a list of places, `from`, `to`, `seconds`, `cover`, `lufs`, `fps`, `close`, `steady`, `look`, `sound-tracks`, `mb`, `resolution` and `waits` as text or a number (a time as that many seconds), `look` and `sound-tracks` as a list too, and a switch as true or false, so `{"video": "film.mp4", "for": ["tiktok", "square"], "lufs": -16, "plan": true}` is `film.mp4 --for tiktok,square --lufs -16 --plan` and `{"command": "check", "target": "reframekit-film", "captions": "captions.ass"}` is `check reframekit-film --captions captions.ass`. `focus`, the points of [Follow one thing](#follow-one-thing), is a member only and no flag. A member no option has, `help`, `version` and a value of another kind are refused with exit code 2, in the words the flag's own refusal uses, on one line with no usage after it, as are, before the text is parsed, a text that is not UTF-8, a list at its top, an object nested more than 8 levels deep, one of more than 64 members and one of more than 65,536 values in all, which no parameters reach, and, right after it is parsed, a text, a number, true, false or null at its top; asked for JSON (`"json": true`, or `--json` before any `--`), a refusal goes to stdout as JSON too, after flags as well since 0.2.0, but a refusal of the file of parameters or of its text, made before the object is read, goes to stderr only, as its `json` is not read then. stdin is read to its end within 120 s and 64 MiB, and never from a terminal; a file only as a regular file of 64 MiB at most, not a link, owned by the user who runs reframekit (on Windows the owner is not checked); a `--params-once` file is not taken either where the way to it goes through a link that leads out of the folder reframekit runs in, that another user of the computer made in a folder that is not theirs, or that cannot be followed to its end, nor by a name with a `..` after a link, which leads to another file than it reads as, as the run would remove a file wherever that link leads: give it by its real path, or keep it with `--params`, which removes nothing and goes through any link, and where the link cannot be followed give a file that is not below it; and a `--params-once` file that has a second name (a hard link), that is replaced or written anew while it is read, or that cannot be removed refuses the run, and is left as it was, or, where its name was taken again meanwhile, or on a disk without hard links (FAT, exFAT), where it cannot be linked back, beside it under the private name the refusal gives. A file named `.<name>.params-` and 32 hex digits beside a file of parameters, `<name>` its name or the start of a long one, that no refusal named holds the parameters of a run killed in the instant of their removal, and is safe to remove; one that a refusal named can hold another file, put at that name in the instant of the removal, so look at it first; "has another name too" means the file has a second name, a hard link elsewhere or, on NTFS, the short DOS name Windows gives a long name: write the parameters to a new file, or keep this one with `--params`. A value from the parameters is never read as an option, so a video named `-h` or `--out=x` is that video. Before any other check, a path of more than 4095 bytes, which names no file, as Linux's PATH_MAX of 4096 counts the NUL that ends a path, `--for` of more than 4096 bytes and `--cuts` given as seconds of more than 1 MiB are refused, a flag's value as the parameters', where a word of a command line could hold 128 KiB and the parameters hold 64 MiB. The paths are held closer still before any work, as the next part of [Limits](#limits) says. `--` ends the options on the command line: the word after it is the video, or what a check measures, so a name that starts with a dash, or a video named `check`, can follow it, where 0.1.5 refused `--` and took `-h`, `--help`, `-v` and `--version` for the help and the version wherever they stood. Before it they still are, and any other name that starts with a dash is refused as an option reframekit does not know, but a lone `-`, which is a video of that name.
 
 Quote a color that starts with `#`, as `--pad '#0f172a'`: a shell takes an unquoted `#` for the start of a comment and drops the rest. In the parameters it is text like any other, as `"pad": "#0f172a"`.
 
@@ -288,6 +298,7 @@ npx reframekit@latest clip.mp4 --for shorts --seconds 59
 npx reframekit@latest talk.mp4 --from 12:30 --to 13:15 --for reels
 npx reframekit@latest recording.mov --from 0:12 --to 0:37 --for appstore-iphone
 npx reframekit@latest recording.mov --from 0:55 --to 1:20 --for readme --mb 3
+npx reframekit@latest recording.mov --mb 10
 npx reframekit@latest talk.mp4 --for feed --mode pad --brand easybrandkit-acme.com
 npx reframekit@latest check reframekit-film --captions captions.ass
 ```
@@ -354,6 +365,24 @@ A shot without a point is planned as without `focus`, and nothing is looked for 
 One point holds a window still and more points glide through them. Set `mode` to `pad` to show a shot whole or to `follow` to crop it, and make `w` and `h` smaller in the same shape to zoom in. To zoom within a shot, give a point a fourth number, the window's width at that moment, `w` at most: `[10.4, 980, 200, 304]` is a window half as wide as the one above by 10.4 s, and a later point without it goes back to `w`. The height follows from the shape. To crop part of a shot and pad the rest, split it into two shots, each at least 0.4 s long with its own windows. `keeps` is the share of what moves that stays inside the window.
 
 Then render it again with the parameters the run printed, which `FORMATS.md` gives too: write them to a new file and run them with `--params-once`, from the folder the run was started in. They give the video, crop.json, the folder and the brand kit by their paths from that folder, each after `./`, or `../` where it leads out of that folder (`.\` and `..\` on Windows, where a file on another drive keeps its whole path), so they name none of the folders above that one and no name reads as an option, and carry the part of the video the run was of and the options of that run that crop.json does not hold (`pad`, `brand`, `seconds`, `no-trim`, `lufs` and `fps`), so the files come out as before with the new windows, such as `{"video": "./film.mp4", "crop": "./reframekit-film/crop.json", "for": "tiktok,square", "out": "./reframekit-film", "lufs": -16}`. The run and FORMATS.md also say which program to give them to, the way you ran it: npx with the version that ran, node with the script's path, or `reframekit` when installed globally, as `reframekit --params-once job.json`. A name stands in no command a shell reads that way, whatever it holds, so a file named with a `$`, a backtick, a `%` or an `&` runs nothing in bash, PowerShell or cmd. Rendered for fewer places than it was planned for, crop.json keeps the windows of the other shapes as they were. Given a place of a shape it has no windows of, a `--crop` run plans that shape's windows for crop.json's shots and keeps the rest; add `--plan` to look at them before anything renders.
+
+## The video itself, under a size
+
+An issue, a chat or a mail takes no file over so many MB. Give `mb` alone, and the video itself is made to fit:
+
+```json
+{"video": "recording.mov", "mb": 10}
+```
+
+`whole.mp4` is all of the video, nothing cropped or padded, its sound as loud as it was, in H.264 and AAC, under 10 MB. It is made in high quality first and, where that weighs more, again in two passes at the bit rate that fits, until it does. The picture keeps its own size while the megabytes hold it. Where they would leave it in blocks it is made smaller, in its shape, and the run says to what: a minute of a code editor recorded at 2876x1750 is 1366x832 in 1 MB, and its lines can be read. It keeps its frame rate, 60 at most, and a steady one where it varies. The sound takes a quarter of the bits at most, 64 to 192 kb/s.
+
+- [GitHub takes a video of up to 10 MB](https://docs.github.com/en/get-started/writing-on-github/working-with-advanced-formatting/attaching-files) in an issue, a pull request or a comment of a repository on a free plan, and up to 100 MB on a paid one. A MB is a million bytes here, so the file also passes where a page counts 1,048,576 to one.
+- A long video in a few MB looks poor. `from` and `to` take [the part that matters](#use-a-part-of-it), which keeps more of its quality in the same size, and `"fps": 30` leaves more for each picture of a recording at 60. Where a size cannot hold a video of that length at all, the run stops and gives the size that would do and the length that fits.
+- `"resolution": "1080p"` gives the picture 1080 lines at most, counted on its shorter side, so an upright video of 2160x3840 becomes 1080x1920. It goes with `mb` or alone, and spares most of the time a 4K video takes. A smaller picture stays as it is.
+- `"for": "whole"` without `mb` makes the same file with no most size: an MP4 that browsers, phones and computers play, out of a WebM, an MKV, a ProRes or HEVC recording, or a phone's HDR video, which gets ordinary colors.
+- `mb` beside places holds each of their files to that size, where the place does not take less by itself: `{"video": "film.mp4", "for": "tiktok,square", "mb": 25}`.
+
+The whole video is made in a run and a folder of its own, `reframekit-whole-recording`, which holds `whole.mp4`, `whole-cover.jpg`, a frame of it that shows what the size left of the picture, and the reports. `"cover": 12.5` takes the frame at that second. No window moves in it, so options for windows are refused with it, and so is `plan`. A side of an odd number of pixels loses its last row or column, as H.264 takes even ones, and one over 4096 pixels is made smaller to that.
 
 ## A GIF for a README
 

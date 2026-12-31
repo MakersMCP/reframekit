@@ -22,7 +22,7 @@ const { checkFile, layoutOf } = require("./check");
 const { cutText } = require("./mp4");
 const { hold } = require("./media");
 const { formatsJson, formatsMarkdown, planMarkdown, nextParams, madeBefore, resizedText } = require("./report");
-const { parsePlaces, placeFor, sized, othersPreview, shapeOf, PLACES, OWNERS } = require("./places");
+const { parsePlaces, placeFor, heldTo, askedMb, sized, othersPreview, shapeOf, PLACES, OWNERS } = require("./places");
 const { askedPart, plannedPart, partWanted, partIn, partWords, timeWords, spanOf, cropOfPart, partShown, flashNotes, onFilesClock, backAt } = require("./part");
 const { slug, defaultOut, digestOf, handMade, planBehind, claim, wayTo, sweep, undoneNotes, openStage, wayIn, sure, NEW, finishStage, drop, turn, printOf, printOfBytes, readGiven, sizeOf, folded, pathFrom, fromStart, SHEET, LOOKS, WHY, LINK } = require("./folder");
 const version = require("./version");
@@ -33,6 +33,9 @@ const r3 = (x) => Math.round(x * 1000) / 1000;
 const MEDIA = /\.mp4$|-cover\.jpg$/;
 // Whether a run makes a GIF, which it does alone (readme.js).
 const isGif = (places) => Boolean(places) && places.length === 1 && places[0].gif;
+const isWhole = (places) => Boolean(places) && places.length === 1 && places[0].whole;
+// What a run makes, where that has a folder of its own (folder.js defaultOut()).
+const kindOf = (places) => (isGif(places) ? "gif" : isWhole(places) ? "whole" : "");
 
 // The windows of focus for a run (focus.js focusShots()), and the frames'
 // times they went by. For a part of the video its first shot is read from the
@@ -281,6 +284,15 @@ function rateNote(v, given, groups = null) {
   return `The video runs at ${hundredth(own)} fps; the files run at ${hundredth(out)}, ${why}.`;
 }
 
+// The rate the whole video's file runs at where none is asked for: the video's own,
+// as no place holds it to a common one, halved while over 60 fps. One whose frames
+// come unevenly, or fewer than 10 a second, gets that of any other file.
+function steadyRate(v) {
+  let own = v.variable ? 0 : v.baseFps || v.fps;
+  while (own > 60.5) own /= 2;
+  return own >= 10 ? own : undefined;
+}
+
 // The notes for the files that run slower than the others of a run, as their
 // place takes no more (render.js byRate()).
 function slowerNotes([run, ...slower]) {
@@ -521,6 +533,7 @@ async function keptEntry(f, dir, work, shown = dir) {
       place = null;
     }
   }
+  if (place && askedMb(f.mb)) place = heldTo(place, f.mb);
   // The file named on one line, as the summary writes it (text.js), and the
   // place formats.json gives it not quoted, as anything can stand there (kit
   // lessons 3.18 and 3.25).
@@ -562,7 +575,7 @@ async function measuredEntry(f, { file, place, full, work, info, why, held }) {
   const loud = lufs !== null && truePeak !== null;
   const t = f.trimmed;
   const trimmed = t && typeof t === "object" && num(t.end) !== null && num(t.limit) !== null && (t.why === "place" || t.why === "asked") ? { end: t.end, atCut: t.atCut === true, ...(num(t.before) !== null ? { before: t.before } : {}), why: t.why, limit: t.limit, ...(num(t.least) !== null ? { least: t.least } : {}) } : null;
-  const rate = (x) => (x && typeof x === "object" && num(x.bitrate) !== null ? { bitrate: x.bitrate, ...Object.fromEntries(["rounds", "passes", "firstBytes", "limit", "sound"].filter((k) => num(x[k]) !== null).map((k) => [k, x[k]])), ...Object.fromEntries(["place", "by"].filter((k) => text(x[k]) !== null).map((k) => [k, x[k]])) } : null);
+  const rate = (x) => (x && typeof x === "object" && num(x.bitrate) !== null ? { bitrate: x.bitrate, ...Object.fromEntries(["rounds", "passes", "firstBytes", "overAt", "limit", "asked", "sound"].filter((k) => num(x[k]) !== null).map((k) => [k, x[k]])), ...Object.fromEntries(["place", "by"].filter((k) => text(x[k]) !== null).map((k) => [k, x[k]])), ...(x.ownSize && num(x.ownSize.width) !== null && num(x.ownSize.height) !== null ? { ownSize: { width: x.ownSize.width, height: x.ownSize.height } } : {}) } : null);
   // A file that cannot be measured as a video is said to be so, and given
   // as formats.json gave it.
   const note = measured ? null : `${escaped(file)}, kept from an earlier run, could not be measured: ${why || "it has no video stream"}. It is listed as before and fails until a run measures it; give ${place.name} in --for to make it again.`;
@@ -595,6 +608,7 @@ async function measuredEntry(f, { file, place, full, work, info, why, held }) {
       short: num(f.short),
       sameAs: typeof f.sameAs === "string" ? path.basename(f.sameAs) : null,
       videoBytes: num(f.videoBytes),
+      ...(askedMb(f.mb) ? { mb: f.mb } : {}),
       pass: measured && !checks.some((c) => c.status === "fail"),
       checks,
       earlier: true,
@@ -620,15 +634,17 @@ function sealed(crop, { written, hashes }) {
 // letters is the same file), every file given, and the crop.json given
 // with what it held when readArguments() read it (`args`). It writes look
 // pages where it plans windows that follow, and where look asks for them,
-// and followed.png with focus only.
+// and followed.png with focus only. The video itself has no windows, so its run
+// writes no crop.json and no sheet.
 function folderRules(video, options, places, args = null) {
   const inputs = [video, options.crop, options.steps, options.brand, options.cuts && fs.existsSync(options.cuts) ? options.cuts : null].filter(Boolean);
-  const gif = isGif(places);
-  const ran = gif ? ["formats.json", ...(options.plan ? [] : ["readme.gif"])] : ["crop.json", ...(options.plan ? [] : ["formats.json", ...places.flatMap((p) => [`${p.name}.mp4`, `${p.name}-cover.jpg`])])];
+  const kind = kindOf(places);
+  const files = () => places.flatMap((p) => [`${p.name}.mp4`, `${p.name}-cover.jpg`]);
+  const ran = kind === "gif" ? ["formats.json", ...(options.plan ? [] : ["readme.gif"])] : kind === "whole" ? ["formats.json", ...files()] : ["crop.json", ...(options.plan ? [] : ["formats.json", ...files()])];
   const runNames = new Map([...ran, "FORMATS.md"].map((n) => [folded(n), n]));
   const looks = Boolean(options.look) || (!options.crop && (options.mode || "follow") === "follow");
-  const writes = (name) => runNames.get(folded(name)) || (SHEET.test(folded(name)) || (looks && LOOKS.test(folded(name)) && (options.focus || folded(name) !== "followed.png")) ? folded(name) : null);
-  return { video, writes, crop: options.crop || null, cropPrint: (args && args.cropPrint) || null, inputs, part: (args && args.part) || null, gif };
+  const writes = (name) => runNames.get(folded(name)) || (kind !== "whole" && (SHEET.test(folded(name)) || (looks && LOOKS.test(folded(name)) && (options.focus || folded(name) !== "followed.png"))) ? folded(name) : null);
+  return { video, writes, crop: options.crop || null, cropPrint: (args && args.cropPrint) || null, inputs, part: (args && args.part) || null, kind };
 }
 
 // A write the disk refused in the run's folder, named with the folder as
@@ -658,7 +674,7 @@ const refusedWrite = (err, dir, told = null) => {
 // What `take` throws is thrown with the folder (`dir`).
 function pickFolder(video, options, places, take, args = null, undid = () => {}) {
   const rules = folderRules(video, options, places, args);
-  const own = defaultOut(video, rules.part, rules.gif);
+  const own = defaultOut(video, rules.part, rules.kind);
   let dir = options.out || own;
   for (let n = 2; ; n++) {
     try {
@@ -706,6 +722,8 @@ async function reframed(video, options) {
   const log = options.log || (() => {});
   const tools = checkTools();
   const gif = isGif(options.places);
+  // The video itself, all of its picture (places.js).
+  const entire = isWhole(options.places);
   if (!options.plan && !gif) pickEncoder();
   const notes = [];
   // What was undone of a killed run in a folder, `where` its name, said at
@@ -944,11 +962,13 @@ async function reframed(video, options) {
       });
     }
     // A plan made with --mode fit is rendered in fit mode with --crop too.
-    const mode = options.mode === "fit" || (given && given.mode === "fit") ? "fit" : given ? "follow" : options.mode || "follow";
+    const mode = entire || options.mode === "fit" || (given && given.mode === "fit") ? "fit" : given ? "follow" : options.mode || "follow";
     // The places by the rate their files run at, most often one for all.
-    const rates = () => byRate(places, v, options.fps);
-    if (v.variable) notes.push(variableNote(v, options.fps, rates()));
-    const rate = rateNote(v, options.fps, rates());
+    const fps = options.fps || (entire ? steadyRate(v) : undefined);
+    const rates = () => byRate(places, v, fps);
+    if (v.variable) notes.push(variableNote(v, fps, rates()));
+    const runs = v.baseFps || v.fps;
+    const rate = entire && fps && !options.fps && runs > fps + 0.01 ? `The video runs at ${hundredth(runs)} fps, and whole.mp4 at ${hundredth(fps)}, as many players show no more than 60.` : rateNote(v, fps, rates());
     if (rate) notes.push(rate);
     notes.push(...slowerNotes(rates()));
     if (v.rotation) notes.push(`The video is stored turned by ${v.rotation} degrees and shown upright; the files are stored upright.`);
@@ -1002,8 +1022,12 @@ async function reframed(video, options) {
     } else {
       log(`Reading ${path.basename(video)} (${v.displayWidth}x${v.displayHeight}, ${info.duration.toFixed(2)} s)${part ? `, ${partWords(part)}` : ""}`);
       data = await read(info, work, dir);
-      picture = data.picture || { x: 0, y: 0, w: v.displayWidth, h: v.displayHeight };
-      if (data.picture) {
+      // The whole video keeps its black bars. Of an odd side the last row or column
+      // goes, as squeezing the picture by one would soften all of it.
+      const odd = entire && v.sar === "1:1" ? 1 : 0;
+      picture = (!entire && data.picture) || { x: 0, y: 0, w: v.displayWidth - (v.displayWidth & odd), h: v.displayHeight - (v.displayHeight & odd) };
+      if (options.lines && Math.min(picture.w, picture.h) < options.lines) notes.push(`The video's picture is ${picture.w}x${picture.h}, smaller than the ${options.lines}p asked for: whole.mp4 has it in its own size, as a larger one would show no more.`);
+      if (data.picture && !entire) {
         notes.push(`Black bars were found around the picture; it is the ${picture.w}x${picture.h} inside them (crop.json's picture) that gets reframed.`);
         settle(picture.w, picture.h);
       }
@@ -1076,9 +1100,9 @@ async function reframed(video, options) {
     // the pages show the one on show at their second, not the next (ffmpeg.js
     // onShow()). A list that fails leaves them the next.
     if (!times && (v.variable || v.fps < 1 / STANDS || info.last !== undefined)) times = await ifListed("times");
-    log("Drawing sheet.png");
+    if (!entire) log("Drawing sheet.png");
     const title = (room) => sheetTitle(path.basename(video), v, span.to - span.from, shots.length, room);
-    const sheets = await drawSheets({ info, picture, shots, shapes, work, title, held: held ? held.from : null, times });
+    const sheets = entire ? { pages: [] } : await drawSheets({ info, picture, shots, shapes, work, title, held: held ? held.from : null, times });
     for (const s of sheets.pages) fs.writeFileSync(path.join(sure(stage), s.file), s.png, NEW);
     const sheetFiles = sheets.pages.map((s) => s.file);
 
@@ -1117,7 +1141,7 @@ async function reframed(video, options) {
     // The parameters that render crop.json again, the video, the folder and
     // the brand kit given from the folder this run was started in, and the
     // program they are given to, the way this run was started.
-    const next = nextParams({ video: fromStart(video), dir: fromStart(dir), places: places.map((p) => p.name), pad: options.pad || null, brand: options.brand ? fromStart(options.brand) : null, from: part && r3(part.from), to: part && r3(part.to), seconds: options.seconds ?? null, trim: options.trim !== false, lufs: options.lufs ?? null, tracks: wanted, fps: options.fps ? rateText(outputRate(v, options.fps)) : null });
+    const next = nextParams({ video: fromStart(video), dir: fromStart(dir), places: places.map((p) => p.name), windows: !entire, pad: options.pad || null, brand: options.brand ? fromStart(options.brand) : null, from: part && r3(part.from), to: part && r3(part.to), seconds: options.seconds ?? null, trim: options.trim !== false, lufs: options.lufs ?? null, tracks: wanted, fps: options.fps ? rateText(outputRate(v, options.fps)) : null, mb: options.mb ?? null, lines: options.lines ?? null });
     const program = options.program || "reframekit";
 
     // What the earlier run in the folder leaves: the files this run makes
@@ -1162,7 +1186,8 @@ async function reframed(video, options) {
       return { dir, plan: true, crop: JSON.parse(cropText), sheets: sheetFiles, sheetNote: sheets.note, look, unlooked: looking.rest, next, program, kept: rendered, keptBefore: before, removed, followed, given: Boolean(given) };
     }
 
-    const lufs = options.lufs === undefined ? -14 : options.lufs;
+    // The whole video's sound keeps its loudness where no other is asked for.
+    const lufs = options.lufs === undefined ? (entire ? null : -14) : options.lufs;
     // When each frame of the video is shown, for the files' places and for a
     // window that moves, which has to know it also where only reading the
     // frames themselves tells (ffmpeg.js frameTimes()).
@@ -1217,7 +1242,7 @@ async function reframed(video, options) {
         notes.push(sideWords(side, `${info.audioTracks > 1 ? `sound track ${one.track}` : "the sound"}${all ? "" : `, as far as ${inWords(files)} ${go},`}`, `${all ? "The files have" : have} it on both.`));
       }
     }
-    const measured = await once(measureLoudness);
+    const measured = await once(lufs === null ? () => null : measureLoudness);
     jobs.forEach((job, n) => Object.assign(job, { measured: measured[n] }));
     // Which of several tracks holds the voice, and whether it is heard beside the
     // others, their loudness tells, over the longest of the files.
@@ -1244,8 +1269,9 @@ async function reframed(video, options) {
         loudnorm[file] = { why: made.dynamicWhy || null, first: (made.firstTry && made.firstTry.why) || null, lra: job.measured && Number.isFinite(job.measured.lra) ? job.measured.lra : null };
         const onVideo = (t) => backAt(job.ctx.info, t);
         const planned = part && !job.trim ? job.ctx.info.cut.asked : lasts(job);
+        const { asked = 0 } = (place.limits && place.limits.bytes) || {};
         const cut = job.cuts[place.name];
-        const aimed = made.aim !== null && Math.abs(made.aim - lufs) > 0.05 ? Math.round(made.aim * 10) / 10 : null;
+        const aimed = lufs !== null && made.aim !== null && Math.abs(made.aim - lufs) > 0.05 ? Math.round(made.aim * 10) / 10 : null;
         files.push({
           place: place.name,
           label: place.label,
@@ -1279,6 +1305,8 @@ async function reframed(video, options) {
           short: made.made.duration < planned - 1.5 / rateValue(job.fps) ? r3(planned) : null,
           sameAs: i > 0 ? made.file : null,
           videoBytes: sourceBytes,
+          // The size in MB the run was asked to keep it under, for a later check.
+          ...(asked ? { mb: asked } : {}),
           pass: !checks.some((c) => c.status === "fail"),
           checks,
         });
@@ -1306,11 +1334,11 @@ async function reframed(video, options) {
     // A file encoded again for its place's file size limit: a lower bit
     // rate over the most it takes, a steady one under the least.
     for (const f of files) if (!f.sameAs && (f.twoPass || f.raised)) notes.push(resizedText(f));
-    const misses = files.filter((f) => !f.sameAs && f.lufs !== null && Math.abs(f.lufs - lufs) > 0.5);
+    const misses = files.filter((f) => lufs !== null && !f.sameAs && f.lufs !== null && Math.abs(f.lufs - lufs) > 0.5);
     if (misses.length) notes.push(`${misses.map((f) => `${f.file} came out at ${f.lufs.toFixed(1)} LUFS`).join(", ")}, more than half a unit from ${lufs} LUFS after every try to set it.`);
 
     // The files of places not asked this time, kept from the earlier run.
-    const made = [...staged(), "formats.json", "FORMATS.md", "crop.json"];
+    const made = [...staged(), "formats.json", "FORMATS.md", ...(entire ? [] : ["crop.json"])];
     const removed = removeFor(made);
     const kept = keptFor(made, removed);
     const keptFiles = [];
@@ -1338,7 +1366,7 @@ async function reframed(video, options) {
     const written = writtenOf(kept);
     Object.assign(formats, written);
     fs.writeFileSync(path.join(sure(stage), "formats.json"), toJson(formats, 2) + "\n", NEW);
-    fs.writeFileSync(path.join(sure(stage), "crop.json"), sealed(crop, written), NEW);
+    if (!entire) fs.writeFileSync(path.join(sure(stage), "crop.json"), sealed(crop, written), NEW);
     // A signal that came while ffprobe read the files kept, or while the
     // end's own work held the event loop, is heard before the files move
     // in (folder.js turn()), and a video that changed since the run's last

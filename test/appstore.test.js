@@ -40,7 +40,7 @@ const levelOf = (file) => Number(spawnSync("ffprobe", ["-v", "error", "-select_s
 
 test("the App Store's three are asked for by their names, and stand for none of the words that name several places", () => {
   assert.deepEqual(PREVIEWS, DEVICES);
-  assert.deepEqual([...SOCIAL, "pinterest", ...SHOPS, "readme", ...PREVIEWS], NAMES);
+  assert.deepEqual([...SOCIAL, "pinterest", ...SHOPS, "readme", "whole", ...PREVIEWS], NAMES);
   for (const word of ["all", "shops"]) assert.ok(!parsePlaces(word).some((place) => DEVICES.includes(place.name)), word);
   assert.deepEqual(parsePlaces("appstore-iphone, appstore-ipad,APPSTORE-MAC").map((place) => place.name), DEVICES);
   assert.throws(() => parsePlaces("appstore"), /^Error: --for does not know appstore\. It takes tiktok, .*appstore-iphone, appstore-ipad, appstore-mac, all, shops, or a size/);
