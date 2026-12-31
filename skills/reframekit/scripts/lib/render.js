@@ -16,8 +16,8 @@
 
 const fs = require("node:fs");
 const path = require("node:path");
-const { run, mustRun, unfinished, SHORT_FILE, opening, pickEncoder, probe, failure, refusal, saidBy, endedBy, openPicture, openSound, hearing, soundTo, standing, lastTill, fromOrigin, shownPicture, colorOf, colorIn, STANDS } = require("./ffmpeg");
-const { SIDES, sidesSaid, sideOf, onBoth, asOne, onTwoSides, filling, TO_METER } = require("./tracks");
+const { run, mustRun, unfinished, SHORT_FILE, opening, pickEncoder, probe, failure, refusal, saidBy, endedBy, openPicture, openSound, hearing, soundTo, standing, lastTill, fromOrigin, shownPicture, wholePicture, colorOf, colorIn, STANDS } = require("./ffmpeg");
+const { SIDES, sidesSaid, sideOf, onBoth, placed, wideOf, ownSide, asOne, onTwoSides, filling, TO_METER } = require("./tracks");
 const { wayIn, NEW } = require("./folder");
 const { windowPath, windowOf, shotAt, slackAt } = require("./plan");
 const { shapeOf, OWNERS } = require("./places");
@@ -443,16 +443,14 @@ function placedFrames(job, ctx) {
   // Its times from the video's origin, as every run that reads it counts,
   // and every frame at the size it is shown, square pixels made of ones
   // that are not, and a frame of another size or format scaled to the
-  // first's (ffmpeg.js); an interlaced picture field by field, before it
-  // is deinterlaced.
-  const interlaced = /^(tt|bb|tb|bt)$/.test(v.fieldOrder);
+  // first's (ffmpeg.js); an interlaced picture field by field, and then
+  // made whole.
   const nudge = nudgeIn(ctx);
   // Whether the last frame has to be told to stand to the end (ffmpeg.js
   // lastTill()), which moves the others to their places as well.
   const open = info.last !== undefined;
   const prep = info.cut ? partFrames(info) : open ? [`setpts=PTS-${fromOrigin(info)}/TB`, "settb=AVTB"] : [`setpts=PTS-${(Number(fromOrigin(info)) - nudge).toFixed(6)}/TB`];
-  prep.push(shownPicture(info, `:flags=lanczos${interlaced ? ":interl=-1" : ""}`));
-  if (interlaced) prep.push("bwdif=mode=send_frame:parity=auto:deint=interlaced");
+  prep.push(v.interlaced ? wholePicture(info) : shownPicture(info, ":flags=lanczos"));
   if (open) prep.push(lastTill(info.last, Math.max(info.duration, lastPlaceEnds(ctx)), nudge));
   // A picture that starts after the sound starts on its first frame,
   // held, so the two stay together, and one that ends before the sound
@@ -611,7 +609,7 @@ function soundTill(info, end) {
 // openSound() gives them. Returns { before, input, chain }.
 function soundFrom(info, end) {
   const heard = hearing(info);
-  if (heard.length < 2) return { before: "", input: `[0:${info.audio.index}]`, chain: [`asetpts=PTS-${fromOrigin(info)}/TB`, ...soundWithin(info, end), ...(info.audio.side ? [onBoth(info.audio.side)] : [])] };
+  if (heard.length < 2) return { before: "", input: `[0:${info.audio.index}]`, chain: [placed(info.audio), `asetpts=PTS-${fromOrigin(info)}/TB`, ...soundWithin(info, end), info.audio.side ? onBoth(info.audio.side) : ""].filter(Boolean) };
   return { before: `${asOne(heard, { start: Number(fromOrigin(info)), seconds: soundTill(info, end), out: "heard", inputs: [...heard.keys()] })};`, input: "[heard]", chain: soundWithin(info, end) };
 }
 
@@ -635,7 +633,7 @@ async function measureLoudness(info, { end, lufs, work }) {
 // reading that fails stops a run for it: such a track is heard as it is.
 async function sidesOf(info, { end, work }) {
   const till = soundTo(info).late.length ? soundTill(info, end) : end;
-  const two = hearing(info).filter(({ channels }) => channels === 2);
+  const two = hearing(info).filter((one) => wideOf(one) === 2);
   const sides = await Promise.all(
     two.map(async (audio) => {
       const alone = { ...info, audio, heard: [audio] };
@@ -656,7 +654,7 @@ async function trackLevels(info, { end, work }) {
   const levels = await Promise.all(
     hearing(info).map(async (audio) => {
       const alone = { ...info, audio: { ...audio, side: null }, heard: null };
-      const chain = [...soundFrom(alone, till).chain, onTwoSides(alone.audio), TO_METER, "ebur128=framelog=verbose"].join(",");
+      const chain = [...soundFrom(alone, till).chain, onTwoSides({ ...alone.audio, own: ownSide(audio, hearing(info)) }), TO_METER, "ebur128=framelog=verbose"].join(",");
       const r = await run(["-hide_banner", "-nostdin", "-nostats", "-loglevel", "info", ...openSound(alone), "-vn", "-sn", "-dn", "-map", `0:${audio.index}`, "-af", chain, "-f", "null", "-"], { cwd: work, held: info.held });
       const said = saidBy("ebur128", r.stderr);
       const m = /I:\s*(-?inf|nan|-?[\d.]+)/.exec(said.slice(said.indexOf("Integrated loudness:")));

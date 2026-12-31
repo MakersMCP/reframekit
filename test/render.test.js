@@ -1270,10 +1270,13 @@ test("a length ffmpeg wrote before it knew how long the clip came out, as into a
   assert.ok(file.seconds < 1.7, `${file.seconds} s`);
 });
 
+// The light of all the frames of a file, which the filters `lay` turn before.
+const light = (file, lay = "null") => spawnSync("ffmpeg", ["-v", "error", "-i", file, "-map", "0:v:0", "-vf", `${lay},format=gray`, ...PASS(), "-f", "rawvideo", "-"], { maxBuffer: 1 << 28 }).stdout;
+
 // How many pixels of a row differ from the row above it, in all the frames of a
 // file `w` wide and `h` high.
 const comb = (file, w = 320, h = 180) => {
-  const { stdout } = spawnSync("ffmpeg", ["-v", "error", "-i", file, "-map", "0:v:0", "-vf", "format=gray", ...PASS(), "-f", "rawvideo", "-"], { maxBuffer: 1 << 27 });
+  const stdout = light(file);
   let off = 0;
   for (let k = 0; k < stdout.length; k++) if (k % (w * h) >= w && Math.abs(stdout[k] - stdout[k - w]) > 60) off++;
   return off / (stdout.length / w);
@@ -1322,6 +1325,56 @@ test("a video whose two fields are pictures of their own has no comb either, and
     const left = comb(path.join(out, "160x96.mp4"), 160, 96);
     assert.ok(left < 0.1, `${ext}: ${left} pixels a row differ from the row above`);
     assert.match(cli(["check", file, "--json"]).stdout, /"progressive"[^}]*"interlaced \((tt|bb|tb|bt)\)"/, `${ext}: the check says so`);
+  }
+});
+
+test("whole pictures a file writes as interlaced stay as they are, a tape's fields are found by its frames, and those of a video its file turns as they lie in it", () => {
+  const made = (file, size, more = []) => {
+    const out = outDir(`lines-${path.basename(file)}`);
+    const run = cli([file, "--for", size, ...more, "--out", out]);
+    assert.equal(run.status, 0, run.stderr);
+    return path.join(out, `${size}.mp4`);
+  };
+  const said = (file) => /"progressive"[^}]*"interlaced \((\w+)\)"/.exec(cli(["check", file, "--json"]).stdout)?.[1];
+  const CODED = ["-c:v", "libx264", "-pix_fmt", "yuv420p", "-qp", "4", "-flags", "+ildct+ilme", "-x264-params", "tff=1"];
+  // Fine lines all over that move: how far each row is from the two beside it. Made whole
+  // once more, the picture would lose them.
+  const whole = path.join(dir, "whole-as-fields.mp4");
+  ffmpeg(["-f", "lavfi", "-i", "mandelbrot=s=320x180:r=25:start_scale=1.5:end_scale=0.3:end_pts=100", "-t", "2", ...CODED, whole]);
+  const fine = (file) => {
+    const y = light(file);
+    let off = 0;
+    for (let k = 0; k < y.length; k++) if (k % 57_600 >= 320 && k % 57_600 < 57_280) off += Math.abs(2 * y[k] - y[k - 320] - y[k + 320]);
+    return off / y.length;
+  };
+  // ffmpeg 4.4 has the other field first there.
+  assert.match(said(whole) || "", /^(?:tt|bb)$/);
+  const [was, is] = [whole, made(whole, "320x180")].map(fine);
+  assert.ok(Math.abs(is - was) < 0.1 * was, `${was}, then ${is}`);
+
+  // A MiniDV tape as an AVI: no ffprobe names its fields. A bar as high as it goes across.
+  const crossing = (name, size, filter, coded) => {
+    const file = path.join(dir, name);
+    ffmpeg(["-f", "lavfi", "-i", `color=c=0x303030:s=${size}:r=50:d=2`, "-f", "lavfi", "-i", `color=c=white:s=40x${size.split("x")[1]}:r=50:d=2`, "-filter_complex", `[0][1]overlay=x=20+t*100,format=yuv420p,${filter}`, "-r", "25", ...coded, file]);
+    return file;
+  };
+  const tape = crossing("tape.avi", "720x576", "interlace=scan=bff:lowpass=0,setsar=16/15", ["-c:v", "dvvideo"]);
+  assert.equal(said(tape), "bb");
+  assert.ok(comb(tape, 720, 576) > 2, `the tape has a comb: ${comb(tape, 720, 576)}`);
+  const left = comb(made(tape, "768x576"), 768, 576);
+  assert.ok(left < 0.1, `${left} pixels a row differ from the row above`);
+
+  // Turned a quarter either way and upside down it comes out as it does upright, here with
+  // pixels that are not square.
+  const fields = crossing("lies.mp4", "240x180", "interlace=scan=tff:lowpass=0,setsar=4/3", CODED);
+  const upright = light(made(fields, "320x180"));
+  for (const [turn, size, back] of [[90, "180x320", "transpose=clock"], [180, "320x180", "hflip,vflip"], [270, "180x320", "transpose=cclock"]]) {
+    const file = path.join(dir, `lies-${turn}.mp4`);
+    ffmpeg(knows("-display_rotation") ? ["-display_rotation", String(turn), "-i", fields, "-c", "copy", file] : ["-i", fields, "-c", "copy", "-metadata:s:v:0", `rotate=${turn}`, file]);
+    const y = light(made(file, size), back);
+    assert.equal(y.length, upright.length);
+    const most = y.reduce((far, one, k) => Math.max(far, Math.abs(one - upright[k])), 0);
+    assert.ok(most < 40, `turned by ${turn} a point is off by ${most}`);
   }
 });
 

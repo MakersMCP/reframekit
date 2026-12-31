@@ -11,6 +11,7 @@ const path = require("node:path");
 const { spawnSync } = require("node:child_process");
 const test = require("node:test");
 const { dir, ffmpeg, outDir, runParams, ENCODE } = require("./helpers");
+const labels = require("./fixtures/chan");
 
 // The computer's sound, quiet and in stereo, and a voice of one channel at another
 // rate: [hertz, peak, channels, rate].
@@ -132,7 +133,7 @@ test("a voice on one side alone is on both in the files, and one whose sides tak
 });
 
 test("a bell on both sides beside a voice on one is as loud over it as it was, in a sound of whole numbers too", () => {
-  const bell = "0.8*sin(2*PI*600*t)*gte(t\\,2)*lt(t\\,2.015)";
+  const bell = "0.8*sin(2*PI*600*t)*gte(t\\,2)*lt(t\\,2.01)";
   const file = path.join(dir, "bell.mov");
   ffmpeg(["-i", sides("bell.mp4", "0", "0"), "-f", "lavfi", "-i", `aevalsrc=0.5*sin(2*PI*1000*t)+${bell}|${bell}:s=48000:d=4`, "-map", "0:v", "-map", "1:a", "-c:v", "copy", "-c:a", "pcm_s16le", file]);
   const { file: made, report } = run(file, {}, "bell");
@@ -191,6 +192,54 @@ test("a sound that lacks a few packets, or has a few too many, stays beside the 
     const from = begin(run(film, { from: "0.5" }, `hole-part-${begins}`).file, 2.9);
     assert.ok(Math.abs(from + 0.5 - held) < 0.004, `of the part at ${from} s, not at ${held - 0.5}`);
   }
+});
+
+test("a sound whose channels ffmpeg's converter has no place for is in the files, each channel on its side", () => {
+  // Each channel has a tone of its own, 300 Hz and on, in PCM, and the names given it.
+  const made = (name, tracks, names) => {
+    const file = path.join(dir, name);
+    let n = 0;
+    const tones = (count) => Array.from({ length: count }, () => `0.1*sin(2*PI*${300 * ++n}*t)`).join("|");
+    ffmpeg(["-f", "lavfi", "-i", "testsrc2=s=320x180:r=10:d=4", ...tracks.flatMap(([count, said]) => ["-f", "lavfi", "-i", `aevalsrc=${tones(count)}:s=48000:d=4${said}`]), "-map", "0:v", ...tracks.flatMap((_, at) => ["-map", `${at + 1}:a`]), ...ENCODE, "-c:a", "pcm_s16le", "-disposition:a", "default", file]);
+    if (names) labels(file, names);
+    return file;
+  };
+  // On which sides each of `count` tones is.
+  const where = (file, count) => Array.from({ length: count }, (_, n) => [0, 1].filter((side) => level(file, [300 * (n + 1)], 0.3, 3.5, side) > 0.03));
+  // What iMovie makes of a MiniDV tape: a left and a right channel and two not in use, which
+  // ffmpeg before 7 takes for four in use.
+  const tape = made("tape.mov", [[4, ""]], [1, 2, 0, 0]);
+  const { stdout: names } = spawnSync("ffprobe", ["-v", "error", "-select_streams", "a", "-show_entries", "stream=channel_layout", "-of", "csv=p=0", tape], { encoding: "utf8" });
+  if (/UNSD/.test(names)) assert.deepEqual(where(run(tape).file, 4), [[0], [1], [], []]);
+  // Two behind and nothing before them.
+  assert.deepEqual(where(run(made("behind.mov", [[2, ":c=BL+BR"]])).file, 2), [[0], [1]]);
+  // The left and the right channel as a track each, as an editing program writes them, one
+  // alone too.
+  const pair = made("pair.mov", [[1, ":c=FL"], [1, ":c=FR"]]);
+  assert.deepEqual(where(run(pair).file, 2), [[0], [1]]);
+  assert.deepEqual(where(run(pair, { "sound-tracks": "2" }, "pair-one").file, 2), [[], [0, 1]]);
+});
+
+test("where ffmpeg's loudnorm left its last step before the end of a sound nothing is filled, of a part that ends behind it neither", async () => {
+  const { probe: probed, fillsOf } = require("../skills/reframekit/scripts/lib/ffmpeg");
+  // Two sounds one after the other with 0.06 s between them, the second as long as that step
+  // lasts or longer.
+  const film = (lasts) => {
+    const part = (n, seconds) => {
+      const file = path.join(dir, `step-${lasts}-${n}.m4a`);
+      ffmpeg(["-f", "lavfi", "-i", `sine=f=440:d=${seconds}`, "-ar", "48000", "-c:a", "aac", file]);
+      return `file '${file}'`;
+    };
+    const list = path.join(dir, `step-${lasts}.txt`);
+    fs.writeFileSync(list, [part(1, 5), "duration 5.08", part(2, lasts)].join("\n"));
+    const file = path.join(dir, `step-${lasts}.mp4`);
+    ffmpeg(["-f", "lavfi", "-i", `testsrc2=s=320x180:r=10:d=${5 + lasts}`, "-f", "concat", "-safe", "0", "-i", list, "-map", "0:v", "-map", "1:a", ...ENCODE, "-c:a", "copy", file]);
+    return probed(file);
+  };
+  const fill = async (info, part) => [...(await fillsOf(part ? { ...info, part } : info)).values()][0];
+  const [step, hole] = [film(2.88), film(4)];
+  assert.deepEqual([await fill(step), await fill(step, { from: 1, to: 6 }), await fill(step, { from: 0, to: 7 })], [null, null, null]);
+  for (const part of [null, { from: 1, to: 6 }, { from: 0, to: 7 }]) assert.ok((await fill(hole, part)) > 0, JSON.stringify(part));
 });
 
 test("of two sound tracks the one on one side alone is on both, beside the other as it is, and its loudness is told as the video has it", () => {

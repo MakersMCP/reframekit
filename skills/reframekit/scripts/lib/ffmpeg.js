@@ -18,6 +18,7 @@ const { escaped, terminal } = require("./text");
 const { findProgram } = require("./program");
 const { chunksOf } = require("./chunks");
 const { statedSound, statedEnd, lastStands, heardOf, soundEnd, unsure, noDecoder, Clock } = require("./tracks");
+const { fieldsNamed, LOOK, framesWhole, madeWhole } = require("./fields");
 const { kindOf, isHdr } = require("./hdr");
 // Which ffmpeg and ffprobe a run starts (FFMPEG_PATH, FFPROBE_PATH, the
 // LAUNCH_FILM_ names, PATH), found and asked their versions before any
@@ -96,7 +97,8 @@ function debug(tool, args, held = null) {
 }
 
 // The filters a run needs: every one its graphs use, those only some runs
-// use as well (bwdif for an interlaced picture, fade for a file cut where
+// use as well (idet and bwdif for an interlaced picture, channelmap for a
+// sound whose channels have odd names, fade for a file cut where
 // no shot changes), and those ffmpeg adds itself to turn a picture stored
 // sideways or upside down upright, as a phone stores its videos, which
 // openVideo() leaves it to do (transpose for a quarter turn, hflip and
@@ -108,7 +110,7 @@ function debug(tool, args, held = null) {
 // depends on. scdet came in ffmpeg 4.3, every other one before it, so an
 // older ffmpeg stops here; the version itself is not checked. 4.4 is
 // Ubuntu 22.04's, and the oldest the kit is tested on.
-const FILTERS = ["scdet", "cropdetect", "metadata", "sendcmd", "crop", "scale", "color", "lutyuv", "overlay", "gblur", "eq", "fps", "tpad", "trim", "fade", "split", "setsar", "setparams", "setpts", "settb", "format", "lut3d", "lutrgb", "sidedata", "bwdif", "transpose", "hflip", "vflip", "rotate", "loudnorm", "ebur128", "aresample", "aformat", "afade", "atrim", "asetpts", "volume"];
+const FILTERS = ["scdet", "cropdetect", "metadata", "sendcmd", "crop", "scale", "color", "lutyuv", "overlay", "gblur", "eq", "fps", "tpad", "trim", "fade", "split", "setsar", "setparams", "setpts", "settb", "format", "lut3d", "lutrgb", "sidedata", "idet", "bwdif", "transpose", "hflip", "vflip", "rotate", "loudnorm", "ebur128", "channelmap", "aresample", "aformat", "afade", "atrim", "asetpts", "volume"];
 const GPL_ONLY = new Set(["cropdetect", "eq"]);
 
 const lastLine = (text) => String(text || "").trim().split("\n").filter(Boolean).pop() || "";
@@ -697,10 +699,8 @@ function probe(file, name = file, held = null, given = false, asked = null) {
   };
   let video = null;
   if (v) {
-    // The order it states, or the one its first frame does. A description that
-    // gives none has none, or ffprobe 4.4 made it, which knows none of an
-    // H.264 in an MP4 or a MOV.
-    const unordered = v.codec_name === "h264" && /^(|unknown)$/.test(v.field_order || "");
+    // The order it states, or the one its first frame does (fields.js).
+    const unordered = fieldsNamed({ codec: v.codec_name || "", fieldOrder: v.field_order }) === null;
     const fieldOrder = (unordered && fieldsOf(opened, v.index)) || v.field_order || "";
     const sides = v.side_data_list || [];
     const sideRotation = sides.map((d) => Number(d.rotation)).find((n) => Number.isFinite(n));
@@ -732,6 +732,8 @@ function probe(file, name = file, held = null, given = false, asked = null) {
       displayWidth: w,
       displayHeight: h,
       rotation: ((Math.round(rotation) % 360) + 360) % 360,
+      // How far with the clock ffmpeg turns it, which the older tag counts so.
+      clockwise: Number.isFinite(sideRotation) ? -sideRotation : rotation,
       // Whether the file says how its picture is turned or mirrored (see openVideo()).
       placed: Boolean(Number((v.tags || {}).rotate)) || sides.some((side) => side.rotation !== undefined || side.side_data_type === "Display Matrix"),
       sar: Math.abs(sar - 1) < 0.001 ? "1:1" : `${sn}:${sd}`,
@@ -878,6 +880,18 @@ function fieldsOf(opened, index) {
   };
   if (!first("not(eq(interlace_type,PROGRESSIVE))")) return null;
   return first("eq(interlace_type,BOTTOMFIRST)") ? "bb" : "tt";
+}
+
+// The video, and whether its frames have to be made whole (`interlaced`), as those of two
+// fields each do: by what it says of them, then by the pictures themselves (fields.js). A
+// look that fails tells nothing, and they are as it says.
+async function fieldsIn(info) {
+  let interlaced = fieldsNamed({ codec: "", fieldOrder: info.video.fieldOrder }) === true;
+  if (interlaced) {
+    const { stderr } = await run(["-hide_banner", "-nostdin", "-nostats", "-loglevel", "info", "-noautorotate", ...opening(info), "-map", `0:${info.video.index}`, ...LOOK], { held: info.held });
+    interlaced = !framesWhole(stderr);
+  }
+  return { ...info, video: { ...info.video, interlaced } };
 }
 
 // The length of a video whose container does not state it (probe()'s
@@ -1102,7 +1116,14 @@ function together(list, keys) {
 
 // The picture at the size it is shown, in square pixels, a frame of
 // another size scaled to it; `how` adds scale's own options.
-const shownPicture = (info, how = "") => `${info.video.placed ? "" : "sidedata=mode=delete:type=DISPLAYMATRIX,"}scale=${info.video.displayWidth}:${info.video.displayHeight}${how},setsar=1`;
+const unturned = (info) => (info.video.placed ? "" : "sidedata=mode=delete:type=DISPLAYMATRIX,");
+const shownPicture = (info, how = "") => `${unturned(info)}scale=${info.video.displayWidth}:${info.video.displayHeight}${how},setsar=1`;
+
+// The same of an interlaced one (fieldsIn()), each of its frames made a whole picture.
+const wholePicture = (info) => {
+  const { displayWidth: w, displayHeight: h, clockwise } = info.video;
+  return `${unturned(info)}${madeWhole(clockwise, (onSide) => `scale=${onSide ? `${h}:${w}` : `${w}:${h}`}:flags=lanczos:interl=-1,setsar=1,`)}`;
+};
 
 // The pixel formats that store a picture as red, green and blue, or gray.
 const RGB_FORMATS = /^(rgb|bgr|argb|abgr|rgba|bgra|gbr|0rgb|0bgr|rgb0|bgr0|pal8|ya8|gray)/;
@@ -1440,12 +1461,14 @@ async function soundInPart(info, name) {
 
 // From how far off its own clock on each sound track heard is put right (Clock in
 // tracks.js), by its index, as a sound can lack packets. A look that fails tells nothing.
+// Behind a part it goes on for the 3 seconds that tell the last step of ffmpeg's loudnorm,
+// which it leaves before the end of a sound, from one where packets are missing.
 async function fillsOf(info, name = info.file) {
   const heard = hearing(info);
   const clocks = heard.map(({ codec, sampleRate }) => new Clock({ codec, rate: sampleRate }));
   const { from = null, to = null } = info.part || {};
   try {
-    await packetsFrom(info, heard.map(({ index }) => index), { begin: (from ?? 0) - SOUND_AHEAD, end: to, what: `Reading when the sound of ${name} comes` }, (n, at, lasts) => clocks[n].take(at, lasts));
+    await packetsFrom(info, heard.map(({ index }) => index), { begin: (from ?? 0) - SOUND_AHEAD, end: to === null ? null : to + 3, what: `Reading when the sound of ${name} comes` }, (n, at, lasts) => clocks[n].take(at, lasts));
   } catch (err) {
     if (err.stopped) throw err;
     return new Map();
@@ -1572,4 +1595,4 @@ function pickEncoder() {
   return encoder;
 }
 
-module.exports = { MISSING, ffmpegPath, ffprobePath, checkTools, unanswered, run, mustRun, unfinished, SHORT_FILE, sameGiven, withGiven, opening, probe, measureLength, framesPast, UNSTATED, pickEncoder, rational, ratesOf, lastLine, ownLines, saidBy, unsaid, failure, refusal, endedBy, stops, stopAll, stoppedLately, openVideo, openPicture, openSound, soundThere, soundsThere, hearing, soundTo, fillsOf, soundInPart, mediaEnd, standing, lastTill, fromOrigin, seekTo, shownPicture, colorOf, colorIn, SHIFT, unindexed, readableCopy, gapsOf, packetTimes, together, frameTimes, STANDS, onShow };
+module.exports = { MISSING, ffmpegPath, ffprobePath, checkTools, unanswered, run, mustRun, unfinished, SHORT_FILE, sameGiven, withGiven, opening, probe, measureLength, framesPast, UNSTATED, pickEncoder, rational, ratesOf, lastLine, ownLines, saidBy, unsaid, failure, refusal, endedBy, stops, stopAll, stoppedLately, openVideo, openPicture, openSound, soundThere, soundsThere, hearing, soundTo, fillsOf, soundInPart, mediaEnd, standing, lastTill, fromOrigin, seekTo, shownPicture, wholePicture, fieldsIn, colorOf, colorIn, SHIFT, unindexed, readableCopy, gapsOf, packetTimes, together, frameTimes, STANDS, onShow };

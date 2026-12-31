@@ -10,7 +10,7 @@
 
 const fs = require("node:fs");
 const path = require("node:path");
-const { checkTools, probe, measureLength, framesPast, UNSTATED, pickEncoder, stopAll, sameGiven, withGiven, unindexed, readableCopy, gapsOf, packetTimes, frameTimes, soundsThere, hearing, soundTo, fillsOf, soundInPart, mediaEnd, STANDS, ratesOf } = require("./ffmpeg");
+const { checkTools, probe, fieldsIn, measureLength, framesPast, UNSTATED, pickEncoder, stopAll, sameGiven, withGiven, unindexed, readableCopy, gapsOf, packetTimes, frameTimes, soundsThere, hearing, soundTo, fillsOf, soundInPart, mediaEnd, STANDS, ratesOf } = require("./ffmpeg");
 const { sideWords, tracksWords, inWords, lateWords, readable } = require("./tracks");
 const { analyze } = require("./analyze");
 const { shotsOf, planWindows, coverTime, cropJson, readCrop, changes, shapesFor } = require("./plan");
@@ -858,7 +858,8 @@ async function reframed(video, options) {
       if (!found.unstated && found.duration - info.duration > 1) notes.push(`${path.basename(video)} gives its length as ${found.duration.toFixed(2)} s, but its picture${info.audio ? " and its sound end" : " ends"} after ${info.duration.toFixed(2)} s, so the files end there too.`);
     }
     const { given, cuts, cutsNote, part } = fitted;
-    // A GIF has none, and ends where the picture does.
+    if (gif || !options.plan) info = await fieldsIn(info);
+    // A GIF has no sound, and ends where the picture does.
     if (gif) info = { ...info, audio: null, audioTracks: 0 };
     // A sound track with nothing in it is no sound. The copy has none of such a one.
     const there = copied ? hearing(info) : await soundsThere(info, video);
