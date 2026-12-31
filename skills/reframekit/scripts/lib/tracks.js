@@ -3,7 +3,8 @@
 // The sound tracks of a video that has several: which of them a player gives
 // together, how ffmpeg reads those as one, and how a report names them. A
 // recorder can keep the computer's own sound and the microphone apart, as two
-// tracks of one file, and whoever takes the first alone loses the voice. And how
+// tracks of one file, and whoever takes the first alone loses the voice. How such a
+// track is brought to both ears where a recorder has it on one side alone. And how
 // long a video's last picture stands, where ffmpeg does not say it.
 //
 // This file is the same in every kit that has it.
@@ -194,9 +195,70 @@ function heardOf(tracks, stated = null) {
   return on.filter(({ group }) => group === 0 || (!groups.has(group) && groups.add(group))).map(({ at }) => at);
 }
 
+// A microphone on one input of an audio interface is recorded on one side alone, and a
+// balanced cable in a stereo input gives a sound twice, once upside down. The first is
+// heard on one ear, and the second is gone wherever the two sides are added up, as on a
+// phone's one speaker. What tells them are four levels in dB, those of the left side of a
+// track of two channels, of its right one, of half their sum and of half their difference,
+// over all of it that is used: SIDES has ffmpeg's astats write them as it reads the track,
+// at -loglevel info, and sidesSaid() reads them out of its words. Sides counts them from
+// the samples, the two sides in turn, as many at a time as are there.
+const SIDES = "pan=4c|c0=c0|c1=c1|c2=0.5*c0+0.5*c1|c3=0.5*c0-0.5*c1,astats=measure_perchannel=RMS_level:measure_overall=none";
+const sidesSaid = (said) => [...said.matchAll(/RMS level dB: (\S+)/g)].slice(-4).map(([, level]) => (/\d/.test(level) ? Number(level) : -Infinity));
+class Sides {
+  constructor() {
+    this.sums = [0, 0, 0];
+    this.pairs = 0;
+  }
+  // The samples from the place `from` up to `to`, whole pairs of them.
+  take(samples, from = 0, to = samples.length) {
+    let [left, right, both] = this.sums;
+    for (let i = from; i < to; i += 2) {
+      left += samples[i] ** 2;
+      right += samples[i + 1] ** 2;
+      both += samples[i] * samples[i + 1];
+    }
+    this.sums = [left, right, both];
+    this.pairs += (to - from) / 2;
+    return this;
+  }
+  levels() {
+    const [left, right, both] = this.sums;
+    return [left, right, (left + right + 2 * both) / 4, (left + right - 2 * both) / 4].map((sum) => 10 * Math.log10(Math.max(0, sum) / Math.max(1, this.pairs)));
+  }
+}
+
+// Which of the two such a track is: "left" or "right", the side it is on, "against" where
+// one side takes the other away, or null for any other and for one in which nothing is
+// heard. The sides of real recordings lie within 10 dB of each other, and the empty one
+// 50 dB or more under the other, with the noise of an open input on it or what a codec
+// leaves there.
+const APART = 20;
+const FAINT = -60;
+function sideOf([left, right, sum, difference]) {
+  if (!(Math.max(left, right) > FAINT)) return null;
+  if (Math.abs(left - right) >= APART) return left > right ? "left" : "right";
+  return difference - sum >= APART ? "against" : null;
+}
+
+// What brings such a track to both: the two added, so that a word somebody says on the
+// other side is kept, or half their difference, which is the sound as it was: onBoth()
+// has ffmpeg do it, and toBoth() does it to the samples, in their place.
+const onBoth = (side) => (side === "against" ? "pan=stereo|c0=0.5*c0-0.5*c1|c1=0.5*c0-0.5*c1" : "pan=stereo|c0=c0+c1|c1=c0+c1");
+function toBoth(samples, side, from = 0, to = samples.length) {
+  const [a, b] = side === "against" ? [0.5, -0.5] : [1, 1];
+  for (let i = from; i < to; i += 2) samples[i] = samples[i + 1] = a * samples[i] + b * samples[i + 1];
+}
+// What is said of it, `of` the sound in words and `now` what a run made of it.
+const sideWords = (side, of, now) =>
+  side === "against"
+    ? `The two sides of ${of} take each other away, as a cable wired the other way round gives them: on a phone's one speaker nothing of it is heard. ${now}`
+    : `${of[0].toUpperCase()}${of.slice(1)} is on the ${side} side alone, as a microphone on one input of an audio interface is recorded. ${now}`;
+
 // A track on the two sides it is heard on, in floats: one channel goes to both by
-// pan, as a plain change of the layout takes 3 dB from it.
-const onTwoSides = ({ channels }) => `${channels === 1 ? "pan=stereo|c0=c0|c1=c0," : ""}aformat=sample_fmts=fltp:channel_layouts=stereo`;
+// pan, as a plain change of the layout takes 3 dB from it, and so does one of two
+// channels that is on one `side` alone (sideOf()).
+const onTwoSides = ({ channels, side = null }) => `${side ? `${onBoth(side)},` : channels === 1 ? "pan=stereo|c0=c0|c1=c0," : ""}aformat=sample_fmts=fltp:channel_layouts=stereo`;
 
 // What stands before a meter of one track, so that a click alone is not taken for
 // silence. ffmpeg's reads four tenths of a second at a time, says nothing of a sound
@@ -226,8 +288,8 @@ const TO_METER = "apad=whole_dur=0.5,apad=pad_dur=0.1";
 function asOne(tracks, { start = 0, seconds, rate = 48000, out = "one", inputs = [] }) {
   const clock = `atrim=end=${(start + seconds).toFixed(6)},asetpts=PTS-round(${start.toFixed(6)}/TB),aresample=${rate}:async=1:first_pts=0`;
   const end = `apad=whole_dur=${seconds.toFixed(6)},atrim=end_sample=${Math.round(seconds * rate)}`;
-  const each = tracks.map((track, n) => `[${inputs[n] || 0}:${track.index}]${clock},${onTwoSides(track)},${end}[${out}${n}]`);
   const last = tracks.length - 1;
+  const each = tracks.map((track, n) => `[${inputs[n] || 0}:${track.index}]${clock},${onTwoSides(track)},${end}[${out}${last ? n : ""}]`);
   const sums = tracks.slice(1).map((_, n) => `[${n ? `${out}s${n}` : `${out}0`}][${out}${n + 1}]amerge=inputs=2,pan=stereo|c0=c0+c2|c1=c1+c3[${n + 1 < last ? `${out}s${n + 1}` : out}]`);
   return [...each, ...sums].join(";");
 }
@@ -286,4 +348,4 @@ function tracksWords(tracks, loud = null) {
   return inWords(tracks.map(({ track, channels }, n) => `${track} (${[...(channels > 0 ? [wide(channels)] : []), ...(loud ? [level(loud[n])] : [])].join(", ")})`.replace(" ()", "")));
 }
 
-module.exports = { statedSound, statedEnd, lastStands, heardOf, tracksAsked, tracksWords, inWords, onTwoSides, TO_METER, asOne, soundEnd, PAUSE_MOST, lateWords, readable, unsure, noDecoder, MOST };
+module.exports = { statedSound, statedEnd, lastStands, heardOf, tracksAsked, tracksWords, inWords, SIDES, sidesSaid, Sides, sideOf, onBoth, toBoth, sideWords, onTwoSides, TO_METER, asOne, soundEnd, PAUSE_MOST, lateWords, readable, unsure, noDecoder, MOST };

@@ -11,11 +11,11 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const { checkTools, probe, measureLength, framesPast, UNSTATED, pickEncoder, stopAll, sameGiven, withGiven, unindexed, readableCopy, gapsOf, packetTimes, frameTimes, soundsThere, hearing, soundTo, soundInPart, mediaEnd, STANDS, ratesOf } = require("./ffmpeg");
-const { tracksWords, inWords, lateWords, readable } = require("./tracks");
+const { sideWords, tracksWords, inWords, lateWords, readable } = require("./tracks");
 const { analyze } = require("./analyze");
 const { shotsOf, planWindows, coverTime, cropJson, readCrop, changes, shapesFor } = require("./plan");
 const { parseCuts, timelineFor, stepsFor, readSteps, brandColor, normHex } = require("./hints");
-const { outputRate, rateText, rateValue, byRate, trimFor, roomForLast, jobsFor, fitSize, encodeJob, measureLoudness, trackLevels, loudnessOf } = require("./render");
+const { outputRate, rateText, rateValue, byRate, trimFor, roomForLast, jobsFor, fitSize, encodeJob, measureLoudness, sidesOf, trackLevels, loudnessOf } = require("./render");
 const { drawSheets, drawLooks, drawFollowed, sheetTitle, followedTitle } = require("./sheet");
 const { fitFocus, focusShots, pagesFor, lookAt, apartWords, pagesAsJson, names } = require("./focus");
 const { checkFile, layoutOf } = require("./check");
@@ -1184,6 +1184,17 @@ async function reframed(video, options) {
     const holding = held ? heldNote(path.basename(video), held, jobs) : null;
     if (holding) notes.push(holding);
     if (mode !== "fit") notes.push(...jumpNote(shots, (key) => Math.max(...jobs.filter((job) => job.key === key).map((job) => backAt(job.ctx.info, lasts(job))))));
+    const longest = jobs.reduce((most, job) => (lasts(job) > lasts(most) ? job : most));
+    const whole = { end: longest.trim ? longest.trim.end : 0, work };
+    // A sound on one side alone, or whose sides take each other away, goes to both.
+    if (info.audio && !silent) {
+      const sides = await sidesOf(longest.ctx.info, whole);
+      const sided = (one) => (sides.has(one.index) ? { ...one, side: sides.get(one.index) } : one);
+      const all = (one) => ({ ...one, audio: sided(one.audio), ...(one.heard ? { heard: one.heard.map(sided) } : {}) });
+      info = all(info);
+      for (const { ctx } of jobs) ctx.info = all(ctx.info);
+      for (const one of hearing(info)) if (sides.has(one.index)) notes.push(sideWords(sides.get(one.index), info.audioTracks > 1 ? `sound track ${one.track}` : "the sound", "The files have it on both."));
+    }
     // The sound measured once for each length the files are cut to.
     const measured = new Map();
     for (const job of jobs) {
@@ -1195,8 +1206,7 @@ async function reframed(video, options) {
     // Which of several tracks holds the voice, and whether it is heard beside the
     // others, their loudness tells, over the longest of the files.
     if (saidAt !== null && hearing(info).length > 1 && !silent) {
-      const { ctx, trim } = jobs.reduce((most, job) => (lasts(job) > lasts(most) ? job : most));
-      notes[saidAt] = tracksNote(info, { asked: wanted, empty, levels: await trackLevels(ctx.info, { end: trim ? trim.end : 0, work }) });
+      notes[saidAt] = tracksNote(info, { asked: wanted, empty, levels: await trackLevels(longest.ctx.info, whole) });
     }
     const files = [];
     // Why loudnorm set each file's sound dynamically, when it did, and its

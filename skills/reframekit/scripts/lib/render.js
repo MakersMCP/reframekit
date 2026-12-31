@@ -17,7 +17,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const { run, mustRun, unfinished, SHORT_FILE, opening, pickEncoder, probe, failure, refusal, saidBy, endedBy, openPicture, openSound, hearing, soundTo, standing, lastTill, fromOrigin, shownPicture, colorOf, colorIn, STANDS } = require("./ffmpeg");
-const { asOne, onTwoSides, TO_METER } = require("./tracks");
+const { SIDES, sidesSaid, sideOf, onBoth, asOne, onTwoSides, TO_METER } = require("./tracks");
 const { wayIn, NEW } = require("./folder");
 const { windowPath, windowOf, shotAt, slackAt } = require("./plan");
 const { shapeOf, OWNERS } = require("./places");
@@ -611,7 +611,7 @@ function soundTill(info, end) {
 // openSound() gives them. Returns { before, input, chain }.
 function soundFrom(info, end) {
   const heard = hearing(info);
-  if (heard.length < 2) return { before: "", input: `[0:${info.audio.index}]`, chain: [`asetpts=PTS-${fromOrigin(info)}/TB`, ...soundWithin(info, end)] };
+  if (heard.length < 2) return { before: "", input: `[0:${info.audio.index}]`, chain: [`asetpts=PTS-${fromOrigin(info)}/TB`, ...soundWithin(info, end), ...(info.audio.side ? [onBoth(info.audio.side)] : [])] };
   return { before: `${asOne(heard, { start: Number(fromOrigin(info)), seconds: soundTill(info, end), out: "heard", inputs: [...heard.keys()] })};`, input: "[heard]", chain: soundWithin(info, end) };
 }
 
@@ -630,6 +630,23 @@ async function measureLoudness(info, { end, lufs, work }) {
   return { i: num("input_i"), tp: num("input_tp"), lra: num("input_lra"), thresh: num("input_thresh"), offset: Number(raw.target_offset) };
 }
 
+// The side each sound track heard is on, where it is on one of its two alone or they take
+// each other away (tracks.js sideOf()), over [0, end): by the track's index in the file. No
+// reading that fails stops a run for it: such a track is heard as it is.
+async function sidesOf(info, { end, work }) {
+  const till = soundTo(info).late.length ? soundTill(info, end) : end;
+  const two = hearing(info).filter(({ channels }) => channels === 2);
+  const sides = await Promise.all(
+    two.map(async (audio) => {
+      const alone = { ...info, audio, heard: [audio] };
+      const r = await run(["-hide_banner", "-nostdin", "-nostats", "-loglevel", "info", ...openSound(alone), "-vn", "-sn", "-dn", "-map", `0:${audio.index}`, "-af", [...soundFrom(alone, till).chain, SIDES].join(","), "-f", "null", "-"], { cwd: work, held: info.held });
+      const levels = r.code === 0 ? sidesSaid(r.stderr) : [];
+      return [audio.index, levels.length === 4 ? sideOf(levels) : null];
+    }),
+  );
+  return new Map(sides.filter(([, side]) => side));
+}
+
 // How loud each of several sound tracks heard as one is there, over [0, end), in LUFS,
 // or null for one in which nothing is heard: for the note on them. No meter that
 // fails stops a run for it: the note goes without.
@@ -638,7 +655,7 @@ async function trackLevels(info, { end, work }) {
   const till = soundTo(info).late.length ? soundTill(info, end) : end;
   const levels = await Promise.all(
     hearing(info).map(async (audio) => {
-      const alone = { ...info, audio, heard: [audio] };
+      const alone = { ...info, audio: { ...audio, side: null }, heard: null };
       const chain = [...soundFrom(alone, till).chain, onTwoSides(audio), TO_METER, "ebur128=framelog=verbose"].join(",");
       const r = await run(["-hide_banner", "-nostdin", "-nostats", "-loglevel", "info", ...openSound(alone), "-vn", "-sn", "-dn", "-map", `0:${audio.index}`, "-af", chain, "-f", "null", "-"], { cwd: work, held: info.held });
       const said = saidBy("ebur128", r.stderr);
@@ -1093,4 +1110,4 @@ function jobsFor(places, ctx, before = 0) {
   return jobs;
 }
 
-module.exports = { outputRate, rateText, rateValue, rateFor, byRate, trimFor, fitSize, nudgeOf, nudgeIn, roomForLast, shownTimes, cropCommands, fineCrops, padExpression, frameGraph, videoGraph, audioGraph, loudnormInput, measureLoudness, trackLevels, loudnessOf, encodeSound, sizeLimit, encodeJob, jobsFor, windowOf, bytesText };
+module.exports = { outputRate, rateText, rateValue, rateFor, byRate, trimFor, fitSize, nudgeOf, nudgeIn, roomForLast, shownTimes, cropCommands, fineCrops, padExpression, frameGraph, videoGraph, audioGraph, loudnormInput, measureLoudness, sidesOf, trackLevels, loudnessOf, encodeSound, sizeLimit, encodeJob, jobsFor, windowOf, bytesText };

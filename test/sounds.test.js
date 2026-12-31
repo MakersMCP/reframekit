@@ -93,6 +93,56 @@ test("two sound tracks a player plays together are both in the files, as loud be
   assert.match(run(two("mute.mp4", { voice: [1000, 0, 1, 44100] })).notes[0], /: 1 \(stereo, -\d+\.\d LUFS\) and 2 \(mono, silent\)\. The files have them as one\. For one alone give its number, as --sound-tracks 1\.$/);
 });
 
+// A video of 4 seconds with one sound track, of what its two sides are, in ffmpeg's words.
+function sides(name, left, right) {
+  const file = path.join(dir, name);
+  ffmpeg(["-f", "lavfi", "-i", "testsrc2=s=320x180:r=10:d=4", "-f", "lavfi", "-i", `aevalsrc=${left}|${right}:s=48000:d=4`, "-map", "0:v", "-map", "1:a", ...ENCODE, "-c:a", "aac", "-b:a", "128k", file]);
+  return file;
+}
+// How loud a tone is where the two sides are added up, as on a phone's one speaker.
+function added(file, [hz]) {
+  level(file, [hz]);
+  const x = samples.get(file);
+  const mono = x.map((_, i) => (i % 2 ? 0 : (x[i] + x[i + 1]) / 2));
+  samples.set(`${file} added`, mono);
+  return level(`${file} added`, [hz]);
+}
+
+test("a voice on one side alone is on both in the files, and one whose sides take each other away is heard on one speaker too", () => {
+  const voice = "0.25*sin(2*PI*1000*t)";
+  const said = (report) => report.notes.filter((note) => /side/.test(note));
+  // An open input hisses, 73 dB under full scale.
+  for (const [name, left, right, wanted] of [
+    ["left", voice, "0", "The sound is on the left side alone, as a microphone on one input of an audio interface is recorded. The files have it on both."],
+    ["right", "0.0003*(2*random(0)-1)", voice, "The sound is on the right side alone, as a microphone on one input of an audio interface is recorded. The files have it on both."],
+    ["against", voice, `-${voice}`, "The two sides of the sound take each other away, as a cable wired the other way round gives them: on a phone's one speaker nothing of it is heard. The files have it on both."],
+  ]) {
+    const { file, report } = run(sides(`${name}.mp4`, left, right), {}, name);
+    assert.deepEqual(said(report), [wanted]);
+    const heard = [level(file, VOICE, 0.3, 3.5, 0), level(file, VOICE, 0.3, 3.5, 1), added(file, VOICE)];
+    assert.ok(heard.every((one) => Math.abs(db(one / heard[0])) < 0.5) && heard[0] > 0.1, `${name}: ${heard}`);
+    assert.ok(Math.abs(report.files[0].lufs + 14) < 0.6, `${name}: ${report.files[0].lufs} LUFS`);
+  }
+  // A sound with a quieter side stays as it is, and so does one with another sound on each.
+  for (const [name, left, right] of [["quieter", voice, `0.2*${voice}`], ["each", voice, "0.1*sin(2*PI*300*t)"]]) {
+    const { file, report } = run(sides(`${name}.mp4`, left, right), {}, name);
+    assert.deepEqual(said(report), []);
+    assert.ok(Math.abs(db(level(file, VOICE, 0.3, 3.5, 0) / Math.max(1e-6, level(file, VOICE, 0.3, 3.5, 1)))) > 13, name);
+  }
+});
+
+test("of two sound tracks the one on one side alone is on both, beside the other as it is, and its loudness is that of both", () => {
+  const file = path.join(dir, "one-of-two.mp4");
+  ffmpeg(["-i", two("two-first.mp4"), "-f", "lavfi", "-i", "aevalsrc=0|0.25*sin(2*PI*1000*t):s=48000:d=4", "-map", "0:v", "-map", "0:a:0", "-map", "1:a", "-c:v", "copy", "-c:a", "aac", "-b:a", "128k", "-disposition:a:1", "default", file]);
+  const { file: made, notes, report } = run(file, { "sound-tracks": "1,2" }, "one-of-two");
+  both(made);
+  assert.match(notes[0], /^The files have the video's sound tracks 1 \(stereo, -\d+\.\d LUFS\) and 2 \(stereo, (-\d+\.\d) LUFS\) as one, as --sound-tracks says\.$/);
+  // A tone of 0.25 on both sides: -12 LUFS a side, 3 more for the two.
+  assert.ok(Math.abs(Number(/and 2 \(stereo, (\S+) LUFS/.exec(notes[0])[1]) + 12) < 1.2, notes[0]);
+  assert.equal(notes[1], "Sound track 2 is on the right side alone, as a microphone on one input of an audio interface is recorded. The files have it on both.");
+  assert.ok(Math.abs(report.files[0].lufs + 14) < 0.6);
+});
+
 test("a track whose times jump, as in a damaged file, is heard as far as the picture goes, and no silence of that length is written", () => {
   const long = (file) => samples.get(file).length / 96_000;
   const heardTo = (at) => `The times of sound track 2 of the video jump to long after the rest of it, as in a damaged file, so it is heard up to ${at} s.`;
