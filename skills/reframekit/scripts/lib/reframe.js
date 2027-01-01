@@ -12,7 +12,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { checkTools, probe, fieldsIn, measureLength, framesPast, UNSTATED, pickEncoder, stopAll, sameGiven, withGiven, unindexed, readableCopy, gapsOf, packetTimes, ratesBy, frameTimes, soundsThere, hearing, soundTo, fillsOf, soundInPart, mediaEnd, STANDS, ratesOf } = require("./ffmpeg");
 const { sideWords, tracksWords, inWords, lateWords, readable } = require("./tracks");
-const { analyze } = require("./analyze");
+const { analyze, BRIEF } = require("./analyze");
 const { shotsOf, planWindows, coverTime, cropJson, readCrop, changes, shapesFor } = require("./plan");
 const { parseCuts, timelineFor, stepsFor, readSteps, brandColor, normHex } = require("./hints");
 const { outputRate, rateText, rateValue, byRate, trimFor, roomForLast, jobsFor, fitSize, encodeJob, measureLoudness, sidesOf, trackLevels, loudnessOf } = require("./render");
@@ -788,14 +788,14 @@ async function reframed(video, options) {
     // A video that does not state its length is measured once the run has
     // its folder, and looked at again then.
     if (info.unstated) return;
-    if (!(info.duration >= 0.25) || (info.video.frames === 1 && /png|mjpeg|bmp|webp|tiff|gif/.test(info.video.codec))) throw new Error(`${video} is a still picture or shorter than a quarter of a second, not a video to reframe`);
+    if (!(info.duration >= BRIEF) || (info.video.frames === 1 && /png|mjpeg|bmp|webp|tiff|gif/.test(info.video.codec))) throw new Error(`${video} is a still picture or shorter than a quarter of a second, not a video to reframe`);
     const v = info.video;
-    // A picture of one frame, or of less than a fifth of a second, under a
+    // A picture of one frame, or of less than a quarter of a second, under a
     // longer sound, as ffmpeg makes of a picture and a sound without -loop
     // 1: the reading would get no frame of it. A container that states no
     // length of the picture's own, as a WebM, leaves it to the reading
     // (analyze.js briefPicture()), which says so as this does.
-    const brief = v.duration > 0 ? v.duration < 0.2 : v.frames === 1;
+    const brief = v.duration > 0 ? v.duration < BRIEF : v.frames === 1;
     if (info.audio && brief) throw briefRefusal(v.frames, v.duration, info);
     if (v.displayWidth < 32 || v.displayHeight < 32) throw new Error(`${video} is ${v.displayWidth}x${v.displayHeight}, too small to reframe`);
   };
@@ -889,7 +889,7 @@ async function reframed(video, options) {
       // said where it is, and the picture's rate taken from its frames
       // outside it.
       const gaps = await gapsOf(info, video);
-      if (gaps.fps) info.video = { ...info.video, ...ratesOf(gaps.fps.avg, gaps.fps.base) };
+      if (gaps.fps) info.video = { ...info.video, ...ratesOf(gaps.fps.avg, gaps.fps.base), rateGuessed: false };
       notes.push(...gapNotes(gaps, path.basename(video)));
       fitted = fitArguments(args, info, shapes, options);
       notes.push(...fitted.notes);

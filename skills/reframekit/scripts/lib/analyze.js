@@ -498,8 +498,12 @@ function cutShort({ scores, counted, piped, times, cropLast }) {
   return cropLast === null ? last - first >= 1.5 : cropLast < last - 1;
 }
 
-// A picture that lasts less than a fifth of a second under a sound that
-// goes on, as ffmpeg makes of a cover and a talk without -loop 1, which a
+// The least a picture has to last, in seconds: a quarter of one, less what the thousandths
+// of a file's times take off. The reading looks for black bars in two frames a second, and
+// ffmpeg 8 and 9.0 fail where a shorter picture leaves them none.
+const BRIEF = 0.249;
+
+// A picture that lasts less than that under a sound that goes on, as ffmpeg makes of a cover and a talk without -loop 1, which a
 // container can leave unsaid: a WebM or a Matroska file from another
 // muxer than ffmpeg's states no length for its picture. What scdet scored
 // tells it: { frames, seconds } of the picture, or null for one that is
@@ -511,10 +515,10 @@ function cutShort({ scores, counted, piped, times, cropLast }) {
 // copies to the end.
 function briefPicture(scd, info, copied = 0) {
   // A part can lie where one frame stands, as in a recording of a screen.
-  if (info.part || !(info.audio || copied < info.duration / 2) || !(info.duration > 0.2) || !scd.length) return null;
+  if (info.part || !(info.audio || copied < info.duration / 2) || !(info.duration >= BRIEF) || !scd.length) return null;
   const frame = info.video.fps > 0 ? 1 / info.video.fps : 0.04;
   const seconds = scd.length ? scd.t[scd.length - 1] - scd.t[0] + frame : 0;
-  return seconds < 0.2 ? { frames: scd.length, seconds } : null;
+  return seconds < BRIEF ? { frames: scd.length, seconds } : null;
 }
 
 // The frames of the first output that -progress counted, from its last
@@ -795,4 +799,4 @@ async function analyze(file, info, { work, log = () => {}, name = path.basename(
   };
 }
 
-module.exports = { analyze, detectCuts, detectDissolves, barsOf, gridOf, analysisFps, cameraMoved, shiftOf, cutShort, countedFrames, briefPicture };
+module.exports = { analyze, BRIEF, detectCuts, detectDissolves, barsOf, gridOf, analysisFps, cameraMoved, shiftOf, cutShort, countedFrames, briefPicture };

@@ -753,28 +753,30 @@ test("a file with sound and no picture is refused", () => {
   assert.match(r.stderr, /has no video stream/);
 });
 
-test("a video whose picture lasts less than a quarter of a second can be refused on ffmpeg 8 and 9 in ffmpeg's words, as the README's Limits say, and one whose picture lasts a little longer is planned", () => {
+test("a video whose picture lasts less than a quarter of a second under its sound is refused in the kit's own words, as the README's Limits say, and one whose picture lasts a little longer is planned", () => {
   const readme = fs.readFileSync(path.join(__dirname, "..", "README.md"), "utf8");
   const limits = readme.slice(readme.indexOf("## Limits"), readme.indexOf("## See also"));
-  assert.match(limits, /^- A video whose picture lasts less than a quarter of a second can be refused on ffmpeg 8 and 9 in ffmpeg's words, Nothing was written into output file, because at least one of its streams received no packets\.$/m);
+  assert.match(limits, /^- A video whose picture lasts less than a quarter of a second is refused, as a still picture is\.$/m);
   // Seven frames at 30 fps, a picture of 0.23 s, and eight, of 0.27 s. The
   // reading looks for black bars in two frames a second, and ffmpeg 8 and
   // 9.0 fail a run that wrote nothing into one of its outputs, as that one
-  // is for a picture of less than a quarter of a second. ffmpeg 4.4 plans
-  // both, and so does 9.1.
-  const said = "reframekit: Reading the picture failed: Nothing was written into output file, because at least one of its streams received no packets.";
-  const newer = /^ffmpeg version n?(?:8\.|9\.0)/.test(spawnSync("ffmpeg", ["-version"], { encoding: "utf8" }).stdout || "");
-  for (const [seconds, frames] of [[0.25, 7], [0.27, 8]]) {
-    const file = make(`picture-${frames}`, ["-f", "lavfi", "-i", "testsrc2=s=320x180:r=30:d=1", "-f", "lavfi", "-i", `sine=f=440:r=48000:d=${seconds}`, "-frames:v", String(frames), ...ENCODE, ...SOUND]);
+  // is for a picture of less than a quarter of a second. An MP4 states how
+  // long its picture lasts, and of a Matroska file of a muxer that does not
+  // the reading finds it.
+  for (const [seconds, frames, ext] of [[0.6, 7, "mp4"], [0.6, 7, "mkv"], [0.27, 8, "mp4"], [0.6, 8, "mkv"]]) {
+    const file = fixture(`picture-${frames}`, { name: ext, ext, make: (out) => {
+      ffmpeg(["-f", "lavfi", "-i", `testsrc2=s=320x180:r=30:d=1,trim=end_frame=${frames}`, "-f", "lavfi", "-i", `sine=f=440:r=48000:d=${seconds}`, ...ENCODE, ...SOUND, out]);
+      if (ext === "mkv") fs.writeFileSync(out, Buffer.from(fs.readFileSync(out).toString("latin1").replaceAll("DURATION", "XXXXXXXX"), "latin1"));
+    } });
     const counted = spawnSync("ffprobe", ["-v", "error", "-select_streams", "v", "-count_packets", "-show_entries", "stream=nb_read_packets", "-of", "csv=p=0", file], { encoding: "utf8" }).stdout.trim();
     assert.equal(Number(counted), frames, `${path.basename(file)} holds ${counted} frames`);
-    const r = cli([file, "--for", "180x320", "--plan", "--out", outDir(`picture-${frames}-plan`)]);
+    const r = cli([file, "--for", "180x320", "--plan", "--out", outDir(`picture-${frames}-${ext}-plan`)]);
     const last = r.stderr.trim().split("\n").pop();
     if (frames === 8) assert.equal(r.status, 0, r.stderr);
-    else if (newer) {
+    else {
       assert.equal(r.status, 1, r.stdout);
-      assert.equal(last, said);
-    } else assert.ok(r.status === 0 || last === said, r.stderr);
+      assert.match(last, /^reframekit: .* holds 0\.23 s of picture under 0\.\d\d s of sound, not a video to reframe: hold its picture as long as the sound first, as ffmpeg's tpad filter does$/);
+    }
   }
 });
 
@@ -886,7 +888,8 @@ test("a picture under a longer sound in a WebM or a Matroska file is refused as 
   const scores = (...t) => ({ length: t.length, t: Float64Array.from(t) });
   assert.equal(briefPicture(scores(), info), null);
   assert.deepEqual(briefPicture(scores(0), info), { frames: 1, seconds: 0.04 });
-  assert.equal(briefPicture(scores(0, 0.04, 0.08, 0.12, 0.16, 0.2), info), null);
+  assert.deepEqual(briefPicture(scores(0, 0.04, 0.08, 0.12, 0.16), info), { frames: 5, seconds: 0.2 });
+  assert.equal(briefPicture(scores(0, 0.04, 0.08, 0.12, 0.16, 0.2, 0.24), info), null);
   // Without a sound the small copies tell a recording broken off after its
   // first frame, of which ffmpeg 8 gives none and 9.1 one, from a screen that
   // never changed, whose one frame has copies to the end.
