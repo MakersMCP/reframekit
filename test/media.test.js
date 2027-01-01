@@ -321,7 +321,7 @@ test("a photo that is two JPEGs, as a phone's HDR photo is, is no video, and JPE
     fs.writeFileSync(at(name), Buffer.concat([photo, gain]));
     const r = cli([at(name), "--for", "square", "--out", at("photo-out")]);
     assert.equal(r.status, 1, r.stderr);
-    assert.equal(r.stderr, `reframekit: ${at(name)} is a still picture or shorter than a fifth of a second, not a video to reframe\n`);
+    assert.equal(r.stderr, `reframekit: ${at(name)} is a still picture or shorter than a quarter of a second, not a video to reframe\n`);
     assert.ok(!fs.existsSync(at("photo-out")));
   }
   const camera = at("camera.mjpg");

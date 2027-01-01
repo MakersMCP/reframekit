@@ -529,6 +529,34 @@ function ratesOf(avg, base) {
   return { fps: avg || base, baseFps: base || avg, variable: Boolean(avg && base && (base - avg) / base > 0.01) };
 }
 
+// The same by when its frames come, `times` in seconds, for a video whose rate ffprobe
+// guessed (`rateGuessed`), or null where there are too few. A browser that records a page
+// states no rate and writes a frame where something changed: one that was typed on for
+// three seconds before it scrolled was given 11 frames a second, and another 1000. The
+// `guess` holds where no second has more frames. Else, where they come evenly, it is the
+// rate they come at, or the whole or common one that their thousandths of a second
+// hide, and where not, that of the second that has the most of them, as the frames of a
+// screen, or of half of one, come: 60 or 30.
+const COMMON = [24000 / 1001, 24, 25, 30000 / 1001, 30, 48, 50, 60000 / 1001, 60];
+function ratesBy(times, guess) {
+  const lasts = times && times.length > 2 ? times[times.length - 1] - times[0] : 0;
+  if (!(lasts > 0)) return null;
+  const within = Math.min(1, lasts);
+  let most = 0;
+  for (let a = 0, b = 0; b < times.length; b++) {
+    while (times[b] - times[a] > within - 0.002) a++;
+    most = Math.max(most, (b - a + 1) / within);
+  }
+  const holds = guess <= 120 && most <= guess * 1.1 + 1;
+  const steps = Array.from(times.slice(1), (t, i) => t - times[i]).sort((x, y) => x - y);
+  const middle = steps[steps.length >> 1];
+  const mean = steps.length / lasts;
+  const even = steps.filter((step) => Math.abs(step / middle - 1) < 0.1).length > steps.length * 0.9 && Math.abs(mean * middle - 1) < 0.03;
+  const near = [...COMMON, Math.round(mean)].reduce((a, b) => (Math.abs(b - mean) < Math.abs(a - mean) ? b : a));
+  const baseFps = holds ? guess : even ? (Math.abs(near / mean - 1) < 0.005 ? near : mean) : most > 66 ? most : most > 32 ? 60 : 30;
+  return { fps: mean, baseFps, variable: (baseFps - mean) / baseFps > 0.01 };
+}
+
 // A stream's tag, by its name in any letters, or with a language after it
 // (DURATION-eng); undefined when it has none.
 const tagOf = (stream, key) => {
@@ -717,7 +745,9 @@ function probe(file, name = file, held = null, given = false, asked = null) {
     let h = height;
     const turned = Math.abs(Math.round(rotation / 90)) % 2 === 1;
     if (turned) [w, h] = [h, w];
-    const rates = ratesOf(rational(v.avg_frame_rate), rational(v.r_frame_rate));
+    const [avg, base] = [rational(v.avg_frame_rate), rational(v.r_frame_rate)];
+    const rates = ratesOf(avg, base);
+    const leftOpen = matroska && rateUnsaid(held ? held.fd : file, v.index, skip);
     video = {
       index: v.index,
       codec: v.codec_name || "",
@@ -741,7 +771,9 @@ function probe(file, name = file, held = null, given = false, asked = null) {
       // Its rates, and whether its frames do not come at one steady rate.
       ...rates,
       // Whether the file leaves open how long a frame of it is shown.
-      rateUnsaid: matroska && rateUnsaid(held ? held.fd : file, v.index, skip),
+      rateUnsaid: leftOpen,
+      // Whether that rate is a guess of ffprobe's from the first frames, or a clock's (ratesBy()).
+      rateGuessed: leftOpen || base > 120 || avg > base * 1.01,
       frames: Number(v.nb_frames) || (matroska && Number(tagOf(v, "NUMBER_OF_FRAMES"))) || 0,
       pixFmt: v.pix_fmt || "",
       fieldOrder,
@@ -818,8 +850,12 @@ function probe(file, name = file, held = null, given = false, asked = null) {
     sounds,
     heard,
     formatName: format.format_name || "",
-    // Whether it says where it was filmed, as an iPhone's and an Android phone's do.
+    // Whether it says where it was filmed, as an iPhone's and an Android phone's do, or can:
+    // an action camera writes where it was into a track of its own data. A timecode,
+    // chapters and what an iPhone tells of the faces in its pictures (mebx) are none.
     saysPlace: Object.keys(format.tags || {}).some((key) => /\blocation\b/i.test(key)),
+    ownData: streams.some((s) => s.codec_type === "data" && !/^(tmcd|text|fdsc|mebx)$/.test(s.codec_tag_string || "")),
+    subtitles: streams.filter((s) => s.codec_type === "subtitle").length,
     bitRate: Number(format.bit_rate) || 0,
     startTime: Number(format.start_time) || 0,
     video,
@@ -1599,4 +1635,4 @@ function pickEncoder() {
   return encoder;
 }
 
-module.exports = { MISSING, ffmpegPath, ffprobePath, checkTools, unanswered, run, mustRun, unfinished, SHORT_FILE, sameGiven, withGiven, opening, probe, measureLength, framesPast, UNSTATED, pickEncoder, rational, ratesOf, lastLine, ownLines, saidBy, unsaid, failure, refusal, endedBy, stops, stopAll, stoppedLately, openVideo, openPicture, openSound, soundThere, soundsThere, hearing, soundTo, fillsOf, soundInPart, mediaEnd, standing, lastTill, fromOrigin, seekTo, shownPicture, wholePicture, fieldsIn, colorOf, colorIn, SHIFT, unindexed, readableCopy, gapsOf, packetTimes, together, frameTimes, STANDS, onShow };
+module.exports = { MISSING, ffmpegPath, ffprobePath, checkTools, unanswered, run, mustRun, unfinished, SHORT_FILE, sameGiven, withGiven, opening, probe, measureLength, framesPast, UNSTATED, pickEncoder, rational, ratesOf, ratesBy, lastLine, ownLines, saidBy, unsaid, failure, refusal, endedBy, stops, stopAll, stoppedLately, openVideo, openPicture, openSound, soundThere, soundsThere, hearing, soundTo, fillsOf, soundInPart, mediaEnd, standing, lastTill, fromOrigin, seekTo, shownPicture, wholePicture, fieldsIn, colorOf, colorIn, SHIFT, unindexed, readableCopy, gapsOf, packetTimes, together, frameTimes, STANDS, onShow };

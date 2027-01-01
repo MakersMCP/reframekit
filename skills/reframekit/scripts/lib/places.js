@@ -602,7 +602,7 @@ function parsePlaces(text) {
   };
   for (const item of items) {
     let place;
-    if (item === "gif" || item === "github") throw new Error(`--for does not know ${item}: readme makes a GIF for a README on GitHub`);
+    if (item === "gif" || item === "github") throw new Error(`--for does not know ${item}: readme makes a GIF for a README on GitHub, and --mb 10 without --for makes the video itself fit an issue there`);
     if (item === "all" || item === "shops") {
       for (const name of item === "all" ? SOCIAL : SHOPS) add(placeFor(name));
       continue;
@@ -651,12 +651,14 @@ const MB_LEAST = 0.5;
 const MB_MOST = 10_000;
 const askedMb = (mb) => typeof mb === "number" && mb >= MB_LEAST && mb <= MB_MOST;
 
-// A place whose files are held to that many, where it does not take less by itself.
+// A place whose files are held to that many, where it does not take less by itself. The
+// limit of its own stays beside that one (`own`), as a report names the place's page for it.
 function heldTo(place, mb) {
   const { bytes = {} } = place.limits;
   const max = Math.round(mb * MB);
   if (bytes.max && bytes.max <= max) return place;
-  return { ...place, limits: { ...place.limits, bytes: { ...bytes, max, hard: true, source: null, asked: mb } } };
+  const own = bytes.max ? { own: { max: bytes.max, source: bytes.source || null } } : {};
+  return { ...place, limits: { ...place.limits, bytes: { ...bytes, max, hard: true, source: null, asked: mb, ...own } } };
 }
 
 // The safe area for text, as shares of the frame, where a place publishes

@@ -161,8 +161,8 @@ test("what a GIF has no use for is refused in words, before the video is read", 
   const words = (more) => refused(film, more, "none");
   for (const [more, said] of [
     [{ for: "readme,square" }, "--for readme makes a GIF in a run of its own: give the other places a run of theirs"],
-    [{ for: "gif" }, "--for does not know gif: readme makes a GIF for a README on GitHub"],
-    [{ for: "github" }, "--for does not know github: readme makes a GIF for a README on GitHub"],
+    [{ for: "gif" }, "--for does not know gif: readme makes a GIF for a README on GitHub, and --mb 10 without --for makes the video itself fit an issue there"],
+    [{ for: "github" }, "--for does not know github: readme makes a GIF for a README on GitHub, and --mb 10 without --for makes the video itself fit an issue there"],
     [{ for: "square", area: "0,0 100x100" }, "--area is for a GIF, which --for readme makes"],
     [{ for: "all", waits: 1 }, "--waits is for a GIF, which --for readme makes"],
     [{ mode: "pad" }, "--mode is not for the GIF --for readme makes: it keeps the picture's own shape, or that of the part --area gives"],
@@ -308,7 +308,7 @@ test("look.png is the fullest of the GIF's pictures, not an empty screen that st
 test("one color for all of its time is one picture that stands so long, and a single frame is no recording", () => {
   const { files: [f], gif } = made(drawn("color.mp4", "color=c=0x336699:s=320x180:r=25:d=3"));
   assert.deepEqual([f.pictures, f.seconds, gif.changes, gif.stills], [1, 3, null, [{ from: 0, to: 3 }]]);
-  assert.match(refused(drawn("one-frame.mp4", "testsrc=s=320x180:r=25:d=1", ["-frames:v", "1"])), /is a still picture or shorter than a fifth of a second/);
+  assert.match(refused(drawn("one-frame.mp4", "testsrc=s=320x180:r=25:d=1", ["-frames:v", "1"])), /is a still picture or shorter than a quarter of a second/);
 });
 
 test("a video whose length nothing states, one whose sound goes on after its picture, and a GIF are taken as they play", () => {

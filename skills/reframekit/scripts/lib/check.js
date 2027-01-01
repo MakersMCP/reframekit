@@ -73,6 +73,16 @@ function gifRows(place, gif, info) {
   return rows;
 }
 
+// The row for a file whose size limit left its picture too few bits, by what its encode
+// came to (`twoPass`, from formats.json), as nothing in the finished file tells it: what
+// would do, in the size asked for or in a shorter part.
+function bitsRows({ twoPass, width, height }) {
+  const { would, bitrate, asked } = twoPass || {};
+  if (!(would > 0 && Number.isFinite(would) && bitrate > 0 && Number.isFinite(bitrate))) return [];
+  const mb = would / 1e6;
+  return [{ name: "bits for the picture", status: "warn", expected: asked ? `about ${mb < 10 ? Math.ceil(mb * 10) / 10 : Math.ceil(mb)} MB, or a shorter part` : "a shorter part", found: `${Math.round(bitrate / 1000)} kb/s for ${width}x${height}, too few for it`, source: null }];
+}
+
 // One file against one place. Returns [{ name, status, expected, found,
 // source }], status being pass, fail, warn or info.
 function checkFile(file, place, { info = null, layout = null, gif } = {}) {
@@ -563,7 +573,7 @@ function listedFiles(formats, places = null, given = false) {
     if (places && !places.some((p) => p.name === f.place)) continue;
     const place = places ? places.find((p) => p.name === f.place) : listedPlace(f.place, f.label);
     // A file made under a size asked for is held to that size.
-    files.push({ file: path.join(base, path.basename(f.file)), place: askedMb(f.mb) ? heldTo(place, f.mb) : place, part });
+    files.push({ file: path.join(base, path.basename(f.file)), place: askedMb(f.mb) ? heldTo(place, f.mb) : place, part, twoPass: f.twoPass });
   }
   if (!files.length) throw new Error(`${formats} lists no file for ${places ? places.map((p) => p.name).join(", ") : "any place"}`);
   return files;
@@ -632,7 +642,7 @@ async function checked(target, { places = null, captions = null, out = null, ver
   // hold()): formats.json, which can come from someone else, only names it,
   // and a link of such a name had the size, the length, the sound and the
   // bytes of the file it led to, anywhere on the disk, in CHECK.md.
-  for (const { file, place, part } of files) {
+  for (const { file, place, part, twoPass = null } of files) {
     await turn();
     if (!infos.has(file)) {
       let held = null;
@@ -655,6 +665,7 @@ async function checked(target, { places = null, captions = null, out = null, ver
       continue;
     }
     const checks = checkFile(file, place, { info, layout, gif });
+    if (info.video) checks.push(...bitsRows({ twoPass, width: info.video.displayWidth, height: info.video.displayHeight }));
     // A GIF's last picture stands on, and its still stretches can be shorter.
     if (part && info.video && !place.gif) checks.push(partRow(part, info));
     let outside = [];
@@ -684,9 +695,12 @@ async function checked(target, { places = null, captions = null, out = null, ver
 function checkMarkdown(r) {
   const lines = [];
   const failed = r.results.filter((x) => !x.pass);
+  // The video itself goes to no place whose limits or pages could be named.
+  const entire = r.results.length > 0 && r.results.every((x) => x.place === "whole");
+  const heading = (x) => (entire ? md(x.file) : `${md(x.file)} for ${md(x.label)}`);
   // The files and the places a folder's formats.json names, as Markdown on
   // one line (kit lessons 3.18).
-  lines.push(`# ${r.pass ? "PASS" : `FAIL (${failed.map((x) => `${md(x.file)} for ${md(x.label)}`).join(", ")})`}`, "");
+  lines.push(`# ${r.pass ? "PASS" : `FAIL (${failed.map(heading).join(", ")})`}`, "");
   // Captions are measured against a safe area only where the place has
   // one and the file says where its text sits (an ASS file); else only
   // their timing is checked.
@@ -695,10 +709,10 @@ function checkMarkdown(r) {
   // line (kit lessons 3.18).
   const captions = !r.captions ? "" : placed ? `, and ${md(r.captions)} for its timing and, for each 9:16 place, against its safe area` : `, and the timing of ${md(r.captions)}`;
   const silent = r.results.length > 0 && r.results.every((x) => x.place === "readme");
-  lines.push(`Each file was measured against its place's limits, as the pages named here state them${captions}.${silent ? "" : " Loudness, black, still and silent stretches are not checked here: launch-film's check measures them."}`, "");
+  lines.push(`${entire ? `The file was measured as an MP4 that browsers, phones and computers play, under the size its run was asked for where there was one${captions}` : `Each file was measured against its place's limits, as the pages named here state them${captions}`}.${silent ? "" : " Loudness, black, still and silent stretches are not checked here: launch-film's check measures them."}`, "");
   for (const x of r.results) {
     const warned = x.checks.filter((c) => c.status === "warn").length;
-    lines.push(`## ${md(x.file)} for ${md(x.label)}: ${x.pass ? `pass${warned ? ` with ${warned} warning${warned > 1 ? "s" : ""}` : ""}` : "fail"}`, "");
+    lines.push(`## ${heading(x)}: ${x.pass ? `pass${warned ? ` with ${warned} warning${warned > 1 ? "s" : ""}` : ""}` : "fail"}`, "");
     lines.push("| Check | Result | Asked for | Found | Source |", "| --- | --- | --- | --- | --- |");
     for (const c of x.checks) lines.push(`| ${c.name} | ${c.status} | ${c.expected || ""} | ${md(c.found)} | ${c.source && Object.hasOwn(SOURCES, c.source) ? `[${SOURCES[c.source].name}](${SOURCES[c.source].url})` : ""} |`);
     if (x.outside.length) {
@@ -717,8 +731,8 @@ function checkMarkdown(r) {
     for (const [key, s] of sources) lines.push(`- ${key}: [${s.title}](${s.url}), read ${s.read}.`);
     lines.push("");
   }
-  lines.push("A place can change its limits at any time; the date says when each page was read.");
-  return lines.join("\n") + "\n";
+  if (!entire) lines.push("A place can change its limits at any time; the date says when each page was read.");
+  return lines.join("\n").replace(/\n+$/, "") + "\n";
 }
 
-module.exports = { layoutOf, checkFile, checkCaptions, checkFormats, checkPlan, listedFiles, placesForShape, reportFolder, otherCheck };
+module.exports = { layoutOf, checkFile, bitsRows, checkCaptions, checkFormats, checkPlan, listedFiles, placesForShape, reportFolder, otherCheck };

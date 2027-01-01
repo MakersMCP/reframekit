@@ -27,14 +27,16 @@ product, a corner.
 With --for readme it makes a GIF instead, for the README of a repository: as
 wide and as smooth as the megabytes asked for allow, letters kept sharp.
 
-With --for whole, or --mb alone, it makes the video itself as an MP4 that
-browsers, phones and computers play, under the megabytes asked for, as a
-chat, a mail or an issue takes it: all of its picture, in its own size, or
-in a smaller one where so few megabytes would leave that in blocks.
+With --for whole, or with --mb or --resolution and no --for, it makes the
+video itself as an MP4 that browsers, phones and computers play, under the
+megabytes asked for, as a chat, a mail or an issue takes it: all of its
+picture, black bars too, in its own size, or in a smaller one where so few
+megabytes would leave that in blocks, its sound at the level it has.
 
 Options:
   --for <places>     any of tiktok, reels, shorts, youtube, x, linkedin,
-                     feed, square, or all of these (the default); the shops
+                     feed, square, or all of these (the default without
+                     --mb and --resolution); the shops
                      etsy, shopify, ebay, google-shopping, amazon, trendyol,
                      tiktok-shop, or all of them with shops; pinterest; the
                      App Store's app previews appstore-iphone,
@@ -76,13 +78,15 @@ Options:
                      change, e.g. 30 or 1:30
   --no-trim          never cut a file to a place's length; say it is over.
                      A GIF is cut to a minute without it, and may have 3
-  --lufs <n>         loudness target, -40 to -5 (default: -14)
+  --lufs <n>         loudness target, -40 to -5 (default: -14, and for the
+                     video itself the level it has)
   --sound-tracks <n> which of the video's sound tracks to use, such as 2, or
                      1,2 for two as one (default: those a player plays
                      together)
   --fps <n>          frame rate of the files, 10 to 60 (default: the
-                     video's, kept between 23 and 60); an app preview's is
-                     30 at most. Of a GIF: the most frames a second it has,
+                     video's, kept between 23 and 60, and for the video
+                     itself its own, 60 at most); an app preview's is 30 at
+                     most. Of a GIF: the most frames a second it has,
                      5 to 50 (default: 25), as its size allows
   --cover <time>     the moment the covers show (default: picked, and
                      5 seconds into an app preview)
@@ -90,9 +94,10 @@ Options:
                      where its place does not take less; without --for the
                      video itself is made, as with --for whole. Of a GIF:
                      0.5 to 10 (default: 5)
-  --resolution <n>   of the video itself: the most lines its picture may
-                     have, counted on its shorter side, such as 1080p or
-                     720p (default: its own)
+  --resolution <n>   of the video itself, which it makes alone too: the most
+                     lines its picture may have, counted on its shorter
+                     side, such as 1080p or 720p, 144 to 4096 (default: its
+                     own)
   --area <place>     of a GIF: the part of the picture it shows, in the
                      video's pixels, its left and top edge and then its
                      size, such as '700,60 2080x1580' (default: all of it)
@@ -530,7 +535,7 @@ const NOT_WHOLE = {
 };
 function refuseForWhole(places, raw, plan) {
   if (!places.some((p) => p.whole)) return;
-  const asked = raw.for === undefined ? `the video itself, which --${raw.mb === undefined ? "resolution" : "mb"} without --for asks for: ` : "--for whole, the video itself: ";
+  const asked = raw.for === undefined ? `the video itself, which --${raw.mb === undefined ? "resolution" : "mb"} without --for asks for: ` : "the video itself, which --for whole makes: ";
   if (places.length > 1) throw new Error("--for whole makes the video itself in a run of its own: give the other places a run of theirs");
   if (plan) throw new Error(`--plan is not for ${asked}it has no windows to plan`);
   for (const [key, why] of Object.entries(NOT_WHOLE)) if (raw[key] !== undefined) throw new Error(`${key === "focus" ? "focus" : `--${key}`} is not for ${asked}${why}`);
@@ -634,7 +639,7 @@ function build(r) {
     options.places = options.places.map((place) => heldTo(place, options.mb));
   }
   if (raw.resolution !== undefined) {
-    if (!options.places.some((p) => p.whole)) throw new Error("--resolution is for the video itself, --for whole: a place's file has the size the place takes, and one of another size is a place of its own, such as --for 720x1280");
+    if (!options.places.some((p) => p.whole)) throw new Error("--resolution is for the video itself, which --for whole makes: a place's file has the size the place takes, and one of another size is a place of its own, such as --for 720x1280");
     options.lines = readLines(raw.resolution);
     options.places = options.places.map((place) => ({ ...place, lines: options.lines }));
   }
@@ -922,9 +927,9 @@ function checkSummary(r) {
   const lines = [];
   const files = new Set(r.results.map((x) => x.file)).size;
   const warns = r.results.reduce((n, x) => n + x.checks.filter((c) => c.status === "warn").length, 0);
-  lines.push(`${r.pass ? "PASS" : "FAIL"}: ${files} ${files === 1 ? "file" : "files"} against ${r.results.length} ${r.results.length === 1 ? "place" : "places"}${warns ? `, ${warns} ${warns === 1 ? "warning" : "warnings"}` : ""}`);
+  lines.push(`${r.pass ? "PASS" : "FAIL"}: ${files} ${files === 1 ? "file" : "files"}${r.results.every((x) => x.place === "whole") ? "" : ` against ${r.results.length} ${r.results.length === 1 ? "place" : "places"}`}${warns ? `, ${warns} ${warns === 1 ? "warning" : "warnings"}` : ""}`);
   for (const x of r.results) {
-    for (const c of x.checks.filter((c) => c.status === "fail" || c.status === "warn")) lines.push(`  ${c.status.padEnd(5)} ${x.file} for ${x.label}: ${c.name} ${c.found}${c.expected ? ` (asked for ${c.expected})` : ""}`);
+    for (const c of x.checks.filter((c) => c.status === "fail" || c.status === "warn")) lines.push(`  ${c.status.padEnd(5)} ${x.place === "whole" ? x.file : `${x.file} for ${x.label}`}: ${c.name} ${c.found}${c.expected ? ` (asked for ${c.expected})` : ""}`);
   }
   lines.push("", `Read ${readable(path.join(r.shown || r.dir, "CHECK.md"))}.`);
   return terminal(lines);
