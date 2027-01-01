@@ -292,6 +292,8 @@ test("a place whose picture so few megabytes would leave next to nothing is refu
   const { tooSmall } = require("../skills/reframekit/scripts/lib/render");
   const at = (pixels, more = {}) => Number(/ Give --mb (\d+(?:\.\d)?), /.exec(tooSmall("tiktok.mp4", 0.5, 45.84, { heard: 68_000, pixels, ...more }))[1]);
   assert.deepEqual([at(0), at(1080 * 1920), at(540 * 960), at(180 * 320)], [0.6, 1.7, 1.1, 0.7]);
+  // Cisco's encoder keeps to so few bits only at two and a half times as many.
+  assert.equal(at(0, { loose: true }), 0.9);
   // By what x264 says, or by what came out, where that is more.
   assert.deepEqual([at(1080 * 1920, { picture: 60_000 }), at(1080 * 1920, { picture: 400_000, left: 20_000 }), at(1080 * 1920, { smallest: 0.6e6 }), at(1080 * 1920, { smallest: 2.5e6 }), at(1080 * 1920, { smallest: 2.5e6, loose: true })], [1.7, 3.1, 1.7, 2.6, 2.7]);
   assert.match(tooSmall("tiktok.mp4", 0.5, 45.84, { heard: 68_000, pixels: 1080 * 1920 }), /, or a part of about 14 s, by --from and --to$/);
@@ -643,38 +645,60 @@ test("the dry run says what would be made, on a command line too", () => {
   assert.equal(JSON.parse(cli([film, "--resolution=720", "--mb", "10", "--dry-run", "--json"], from).stdout).resolution, 720);
 });
 
-test("which size a picture gets goes by its last pass, and by its first one only where that is far over", () => {
-  const { smallerSize } = require("../skills/reframekit/scripts/lib/render");
+test("which size a picture gets goes by its last pass and how much of it moves, and by its first pass only where that is far over", () => {
+  const { smallerSize, passStatistics } = require("../skills/reframekit/scripts/lib/render");
   const own = { width: 1920, height: 1080 };
-  // What a camera's film came to at 0.6 Mb/s, which held two dB more in half its size.
-  assert.equal(smallerSize(own, 45.3, "first"), null);
-  const camera = smallerSize(own, 46.3, "last");
-  assert.ok(camera.width < 1650 && camera.width > 1300, JSON.stringify(camera));
-  // And a page that scrolls at 0.25, which held four dB more in its own.
-  assert.deepEqual([smallerSize(own, 52.6, "first"), smallerSize(own, 36.4, "last")], [null, null]);
+  // Of a phone's film from the hand at 0.74 Mb/s 1382x778 held 1.7 dB more than its own size, and of the same film at 1.3 Mb/s 0.8.
+  for (const [quantizer, moves] of [[44.2, 0.283], [40.9, 0.33]]) {
+    const camera = smallerSize(own, quantizer, moves);
+    assert.ok(camera.width > 1300 && camera.width <= 1728 && Math.abs(camera.width / camera.height - 16 / 9) < 0.02, JSON.stringify(camera));
+  }
+  // Of recordings of screens at the same quantizers, or coarser ones, their own size held 0.3 to 2.1 dB more than the next smaller.
+  for (const [quantizer, moves] of [[45.6, 0.016], [47.6, 0.015], [47.9, 0.023], [41.6, 0.011]]) assert.equal(smallerSize(own, quantizer, moves), null);
+  // One made smaller already gets another last pass only for more than a little.
+  assert.deepEqual([smallerSize({ width: 1350, height: 760 }, 40.6, 0.34, 6), smallerSize({ width: 1350, height: 760 }, 40.6, 0.34).width < 1200], [null, true]);
+  // And of one whose letters are mud, a smaller one.
+  const mud = smallerSize(own, 56, 0.015);
+  assert.ok(mud.width > 1150 && mud.width < 1400, JSON.stringify(mud));
+  // A first pass sees less of what moved: 52.6 there was 36.4 in the last one, and the page's own size held four dB more.
+  assert.deepEqual([smallerSize(own, 52.6), smallerSize(own, 36.4, 0.03)], [null, null]);
   // One that is much too large is not given a last pass first.
-  assert.ok(smallerSize({ width: 2876, height: 1750 }, 67, "first").width < 2000);
+  assert.ok(smallerSize({ width: 2876, height: 1750 }, 67).width < 2000);
   // None is made smaller than 144 lines.
-  assert.deepEqual([smallerSize({ width: 256, height: 144 }, 69, "last"), smallerSize({ width: 320, height: 180 }, 69, "last")], [null, { width: 256, height: 144 }]);
+  assert.deepEqual([smallerSize({ width: 256, height: 144 }, 69, 0.02), smallerSize({ width: 320, height: 180 }, 69, 0.02)], [null, { width: 256, height: 144 }]);
+  // What x264 notes of a frame: its quantizer, its bits, and its blocks that were coded whole, by what moved, or not at all.
+  const notes = path.join(dir, "notes.log");
+  const frame = (q, took, blocks) => `in:0 out:0 type:P dur:2 cpbdur:2 q:${q} aq:${q} tex:${took[0]} mv:${took[1]} misc:${took[2]} imb:${blocks[0]} pmb:${blocks[1]} smb:${blocks[2]} d:- ref:1 ;\n`;
+  fs.writeFileSync(notes, `#options: 640x360 fps=30/1\n${frame("20.00", [900, 60, 40], [920, 0, 0])}${frame("40.00", [100, 60, 40], [20, 72, 828])}`);
+  assert.deepEqual(passStatistics(notes), { quantizer: 30, bits: 1200, peaks: 1000 / 1200, moves: 1012 / 1840 });
 });
 
 test("a picture made smaller than its bits need it to be is made larger again, by what its next first pass foretells", { skip: process.platform === "win32" }, () => {
   const { largerSize } = require("../skills/reframekit/scripts/lib/render");
   const own = { width: 1920, height: 1080 };
   // A recording of pages of text went from its own size to 630x354 by a last pass at 67, and held 2.4 dB more in 810x456.
-  const page = largerSize({ width: 630, height: 354 }, 37.1, own);
-  assert.ok(page.width > 740 && page.width < 800 && Math.abs(page.width / page.height - 16 / 9) < 0.02, JSON.stringify(page));
+  const page = largerSize({ width: 630, height: 354 }, 37.1, own, 0.05);
+  assert.ok(page.width > 780 && page.width < 940 && Math.abs(page.width / page.height - 16 / 9) < 0.02, JSON.stringify(page));
   // Not by a little, and never back to what had too few bits.
-  assert.deepEqual([largerSize({ width: 630, height: 354 }, 40.1, own), largerSize({ width: 1700, height: 956 }, 30, own)], [null, null]);
-  assert.equal(largerSize({ width: 1000, height: 562 }, 10, own).width, 1728);
+  assert.deepEqual([largerSize({ width: 630, height: 354 }, 43.5, own, 0.05), largerSize({ width: 630, height: 354 }, 37.1, own, 0.3), largerSize({ width: 1700, height: 956 }, 30, own, 0.05)], [null, null, null]);
+  assert.equal(largerSize({ width: 1000, height: 562 }, 10, own, 0.05).width, 1728);
   // The run does it: a stand-in writes 67 for every frame of the first last pass.
-  const out = outDir(`whole-${(runs += 1)}`);
-  const env = standIn(`larger-${runs}`, `echo again >> "$0.count"; if [ $(wc -l < "$0.count") -eq 1 ]; then log=; last=; for a do [ "$last" = -passlogfile ] && log=$a; last=$a; done; "$real" "$@" || exit; sed 's/ q:[0-9.]* / q:67.00 /' "$log-0.log" > "$log-0.new" && mv "$log-0.new" "$log-0.log"; exit; fi`);
-  const r = runParams({ video: starved(), out, mb: 0.5 }, env);
-  assert.equal(r.status, 0, r.stderr);
-  const [, tooSmall, larger] = /its picture is made smaller, (\d+)x\d+\n.*: room for more than \1x\d+, so its picture is made (\d+)x\d+\n/.exec(r.stderr) || [];
+  const told = (quantizer, mb) => {
+    const out = outDir(`whole-${(runs += 1)}`);
+    const env = standIn(`larger-${runs}`, `echo again >> "$0.count"; if [ $(wc -l < "$0.count") -eq 1 ]; then log=; last=; for a do [ "$last" = -passlogfile ] && log=$a; last=$a; done; "$real" "$@" || exit; sed 's/ q:[0-9.]* / q:${quantizer}.00 /' "$log-0.log" > "$log-0.new" && mv "$log-0.new" "$log-0.log"; exit; fi`);
+    const r = runParams({ video: starved(), out, mb }, env);
+    assert.equal(r.status, 0, r.stderr);
+    return { out, r };
+  };
+  const { out, r } = told(67, 0.5);
+  const [, tooSmall, larger] = /its picture is made smaller, (\d+)x\d+\n[^]*?: room for more than \1x\d+, so its picture is made (\d+)x\d+\n/.exec(r.stderr) || [];
   const { video } = probe(path.join(out, "whole.mp4"));
-  assert.ok(larger > tooSmall * 1.2 && video.width === Number(larger) && video.width < 576, r.stderr);
+  assert.ok(larger > tooSmall * 1.1 && video.width === Number(larger) && video.width < 576, r.stderr);
+  // From one that is still on x264's scale the step is right the first time: slides under a voice
+  // went from size to size four times, each with a last pass of its own.
+  const once = told(48, 3).r.stderr;
+  assert.match(once, /its picture is made smaller, [34]\d\dx\d+\n/);
+  assert.doesNotMatch(once, /room for more/);
 });
 
 test("a page that scrolls by more than a first pass sees keeps its own size", () => {
@@ -750,6 +774,17 @@ test("the sound gets what a picture that takes little leaves, and such a picture
   for (const params of [{ mb: Number(m[1]) }, { mb: 1, from: 0, to: Number(m[2]) * 60 + Number(m[3]) }]) assert.ok(fs.statSync(made(talk, params).file).size <= params.mb * 1e6);
 });
 
+test("silent slides whose picture alone is over the size are made by what they take, and not refused as less than any video takes", () => {
+  // Forty of them in 160 s: about 30 kb/s in high quality, of which half a megabyte leaves 23.
+  const film = fixture("slow-slides", { name: "whole", make: (file) => ffmpeg(["-f", "lavfi", "-i", "cellauto=s=320x180:seed=7:r=36,trim=end_frame=3600,select='not(mod(n,90))',setpts=N*4/TB,format=rgb24,scale=1280:720:flags=neighbor,fps=10", "-t", "160", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "12", "-pix_fmt", "yuv420p", file]) });
+  const { file, files } = made(film, { mb: 0.5 });
+  const { bitrate, firstBytes, overAt } = files[0].twoPass;
+  assert.ok(firstBytes === undefined && overAt > 100 && bitrate < 30_000, JSON.stringify(files[0].twoPass));
+  const { size } = fs.statSync(file);
+  assert.ok(size <= 0.5e6 && size > 0.35e6, `${size} bytes`);
+  assert.deepEqual([files[0].width, files[0].height], [1280, 720]);
+});
+
 test("a clip of a second uses the size it is given", () => {
   const film = grainy(1, { size: "1280x720", sound: false });
   const { file, files } = made(film, { mb: 0.5 });
@@ -757,6 +792,18 @@ test("a clip of a second uses the size it is given", () => {
   assert.ok(size <= 0.5e6 && size > 0.3e6, `${size} bytes, ${JSON.stringify(files[0].twoPass)}`);
   // Nothing of the tries is left.
   assert.deepEqual(fs.readdirSync(path.dirname(file)).sort(), ["FORMATS.md", "formats.json", "whole-cover.jpg", "whole.mp4"]);
+});
+
+test("a clip of under half a second keeps to a size it is a little over", () => {
+  for (const sound of [false, true]) {
+    const film = grainy(0.4, { size: "960x540", sound });
+    const own = fs.statSync(made(film, { for: "whole" }).file).size;
+    const mb = Number((own / 1.1e6).toFixed(3));
+    const { file, files } = made(film, { mb });
+    const { size } = fs.statSync(file);
+    assert.ok(size <= mb * 1e6 && size > mb * 0.6e6, `${size} bytes of ${mb} MB, ${own} in high quality${sound ? ", with a sound" : ""}`);
+    assert.deepEqual([files[0].pass, files[0].twoPass.passes], [true, 2]);
+  }
 });
 
 test("each encode is counted where the largest file that fits is not the last one", { skip: process.platform === "win32" }, () => {

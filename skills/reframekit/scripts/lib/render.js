@@ -833,19 +833,28 @@ function videoArgs({ encoder, fps, maxrate, aim = 0, level = null, bitrate, crf 
   return ["-c:v", encoder.name, "-b:v", rate, "-maxrate", rate, ...(floor ? ["-minrate", rate] : []), "-bf", encoder.name === "h264_videotoolbox" ? "2" : "0", "-g", gop, ...open];
 }
 
-// The mean quantizer of a pass over which its picture has too many pixels for its bits,
-// and the one a smaller picture is made for. x264's own scale ends at 51: over it whole
-// blocks of a picture are left as they were, so what stood there before stays, and
-// letters are mud. The last pass tells it: of five recordings of screens, a camera's film
-// and one of a harbor, each at two or three rates and at two to five sizes, the size that
-// held the most (xpsnr) had it at 45 or less, and of those at 51 or more a smaller one held
-// 3 to 25 dB more. The first pass does not. It looks no farther than 16 pixels for what
-// moved: a page that scrolls had 53 there and 36 in the last pass, and held 4 dB more in
-// its own size than in any other, while the camera's film had 45 there and 46 in the last
-// one, and held two dB more in half its size. So the first is heard only where it is far
-// over, which spares a picture that is much too large its long last pass.
-const STARVED = { first: 60, last: 45 };
-const FED = { first: 55, last: 42 };
+// The mean quantizer of a first pass over which its picture has too many pixels for its
+// bits, and the one a smaller picture is made for. x264's own scale ends at 51: over it
+// whole blocks of a picture are left as they were, so what stood there before stays, and
+// letters are mud. A first pass looks no farther than 16 pixels for what moved, and a page
+// that scrolls had 53 there and 36 in the last pass, in the size that held the most of it.
+// So it is heard only where it is far over, which spares a picture that is much too large
+// its long last pass.
+const STARVED = 60;
+const FED = 55;
+// The last pass tells it, by how much of its picture moves, the share of its blocks that are
+// coded anew (`moves`): a hundredth to a twentieth of a recording of a screen, a quarter and
+// more of a film from the hand. Letters that stand still keep their edges at a coarse
+// quantizer, and a picture that moves as a whole is spoiled by one. Nineteen films were made
+// in five to seven sizes at the same bits: the size that held the most (xpsnr) had a mean
+// quantizer of 42 to 48 where a fiftieth or less moved, and of 35 to 39 where a quarter did.
+// By this one a file holds 0.14 dB less than in its best size in the mean, by the same aim
+// for all 0.34 less, and up to 2.
+const fedBy = (moves) => Math.min(45, Math.max(36, 31 - 10 * Math.log10(Math.max(moves, 1e-3))));
+// How far over it a picture of its own size is made smaller, and one that was made smaller
+// already: of that more moves, so its aim runs on ahead of it, and each step takes a last
+// pass. This many spare one step in four and lose nothing.
+const OVER = { own: 3, smaller: 6 };
 // A place takes its picture in one size, so a file for one that has too few bits for its
 // pixels is made all the same, and says so. The mean quantizer of the last pass tells it,
 // where the first pass's does not: of three recordings seen by eye, small letters were gone
@@ -859,20 +868,25 @@ const FINE = 26;
 const SIDE_LEAST = 144;
 
 // What the statistics x264 left of a pass say: the mean quantizer of its frames, 0 where
-// there are none, the bits they took, and the share of those that went to the tenth of the
+// there are none, the bits they took, the share of those that went to the tenth of the
 // frames that took the most (`peaks`): of strong grain 0.11 to 0.49, of slides and of
-// screens that mostly stand still 0.63 to 0.9.
+// screens that mostly stand still 0.63 to 0.9; and the share of their blocks that were
+// coded anew and not left as they stood (`moves`).
 function passStatistics(file) {
   const frames = [];
   let sum = 0;
-  for (const [, q, ...took] of fs.readFileSync(file, "latin1").matchAll(/ q:(\d+(?:\.\d+)?) .*? tex:(\d+) mv:(\d+) misc:(\d+) /g)) {
+  let coded = 0;
+  let blocks = 0;
+  for (const [, q, tex, mv, misc, intra, inter, skipped] of fs.readFileSync(file, "latin1").matchAll(/ q:(\d+(?:\.\d+)?) .*? tex:(\d+) mv:(\d+) misc:(\d+) imb:(\d+) pmb:(\d+) smb:(\d+) /g)) {
     sum += Number(q);
-    frames.push(took.reduce((all, some) => all + Number(some), 0));
+    frames.push(Number(tex) + Number(mv) + Number(misc));
+    coded += Number(intra) + Number(inter);
+    blocks += Number(intra) + Number(inter) + Number(skipped);
   }
   const total = (some) => some.reduce((all, one) => all + one, 0);
   const bits = total(frames);
   const most = total(frames.sort((a, b) => b - a).slice(0, Math.ceil(frames.length / 10)));
-  return { quantizer: frames.length ? sum / frames.length : 0, bits, peaks: bits ? most / bits : 0 };
+  return { quantizer: frames.length ? sum / frames.length : 0, bits, peaks: bits ? most / bits : 0, moves: blocks ? coded / blocks : 0 };
 }
 
 // The quality (x264's crf) for a pass whose bits are to be halved `halves` times, or doubled
@@ -880,16 +894,20 @@ function passStatistics(file) {
 const HALF = 8;
 const coarser = (crf, halves, half = HALF) => Math.min(51, Math.max(10, crf + half * halves));
 
-// The size a picture is made smaller to by the mean quantizer of its first or its last
-// `pass`, or null where it has bits enough or is as small as it gets. Half as many pixels
-// a side take about 17 off it.
-const smallerSize = (size, quantizer, pass) => (quantizer > STARVED[pass] ? smallerBy(size, 2 ** ((FED[pass] - quantizer) / 17)) : null);
+// The size a picture is made smaller to by the mean quantizer of its first pass, or of its
+// last one, which says how much of it `moves`; null where it has bits enough or is as small
+// as it gets. Half as many pixels a side take about 17 off it.
+function smallerSize(size, quantizer, moves = null, over = OVER.own) {
+  const aim = moves === null ? FED : fedBy(moves);
+  return quantizer > (moves === null ? STARVED : aim + over) ? smallerBy(size, 2 ** ((aim - quantizer) / 17)) : null;
+}
 // One that came out too small again: what its first pass foretells of the last one's mean
-// quantizer, right within 2, lies under FED, so it is made larger, and stays smaller than
-// the size that had too few bits, `above`. Null where that is next to nothing.
-function largerSize({ width, height }, foretold, above) {
-  const by = Math.min(2 ** ((FED.last - foretold) / 17), (above.width * 0.9) / width);
-  return foretold < FED.last - 2 && by > 1.05 ? { width: even(width * by), height: even(height * by) } : null;
+// quantizer lies under the one it was made smaller for, so it is made larger, and stays
+// smaller than the size that had too few bits, `above`. Null where that is next to nothing.
+function largerSize({ width, height }, foretold, above, moves) {
+  const aim = fedBy(moves);
+  const by = Math.min(2 ** ((aim - foretold) / 17), (above.width * 0.9) / width);
+  return foretold < aim - 2 && by > 1.05 ? { width: even(width * by), height: even(height * by) } : null;
 }
 function smallerBy({ width, height }, scale) {
   const by = Math.max(Math.min(0.9, scale), Math.min(1, SIDE_LEAST / Math.min(width, height)));
@@ -1054,8 +1072,8 @@ function tooLow(stderr) {
 // smallest file is shorter by more than the size is larger.
 function tooSmall(file, asked, seconds, { heard = 0, lists = 0, picture = 0, smallest = 0, left = 0, least: takes = LEAST_ASKED, pixels = 0, loose = false, alone = false } = {}) {
   const beside = (heard ? Math.max(heard, SOUNDS[SOUNDS.length - 1] * 1.06) : 0) + lists;
-  // An encoder without a second pass keeps to so few bits only at twice as many.
-  const shown = (Math.max(takes * (loose ? 2 : 1), LEAST_PICTURE * Math.min(1, Math.sqrt(pixels / 2_073_600))) + beside) / 0.95 / 8;
+  // An encoder without a second pass keeps to so few bits only at two and a half times as many.
+  const shown = (Math.max(takes * (loose ? 2.5 : 1), LEAST_PICTURE * Math.min(1, Math.sqrt(pixels / 2_073_600))) + beside) / 0.95 / 8;
   const known = smallest ? (smallest * (loose ? 1.08 : 1.03)) / seconds : picture ? (picture * 1.1 + beside) / 0.95 / 8 : 0;
   const least = pixels ? Math.max(known, shown) : known || shown;
   const mb = (seconds * least) / 1e6;
@@ -1085,14 +1103,13 @@ async function encodeJob(job, ctx) {
   const sound = await encodeSound(job, ctx);
   // The bits a second a sound takes, by the size of its own file, which goes into the MP4
   // as it is: a silent track takes far less than the rate it was encoded at.
-  const seconds = Math.max(0.5, end);
-  const bitsOf = (heard) => (heard ? (fs.statSync(path.join(work, heard.file)).size * 8) / seconds : 0);
+  const bitsOf = (heard) => (heard ? (fs.statSync(path.join(work, heard.file)).size * 8) / end : 0);
   const lists = listBits(rateValue(job.fps), Boolean(sound));
   // Where its sound alone is over a size asked for, at the least rate one gets, no encode
   // is needed to say so: an hour of talk takes 29 MB.
   for (const { max, asked } of sound ? job.places.map(sizeLimit) : []) {
     const alone = (bitsOf(sound) * SOUNDS[SOUNDS.length - 1]) / Math.max(job.audioBitrate, SOUNDS[SOUNDS.length - 1]);
-    if (asked && bitsFor(max, end) < alone * 0.95 + lists) throw new Error(tooSmall(job.file, asked, seconds, { heard: alone, lists, alone: true, pixels: job.places.some((place) => place.whole) ? 0 : job.width * job.height, loose: encoder.name !== "libx264" }));
+    if (asked && bitsFor(max, end) < alone * 0.95 + lists) throw new Error(tooSmall(job.file, asked, end, { heard: alone, lists, alone: true, pixels: job.places.some((place) => place.whole) ? 0 : job.width * job.height, loose: encoder.name !== "libx264" }));
   }
   const maps = ["-map", "[v]", ...(sound ? ["-map", "1:a", "-c:a", "copy"] : ["-an"])];
   const wrapped = [...WRAPPED, "-metadata", `comment=Reframed with reframekit ${version}`];
@@ -1103,7 +1120,7 @@ async function encodeJob(job, ctx) {
   // picture alone is over that: its sound can be made smaller, and a picture that stands
   // still under a voice is not, so what it takes is known then.
   const mosts = new Set(job.places.map((place) => sizeLimit(place).max));
-  const spoken = job.places.some((place) => sizeLimit(place).asked) ? (bitsOf(sound) * seconds) / 8 : 0;
+  const spoken = job.places.some((place) => sizeLimit(place).asked) ? (bitsOf(sound) * end) / 8 : 0;
   const largest = mosts.has(0) ? Infinity : Math.max(...mosts) + spoken;
   const passed = new Map();
   const progress = (what, measured) => {
@@ -1192,18 +1209,20 @@ async function encodeJob(job, ctx) {
     // size that would do.
     const { file, max } = made;
     const { place, by, asked } = sizeLimit(made.places[0]);
-    // What the picture took in high quality, 0 where it was over the size by itself.
-    const took = firstBytes === null ? 0 : Math.max(1, (firstBytes * 8) / seconds - bitsOf(sound) - lists);
+    // What the picture took in high quality, 0 where it was over the size by itself, and
+    // what it took till then where it was.
+    const took = firstBytes === null ? 0 : Math.max(1, (firstBytes * 8) / end - bitsOf(sound) - lists);
+    const sofar = took || (passed.get(max) > 0 ? Math.max(1, (max * 8) / passed.get(max) - bitsOf(sound) - lists) : 0);
     const audioBitrate = soundRate(max, end, job.audioBitrate, asked, took && took + lists);
     const less = sound && audioBitrate < job.audioBitrate;
     const heard = less ? await encodeSound({ ...job, id: `${job.id}-less`, file, audioBitrate }, ctx) : sound;
     let size = firstBytes;
-    const least = asked ? Math.min(LEAST_ASKED, Math.ceil(took / 2) || LEAST_ASKED) : LEAST_PICTURE;
+    const least = asked ? Math.min(LEAST_ASKED, Math.ceil(sofar / 2) || LEAST_ASKED) : LEAST_PICTURE;
     // The size named for the least has to hold the file: where the encoder goes past its
     // rate, a round gets less than that before the size is refused.
     const floor = asked ? Math.ceil(least * 0.6) : least;
     const left = Math.floor(bitsFor(max, end) - bitsOf(heard) - lists);
-    const refuse = (known) => new Error(tooSmall(file, asked, seconds, { heard: bitsOf(heard), lists, least, pixels: whole ? 0 : drawn.width * drawn.height, loose: encoder.name !== "libx264", ...known }));
+    const refuse = (known) => new Error(tooSmall(file, asked, end, { heard: bitsOf(heard), lists, least, pixels: whole ? 0 : drawn.width * drawn.height, loose: encoder.name !== "libx264", ...known }));
     if (took && took <= left) {
       // Its picture has room beside the smaller sound: it stays as it is, each packet of it.
       await mustRun(["-nostats", "-loglevel", "error", "-f", "mov", "-i", firstFile, "-f", "mov", "-i", heard.file, "-map", "0:v:0", "-map", "1:a", "-c", "copy", ...wrapped, "-y", file], `Putting the picture of ${file} beside its sound`, { cwd: work, wrote: path.join(work, file) });
@@ -1214,7 +1233,6 @@ async function encodeJob(job, ctx) {
     }
     if (asked && left < least) throw refuse();
     const statistics = (of) => path.join(wayIn(work), `pass-${job.id}-${of}.log`);
-    const quantizer = () => passStatistics(statistics(0)).quantizer;
     let bitrate;
     // What the picture may take at the most, or was given in the round before, the least
     // that was too much for the size, and the file of the round before (`before`).
@@ -1224,7 +1242,7 @@ async function encodeJob(job, ctx) {
     let before;
     const fromTheStart = () => {
       bitrate = Math.max(least, left);
-      last = (max * 8) / seconds - bitsOf(heard) - lists;
+      last = (max * 8) / end - bitsOf(heard) - lists;
       tooMuch = Infinity;
       lowest = false;
       before = 0;
@@ -1232,7 +1250,7 @@ async function encodeJob(job, ctx) {
     fromTheStart();
     // What the picture's rate is to change by for a file that came out at this many bytes:
     // its sound and its lists are as large in the next round.
-    const beside = ((bitsOf(heard) + lists) * seconds) / 8;
+    const beside = ((bitsOf(heard) + lists) * end) / 8;
     const share = (bytes) => Math.max(0, max * 0.95 - beside) / Math.max(1, bytes - beside);
     let smallest = 0;
     // Strong grain takes x264 to two and three times the bits it was asked for, and a lower
@@ -1258,16 +1276,15 @@ async function encodeJob(job, ctx) {
     // The first pass is made by quality, at the one whose bits come near the rate, guessed by
     // what the first encode took. At the rate itself x264 is led astray by a picture whose
     // bits all fall on a few moments: forty slides 6 % over their size were taken for far too
-    // large, 354x200 in place of 1280x720. Of ten recordings it held as much or up to 1.5 dB
-    // more, in fewer rounds.
-    const sofar = took || (passed.get(max) > 0 ? Math.max(1, (max * 8) / passed.get(max) - bitsOf(sound)) : 0);
+    // large, 354x200 in place of 1280x720. Of ten recordings at three sizes each it held
+    // 0.7 dB (xpsnr) more in the mean, every one in its first round.
     let crf = sofar ? coarser(20, Math.log2(sofar / bitrate)) : 30;
     const firstPass = async () => {
       let earlier = null;
       for (let tries = 1; ; tries++) {
         await encode(file, `${file} pass 1`, { pass: 1, bitrate, crf });
-        const { quantizer: mean, bits } = passStatistics(statistics(0));
-        const over = Math.log2(Math.max(1, bits / seconds) / bitrate);
+        const { quantizer: mean, bits, moves } = passStatistics(statistics(0));
+        const over = Math.log2(Math.max(1, bits / end) / bitrate);
         // Two tries tell what halves this picture's bits: of strong grain 3 or 4 in crf do. The
         // first step is a short one for that.
         const half = earlier && earlier.over !== over ? Math.min(16, Math.max(2, (crf - earlier.crf) / (earlier.over - over))) : HALF;
@@ -1277,9 +1294,9 @@ async function encodeJob(job, ctx) {
           crf = next;
           continue;
         }
-        // Where the coarsest is over the rate even so, by as much more as would hold it.
-        // One made too small for its bits is made larger again, once for each time.
-        if (!madeSmaller(smallerSize(drawn, mean + Math.max(0, HALF * over), "first")) && !(above && madeSmaller(largerSize(drawn, mean + half * over, above), true))) break;
+        // Where the coarsest is over the rate even so, by as much more as would hold it. One
+        // made smaller than its bits needed it to be is made larger again, once each time.
+        if (!madeSmaller(smallerSize(drawn, mean + Math.max(0, HALF * over))) && !(above && madeSmaller(largerSize(drawn, mean + half * over, above, moves), true))) break;
         earlier = null;
         tries = 0;
       }
@@ -1323,12 +1340,17 @@ async function encodeJob(job, ctx) {
       else {
         if (round === 1) await firstPass();
         size = await secondPass();
-        while (madeSmaller(smallerSize(drawn, quantizer(), "last"))) {
+        for (;;) {
+          const { quantizer: mean, moves } = passStatistics(statistics(0));
+          if (!madeSmaller(smallerSize(drawn, mean, moves, drawn.width < job.width ? OVER.smaller : OVER.own))) break;
+          // From one that is still on x264's own scale the step is right the first time: slides
+          // under a voice went from size to size four times, with a last pass each.
+          if (mean <= 51) above = null;
           await firstPass();
           size = await secondPass();
         }
       }
-      const mean = encoder.name === "libx264" ? quantizer() : 0;
+      const mean = encoder.name === "libx264" ? passStatistics(statistics(0)).quantizer : 0;
       const tried = Boolean(best);
       const one = { size, mean, heard, twoPass: { bitrate, rounds: round, passes: encoder.name === "libx264" ? 2 : 1, ...(firstBytes === null ? { overAt: Math.round(passed.get(max) * 1000) / 1000 } : { firstBytes }), limit: max, place, by, ...(asked ? { asked } : {}), ...(less ? { sound: audioBitrate } : {}), ...(drawn.width < job.width ? { ownSize: { width: job.width, height: job.height } } : {}) } };
       smallest = Math.min(smallest || size, size);
@@ -1366,10 +1388,10 @@ async function encodeJob(job, ctx) {
     if (asked && made.size > max) throw refuse({ smallest });
     // One that takes less than any picture is given shows something only where it mostly
     // stands still.
-    if (asked && left < LEAST_ASKED && made.mean > STARVED.last) throw refuse({ least: LEAST_ASKED });
+    if (asked && left < LEAST_ASKED && made.mean > POOR) throw refuse({ least: LEAST_ASKED });
     if (!whole && made.mean > POOR) {
-      const wanted = bitsWanted(((made.size - beside) * 8) / seconds, made.mean);
-      made.twoPass.would = Math.ceil(((wanted * seconds) / 8 + beside) / 0.95);
+      const wanted = bitsWanted(((made.size - beside) * 8) / end, made.mean);
+      made.twoPass.would = Math.ceil(((wanted * end) / 8 + beside) / 0.95);
     }
     clearPasses();
     if (less) fs.rmSync(path.join(wayIn(work), heard.file), { force: true });
@@ -1382,7 +1404,7 @@ async function encodeJob(job, ctx) {
     // as it fell short, up to three rounds in all.
     const [made] = files;
     let size = firstBytes;
-    let bitrate = Math.min(job.maxrate, Math.max(100_000, Math.ceil((job.minBytes * 1.2 * 8) / Math.max(0.5, end) - bitsOf(sound))));
+    let bitrate = Math.min(job.maxrate, Math.max(100_000, Math.ceil((job.minBytes * 1.2 * 8) / end - bitsOf(sound))));
     for (let round = 1; ; round++) {
       log(`  ${job.file} came out at ${bytesText(size)}, ${round > 1 ? "still " : ""}under ${bytesText(job.minBytes)}: encoding again at ${(bitrate / 1e6).toFixed(2)} Mb/s`);
       size = await encode(job.file, job.file, { bitrate, floor: true });
@@ -1497,4 +1519,4 @@ function jobsFor(places, ctx, before = 0) {
   return jobs;
 }
 
-module.exports = { listBits, videoArgs, outputRate, rateText, rateValue, rateFor, byRate, trimFor, fitSize, nudgeOf, nudgeIn, roomForLast, shownTimes, cropCommands, fineCrops, padExpression, frameGraph, videoGraph, audioGraph, loudnormInput, measureLoudness, sidesOf, trackLevels, loudnessOf, encodeSound, sizeLimit, soundRate, smallerSize, largerSize, tooLow, tooSmall, encodeJob, jobsFor, windowOf, bytesText, rateWords, soFar };
+module.exports = { listBits, videoArgs, outputRate, rateText, rateValue, rateFor, byRate, trimFor, fitSize, nudgeOf, nudgeIn, roomForLast, shownTimes, cropCommands, fineCrops, padExpression, frameGraph, videoGraph, audioGraph, loudnormInput, measureLoudness, sidesOf, trackLevels, loudnessOf, encodeSound, sizeLimit, soundRate, passStatistics, smallerSize, largerSize, tooLow, tooSmall, encodeJob, jobsFor, windowOf, bytesText, rateWords, soFar };
