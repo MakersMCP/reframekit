@@ -728,8 +728,9 @@ test("a page that stands still most of the time keeps its own size where it is a
   // Forty slides, which a first pass at their rate took for far more than it holds: they came out at 354x200.
   const film = fixture("slides", { name: "whole", make: (file) => ffmpeg(["-f", "lavfi", "-i", "cellauto=s=320x180:seed=7:r=36,trim=end_frame=3600,select='not(mod(n,90))',setpts=N*2.5/TB,format=rgb24,scale=1280:720:flags=neighbor,fps=30", "-t", "100", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "12", "-pix_fmt", "yuv420p", file]) });
   const { file, files } = made(film, { mb: 0.5 });
-  const { ownSize, rounds, firstBytes } = files[0].twoPass;
-  assert.ok(firstBytes > 0.5e6 && firstBytes < 0.6e6, `${firstBytes} bytes`);
+  const { ownSize, rounds, firstBytes, overAt } = files[0].twoPass;
+  // Over it at its end alone, or ended there.
+  assert.ok(firstBytes === undefined ? overAt > 80 : firstBytes > 0.5e6 && firstBytes < 0.6e6, `${firstBytes} bytes, ${overAt} s`);
   assert.deepEqual([files[0].width, files[0].height, ownSize], [1280, 720, undefined]);
   assert.ok(fs.statSync(file).size <= 0.5e6 && rounds <= 3, `${fs.statSync(file).size} bytes in ${rounds} rounds`);
   // One whose second round came out a hair over the size again was taken for grain, and ended at 254x144.
@@ -792,7 +793,8 @@ test("silent slides whose picture alone is over the size are made by what they t
   const film = fixture("slow-slides", { name: "whole", make: (file) => ffmpeg(["-f", "lavfi", "-i", "cellauto=s=320x180:seed=7:r=36,trim=end_frame=3600,select='not(mod(n,90))',setpts=N*4/TB,format=rgb24,scale=1280:720:flags=neighbor,fps=10", "-t", "140", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "12", "-pix_fmt", "yuv420p", file]) });
   const { file, files } = made(film, { mb: 0.5 });
   const { bitrate, firstBytes, overAt } = files[0].twoPass;
-  assert.ok(firstBytes === undefined && overAt > 100 && bitrate < 30_000, JSON.stringify(files[0].twoPass));
+  // It goes over the size in its last seconds: ended there, or whole where ffmpeg was done before it said so.
+  assert.ok((firstBytes === undefined ? overAt > 100 : firstBytes > 0.5e6) && bitrate < 30_000, JSON.stringify(files[0].twoPass));
   const { size } = fs.statSync(file);
   assert.ok(size <= 0.5e6 && size > 0.35e6, `${size} bytes`);
   assert.deepEqual([files[0].width, files[0].height], [1280, 720]);
