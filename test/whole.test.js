@@ -916,7 +916,7 @@ test("a browser's recording that begins slowly runs at the rate of its fastest s
   const read = fixture("typed-scrolled-read", { name: "whole", ext: "mp4", make: (to) => {
     const mkv = `${to}.mkv`;
     recording(mkv, { at: [...Array.from({ length: 27 }, (_, i) => Math.round((i * 1000) / 9)), ...Array.from({ length: 60 }, (_, i) => 3000 + Math.round((i * 1000) / 60)), ...Array.from({ length: 8 }, (_, i) => 4000 + i * 1000)], sound: 12 });
-    ffmpeg(["-i", mkv, "-c", "copy", to]);
+    ffmpeg(["-i", mkv, "-c:v", "copy", "-c:a", "aac", to]);
   } });
   assert.ok(probe(read).video.fps < 30, `${probe(read).video.fps} fps to ffprobe`);
   const all = made(read, { for: "whole" });
