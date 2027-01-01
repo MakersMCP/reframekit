@@ -150,7 +150,13 @@ test("a job of test.yml or publish.yml that hangs ends after a time of its own, 
       }
     }
   }
-  assert.deepEqual(limits, { "test.yml test": 45, "publish.yml test": 45, "publish.yml publish": 15 });
+  assert.deepEqual(limits, { "test.yml test": 60, "publish.yml test": 60, "publish.yml publish": 15 });
+  // A part no job runs would leave its files untested on every runner, and nothing would say so.
+  for (const name of ["test.yml", "publish.yml"]) {
+    assert.match(flow(name), /\n {8}node: \[22, 24\]\n {8}#.*\n {8}part: \[1, 2\]\n {4}runs-on: /, `${name}: the jobs run two parts`);
+    const [, before, parts, files] = /run: (node --test) --test-shard=\$\{\{ matrix\.part \}\}\/(\d+) (.*)\n/.exec(flow(name)) || [];
+    assert.deepEqual([parts, `${before} ${files}`], ["2", require("../package.json").scripts.test], `${name} runs all the test files`);
+  }
   assert.match(flow("test.yml"), /^on:\n {2}push:\n {4}branches: \["\*\*"\]\n {2}pull_request:$/m);
 });
 

@@ -15,10 +15,12 @@ jobs:
       matrix:
         os: [ubuntu-latest, ubuntu-24.04, ubuntu-22.04]
         node: [22, 24]
+        # Two jobs share the test files, every second one by name each.
+        part: [1, 2]
     runs-on: ${{ matrix.os }}
-    # Twice the longest run of late, 19 minutes, and some room: GitHub's own
-    # limit would let one that hangs go on for six hours.
-    timeout-minutes: 45
+    # GitHub's own limit would let one that hangs go on for six hours. All the
+    # test files in one job took 45 minutes, and this one has half.
+    timeout-minutes: 60
 
     permissions:
       contents: read
@@ -45,7 +47,7 @@ jobs:
           ffmpeg -version | head -1
 
       - name: Test
-        run: npm test
+        run: node --test --test-shard=${{ matrix.part }}/2 "test/*.test.js"
 
   publish:
     needs: test

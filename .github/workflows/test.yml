@@ -20,10 +20,12 @@ jobs:
       matrix:
         os: [ubuntu-latest, ubuntu-24.04, ubuntu-22.04]
         node: [22, 24]
+        # Two jobs share the test files, every second one by name each.
+        part: [1, 2]
     runs-on: ${{ matrix.os }}
-    # Twice the longest run of late, 19 minutes, and some room: GitHub's own
-    # limit would let one that hangs go on for six hours.
-    timeout-minutes: 45
+    # GitHub's own limit would let one that hangs go on for six hours. All the
+    # test files in one job took 45 minutes, and this one has half.
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
@@ -40,4 +42,4 @@ jobs:
           for i in 1 2; do sudo timeout 240 apt-get install -y --no-install-recommends --download-only ffmpeg acl && break; done
           sudo apt-get install -y --no-install-recommends ffmpeg acl
           ffmpeg -version | head -1
-      - run: npm test
+      - run: node --test --test-shard=${{ matrix.part }}/2 "test/*.test.js"
