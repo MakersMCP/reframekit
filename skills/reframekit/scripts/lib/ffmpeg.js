@@ -532,14 +532,19 @@ function ratesOf(avg, base) {
 // The same by when its frames come, `times` in seconds, for a video whose rate ffprobe
 // guessed (`rateGuessed`), or null where there are too few. A browser that records a page
 // states no rate and writes a frame where something changed: one that was typed on for
-// three seconds before it scrolled was given 11 frames a second, and another 1000. The
-// `guess` holds where no second has more frames. Else, where they come evenly, it is the
-// rate they come at, or the whole or common one that their thousandths of a second
-// hide, and where not, that of the second that has the most of them, as the frames of a
-// screen, or of half of one, come: 60 or 30.
+// three seconds before it scrolled was given 11 frames a second, and another 1000. Where
+// they come evenly it is the rate they come at, the `guess` where that is about the same,
+// else the whole or common one that their thousandths of a second hide: a stream can name
+// twice its rate. Where not, the guess holds where no second has more frames, and for one
+// over 60, a screen's clock most often, where a second has about as many. Else it is that of
+// the second that has the most of them, as the frames of a screen, or of half of one, come:
+// 60 or 30. A page's turn or a short scroll lasts a third of a second, in which no second
+// has more than 30: ten frames in a row tell it (`pace`), which is the `fastest` the notes
+// name. Frames that share a time, as those of two recordings joined can, count as one.
 const COMMON = [24000 / 1001, 24, 25, 30000 / 1001, 30, 48, 50, 60000 / 1001, 60];
-function ratesBy(times, guess) {
-  const lasts = times && times.length > 2 ? times[times.length - 1] - times[0] : 0;
+function ratesBy(all, guess) {
+  const times = (all || []).filter((t, i) => i === 0 || t - all[i - 1] > 0.005);
+  const lasts = times.length > 2 ? times[times.length - 1] - times[0] : 0;
   if (!(lasts > 0)) return null;
   const within = Math.min(1, lasts);
   let most = 0;
@@ -547,14 +552,20 @@ function ratesBy(times, guess) {
     while (times[b] - times[a] > within - 0.002) a++;
     most = Math.max(most, (b - a + 1) / within);
   }
-  const holds = guess <= 120 && most <= guess * 1.1 + 1;
   const steps = Array.from(times.slice(1), (t, i) => t - times[i]).sort((x, y) => x - y);
   const middle = steps[steps.length >> 1];
   const mean = steps.length / lasts;
-  const even = steps.filter((step) => Math.abs(step / middle - 1) < 0.1).length > steps.length * 0.9 && Math.abs(mean * middle - 1) < 0.03;
-  const near = [...COMMON, Math.round(mean)].reduce((a, b) => (Math.abs(b - mean) < Math.abs(a - mean) ? b : a));
-  const baseFps = holds ? guess : even ? (Math.abs(near / mean - 1) < 0.005 ? near : mean) : most > 66 ? most : most > 32 ? 60 : 30;
-  return { fps: mean, baseFps, variable: (baseFps - mean) / baseFps > 0.01 };
+  let pace = mean;
+  for (let i = 9; i < times.length; i++) pace = Math.max(pace, 9 / (times[i] - times[i - 9]));
+  const quick = pace > 47;
+  const holds = guess <= 120 && most <= guess * 1.1 + 1 && (guess <= 60.5 || most > guess * 0.6) && !(quick && guess < 45);
+  const alike = steps.filter((step) => Math.abs(step / middle - 1) < 0.1);
+  const rate = alike.length / alike.reduce((a, b) => a + b, 0);
+  const even = alike.length > steps.length * 0.9 && Math.abs(mean * middle - 1) < 0.03 && !(quick && rate < 45);
+  const near = [...COMMON, Math.round(rate)].reduce((a, b) => (Math.abs(b - rate) < Math.abs(a - rate) ? b : a));
+  const evenly = () => (Math.abs(rate / guess - 1) < 0.01 ? guess : Math.abs(near / rate - 1) < 0.005 ? near : rate);
+  const baseFps = even ? evenly() : holds ? guess : most > 66 ? most : most > 32 || quick ? 60 : 30;
+  return { fps: mean, baseFps, variable: (baseFps - mean) / baseFps > 0.01, fastest: pace > baseFps * 0.92 && pace < baseFps * 1.15 ? baseFps : Math.round(pace) };
 }
 
 // A stream's tag, by its name in any letters, or with a language after it
@@ -772,8 +783,9 @@ function probe(file, name = file, held = null, given = false, asked = null) {
       ...rates,
       // Whether the file leaves open how long a frame of it is shown.
       rateUnsaid: leftOpen,
-      // Whether that rate is a guess of ffprobe's from the first frames, or a clock's (ratesBy()).
-      rateGuessed: leftOpen || base > 120 || avg > base * 1.01,
+      // Whether that rate is a guess of ffprobe's from the first frames, or a clock's
+      // (ratesBy()), as that of every video is whose frames come unevenly.
+      rateGuessed: leftOpen || base > 60.5 || avg > base * 1.01 || rates.variable,
       frames: Number(v.nb_frames) || (matroska && Number(tagOf(v, "NUMBER_OF_FRAMES"))) || 0,
       pixFmt: v.pix_fmt || "",
       fieldOrder,

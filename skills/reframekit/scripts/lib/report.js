@@ -371,7 +371,8 @@ function formatsMarkdown(r, { modeNotes = [], next = null, program = "reframekit
   const part = typeof r.from === "number" && typeof r.to === "number";
   // The video's name, which is the user's and can hold Markdown, written
   // as the names a folder's files give are (kit lessons 3.18).
-  lines.push(entire ? `# ${part ? "A part" : "The whole"} of ${md(r.video)}` : `# ${md(r.video)} for ${made.length} ${made.length === 1 ? "place" : "places"}`, "");
+  // A file that `seconds` ends before the video does is a part of it too.
+  lines.push(entire ? `# ${part || made[0].trimmed ? "A part" : "The whole"} of ${md(r.video)}` : `# ${md(r.video)} for ${made.length} ${made.length === 1 ? "place" : "places"}`, "");
   const s = r.source;
   lines.push(`From ${md(r.video)}: ${entire && s.bytes ? `${size(s.bytes)}, ` : ""}${s.width}x${s.height} at ${s.fps} fps, ${lengthText(r, s.seconds)}${entire ? "" : `, ${r.shots.length} ${r.shots.length === 1 ? "shot" : "shots"}`}${s.sound ? "" : ", no sound"}. ${entire ? "whole.mp4 has all of its picture, in H.264 with 8 bits in 4:2:0, which browsers, phones and computers play." : r.mode === "fit" ? "Each file keeps the picture's own shape (--mode fit), as large as the place's frame allows." : `${goBy(r.focus, r.shots.length, given, Object.keys(r.shots[0].windows).length)}, so look at ${names([...sheets, ...(followed ? ["followed.png"] : [])])} before the files go out.`}`, "");
   lines.push("| File | For | Size | Length | File size | Loudness | Limits |", "| --- | --- | --- | --- | --- | --- | --- |");
@@ -382,7 +383,7 @@ function formatsMarkdown(r, { modeNotes = [], next = null, program = "reframekit
     // A kept file that could not be measured has what formats.json gave of
     // it, which can lack its size or length.
     const known = (x) => typeof x === "number" && Number.isFinite(x);
-    lines.push(`| ${md(f.file)} | ${entire && part ? "A part of the video" : f.label} | ${known(f.width) && known(f.height) ? `${f.width}x${f.height}` : "unknown"} | ${known(f.seconds) ? secs(f.seconds) : "unknown"} | ${size(f.bytes)} | ${loud} | ${fits}${also ? ` (${also})` : ""} |`);
+    lines.push(`| ${md(f.file)} | ${entire && (part || f.trimmed) ? "A part of the video" : f.label} | ${known(f.width) && known(f.height) ? `${f.width}x${f.height}` : "unknown"} | ${known(f.seconds) ? secs(f.seconds) : "unknown"} | ${size(f.bytes)} | ${loud} | ${fits}${also ? ` (${also})` : ""} |`);
   }
   // A file whose cover is from another moment than the cover time is named
   // with that moment and why: from before the half second fade a file cut

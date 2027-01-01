@@ -401,7 +401,7 @@ function variableNote(v, given, groups = null) {
   const asked = rateValue(outputRate(v, given));
   const out = groups ? rateValue(groups[0].rate) : asked;
   const files = `the files run at a steady ${Math.round(out * 1000) / 1000} fps${!given && Math.abs(out - asked) > 0.001 ? `, ${mostTaken(groups[0])}` : ""}`;
-  if (v.baseFps >= 1 && v.baseFps <= 120) return `The video's frames do not come at one steady rate (${n(v.fps)} fps on average, ${n(v.baseFps)} at its fastest); ${files}.`;
+  if (v.baseFps >= 1 && v.baseFps <= 120) return `The video's frames do not come at one steady rate (${n(v.fps)} fps on average, ${n(v.fastest || v.baseFps)} at its fastest); ${files}.`;
   return `The video's frames come at uneven times (${n(v.fps)} fps on average); ${files}.`;
 }
 

@@ -177,6 +177,26 @@ test("a size that leaves the picture nearly nothing is refused before the work, 
   }
 });
 
+test("what a refusal names has room for the file's own lists of its frames", () => {
+  const { tooSmall, listBits } = require("../skills/reframekit/scripts/lib/render");
+  // Measured in files of a minute, in bytes a second: of 60, 30 and 10 frames, and the same beside a sound.
+  const told = (fps, sound) => Math.round(listBits(fps, sound) / 8);
+  for (const [fps, silent, both] of [[60, 720, 1410], [30, 357, 912], [10, 116, 272]]) {
+    assert.ok(Math.abs(told(fps, false) / silent - 1) < 0.06, `${fps} fps: ${told(fps, false)}`);
+    assert.ok(Math.abs(told(fps, true) / both - 1) < 0.06, `${fps} fps beside a sound: ${told(fps, true)}`);
+  }
+  const named = (lists) => / Give --mb (\d(?:\.\d)?), or a part of at most (\d+):(\d\d), /.exec(tooSmall("whole.mp4", 0.5, 145.62, { lists }));
+  assert.deepEqual([named(0).slice(1), named(listBits(60, false)).slice(1)], [["0.6", "2", "06"], ["0.7", "1", "46"]]);
+  // And such a film, once more with what it was told.
+  const film = fixture("many-frames", { name: "whole", make: (file) => ffmpeg(["-f", "lavfi", "-i", "testsrc2=s=160x90:r=60:d=150", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "10", "-pix_fmt", "yuv420p", file]) });
+  const m = /does not fit in 0\.5 MB: over its 150\.00 s that leaves the picture less than 30 kb\/s, too little for any video\. Give --mb (\d(?:\.\d)?), or a part of at most (\d+):(\d\d), by --from and --to$/.exec(refused(film, { mb: 0.5 }).says);
+  assert.ok(m);
+  for (const params of [{ mb: Number(m[1]) }, { mb: 0.5, from: 0, to: Number(m[2]) * 60 + Number(m[3]) }]) {
+    const { file } = made(film, params);
+    assert.ok(fs.statSync(file).size <= params.mb * 1e6, `${fs.statSync(file).size} bytes for ${params.mb} MB`);
+  }
+});
+
 // An ffmpeg that does something else with the second pass of an encode, by a line of sh, or
 // with every call, by the lines of `all`, which may name the program itself as $real.
 const standIn = (name, line, all = `case "$*" in *"-pass 3 "*) ${line};; esac`) => {
@@ -215,8 +235,8 @@ test("a size the encoder cannot reach ends the run with the one that would do, b
     no('last=; for a do shift; case "$last" in -b:v|-maxrate) a=1500k;; -bufsize) a=3000k;; esac; set -- "$@" "$a"; last=$a; done'),
     /^reframekit: whole\.mp4 does not fit in 0\.5 MB: the smallest it came out at is 1\.[4-7] MB\. Give --mb 1\.[5-8], or a part of about 2 s, by --from and --to$/,
   );
-  // The picture has some 400 kb/s: x264's least a hair under that is no more than it has.
-  assert.match(no('echo "[libx264 @ 0x55fe4a9aeb80] requested bitrate is too low. estimated minimum is 395 kbps" >&2; exit 187'), /: its picture takes 395 kb\/s at the least, about all that leaves it over 8\.00 s\. Give --mb 0\.\d, or a part of about \d s, by --from and --to$/);
+  // The picture has some 390 kb/s: x264's least a hair under that is no more than it has.
+  assert.match(no('echo "[libx264 @ 0x55fe4a9aeb80] requested bitrate is too low. estimated minimum is 385 kbps" >&2; exit 187'), /: its picture takes 385 kb\/s at the least, about all that leaves it over 8\.00 s\. Give --mb 0\.\d, or a part of about \d s, by --from and --to$/);
 });
 
 test("a rate x264 takes for too low is raised to the least it names, and a file still over the size is made up to five times", { skip: process.platform === "win32" }, () => {
@@ -475,6 +495,16 @@ test("the video itself has no windows and no shots, so the files that plan those
   assert.doesNotMatch(short.report, /as long as the video/);
 });
 
+test("a file that `seconds` ends early is a part of the video in its report", () => {
+  const { report, files } = made(grainy(8), { for: "whole", seconds: 3 });
+  assert.ok(files[0].seconds < 3.1, `${files[0].seconds} s`);
+  assert.match(report, /^# A part of grain/);
+  assert.match(report, /^\| whole\.mp4 \| A part of the video \|/m);
+  const all = made(grainy(8), { for: "whole", seconds: 30 }).report;
+  assert.match(all, /^# The whole of grain/);
+  assert.match(all, /^\| whole\.mp4 \| The whole video \|/m);
+});
+
 test("a file a hair over the size asked for is not said to weigh that size", () => {
   const { resizedText } = require("../skills/reframekit/scripts/lib/report");
   const text = (firstBytes) => resizedText({ file: "whole.mp4", bytes: 1.4e6, twoPass: { bitrate: 1e6, rounds: 1, passes: 2, firstBytes, limit: 1.5e6, asked: 1.5, place: "The whole video", by: "The whole video" } });
@@ -628,6 +658,17 @@ test("the sound gets what a picture that takes little leaves, and such a picture
   const { file, files } = made(film, { mb: 0.6 });
   assert.ok(fs.statSync(file).size <= 0.6e6 && files[0].seconds > 59.9, `${fs.statSync(file).size} bytes, ${files[0].seconds} s`);
   assert.deepEqual([files[0].width, files[0].twoPass.sound], [320, 64_000]);
+  // One whose first encode is ended long before its end: what its picture needs is known by the second alone.
+  const talk = fixture("long-still-with-a-voice", { name: "whole", make: (to) => ffmpeg(["-f", "lavfi", "-i", "color=0x336699:s=1280x720:r=25:d=180,drawbox=x=40:y=40:w=100:h=60:c=white:t=fill", "-f", "lavfi", "-i", "anoisesrc=seed=5:a=0.3:r=48000:d=180,pan=stereo|c0=c0|c1=c0", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "20", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", to]) });
+  const long = made(talk, { mb: 3.6 });
+  const { overAt, sound, bitrate } = long.files[0].twoPass;
+  const { size } = fs.statSync(long.file);
+  assert.ok(overAt < 162 && sound >= 112_000 && size <= 3.6e6 && size > 2.7e6, `${size} bytes, ${JSON.stringify(long.files[0].twoPass)}`);
+  assert.ok(Math.abs(soundRateOf(long.file) / sound - 1) < 0.15, `${soundRateOf(long.file)} b/s`);
+  assert.match(long.notes, new RegExp(`its sound at ${sound / 1000} kb/s`));
+  assert.ok(bitrate > 0);
+  // Nothing of the sounds tried is left.
+  assert.deepEqual(fs.readdirSync(path.dirname(long.file)).sort(), ["FORMATS.md", "formats.json", "whole-cover.jpg", "whole.mp4"]);
 });
 
 test("a clip of a second uses the size it is given", () => {
@@ -637,6 +678,17 @@ test("a clip of a second uses the size it is given", () => {
   assert.ok(size <= 0.5e6 && size > 0.3e6, `${size} bytes, ${JSON.stringify(files[0].twoPass)}`);
   // Nothing of the tries is left.
   assert.deepEqual(fs.readdirSync(path.dirname(file)).sort(), ["FORMATS.md", "formats.json", "whole-cover.jpg", "whole.mp4"]);
+});
+
+test("a film of strong grain is held to its size second by second where x264 went past it", () => {
+  const { videoArgs } = require("../skills/reframekit/scripts/lib/render");
+  const args = (more) => videoArgs({ encoder: { name: "libx264" }, fps: { num: 30, den: 1 }, maxrate: 12_000_000, bitrate: 800_000, whole: true, pass: 3, passlog: "p", width: 1280, height: 720, ...more }).join(" ");
+  assert.match(args({}), /-b:v 800000 -maxrate 12000000 -bufsize 24000000 /);
+  assert.match(args({ held: true }), /-b:v 800000 -maxrate 800000 -bufsize 400000 /);
+  // x264 gave two seconds of it 1.1 to 1.2 MB at every rate it was asked for.
+  const film = fixture("strong-grain", { name: "whole", make: (to) => ffmpeg(["-f", "lavfi", "-i", "testsrc2=s=1280x720:r=30:d=2,noise=all_seed=7:alls=60:allf=t+u", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "18", "-pix_fmt", "yuv420p", to]) });
+  const { size } = fs.statSync(made(film, { mb: 0.9 }).file);
+  assert.ok(size <= 0.9e6 && size > 0.55e6, `${size} bytes`);
 });
 
 test("the length a refusal names has room for the part's own first key frame", () => {
@@ -679,6 +731,20 @@ test("the rate of a recording that states none is told by when its frames come",
   const typed = [...steady(10, 3), ...steady(60, 2, 3)];
   assert.deepEqual([told(typed, 11), told(typed, 1000), told(typed, 60)], [[60, true], [60, true], [60, true]]);
   assert.deepEqual(told([...steady(4, 3), ...steady(30, 2, 3)], 15), [30, true]);
+  // A scroll that lasts a third of a second has no more than 30 frames in any second.
+  const scrolls = [...steady(1, 2), ...steady(60, 0.35, 2), ...steady(1, 2, 3), ...steady(60, 0.35, 5), ...steady(1, 3, 6)];
+  assert.deepEqual([told(scrolls, 30), told(scrolls, 1000), told(scrolls, 9)], [[60, true], [60, true], [60, true]]);
+  assert.equal(ratesBy(scrolls, 30).fastest, 60);
+  // A screen's clock of 120 is no rate of a page that has no more than 12 of them, or 60.
+  assert.deepEqual([told(typed, 120), told([...steady(11, 3), ...steady(1, 5, 3)], 120), told(steady(120, 2), 120)], [[60, true], [30, true], [120, false]]);
+  assert.equal(ratesBy([...steady(11, 3), ...steady(1, 5, 3)], 120).fastest, 11);
+  // Frames that share their times, as two recordings joined have them, come no faster for it.
+  const joined = [...steady(30, 3), ...steady(30, 3, 2.8)].sort((a, b) => a - b);
+  assert.deepEqual(told(joined, 30), [30, false]);
+  // A stream that names twice the rate its frames come at, and one that names its own.
+  assert.deepEqual([told(steady(30, 4), 60), told(steady(25, 4), 50), told(steady(60000 / 1001, 4), 60000 / 1001), told(steady(9, 4), 30)], [[30, false], [25, false], [59.94, false], [9, false]]);
+  // A film that plays in a page at 30 while the page is scrolled for a moment.
+  assert.deepEqual(told([...steady(30, 20), ...steady(60, 0.4, 20), ...steady(30, 20, 20.4)], 30), [60, true]);
   assert.equal(ratesBy([0, 0.1], 1000), null);
   assert.equal(ratesBy(null, 1000), null);
 });
@@ -692,6 +758,19 @@ test("a browser's recording that begins slowly runs at the rate of its fastest s
   assert.match(notes, /^The video's frames do not come at one steady rate \(\d+(\.\d+)? fps on average, 60 at its fastest\); whole\.mp4 runs at a steady 60 fps\.$/m);
   const shown = new Set(numbersOf(file));
   assert.ok(Array.from({ length: 150 }, (_, i) => i).filter((i) => !shown.has(i)).length <= 2, `${shown.size} of 150 frames shown`);
+  // As an MP4, whose average rate ffprobe does count, typed on at nine a second, scrolled for
+  // one and then read for eight: the rate its first frames come at, and no more.
+  const read = fixture("typed-scrolled-read", { name: "whole", ext: "mp4", make: (to) => {
+    const mkv = `${to}.mkv`;
+    recording(mkv, { at: [...Array.from({ length: 27 }, (_, i) => Math.round((i * 1000) / 9)), ...Array.from({ length: 60 }, (_, i) => 3000 + Math.round((i * 1000) / 60)), ...Array.from({ length: 8 }, (_, i) => 4000 + i * 1000)], sound: 12 });
+    ffmpeg(["-i", mkv, "-c", "copy", to]);
+  } });
+  assert.ok(probe(read).video.fps < 30, `${probe(read).video.fps} fps to ffprobe`);
+  const all = made(read, { for: "whole" });
+  assert.equal(all.files[0].fps, 60);
+  assert.match(all.notes, / fps on average, 60 at its fastest\); whole\.mp4 runs at a steady 60 fps\.$/m);
+  const seen = new Set(numbersOf(all.file));
+  assert.ok(Array.from({ length: 95 }, (_, i) => i).filter((i) => !seen.has(i)).length <= 2, `${seen.size} of 95 frames shown`);
 });
 
 test("what whole.mp4 leaves out of a video is said: its subtitles, and a camera's own data, which can say where it was filmed", () => {
