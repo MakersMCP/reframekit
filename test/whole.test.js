@@ -256,6 +256,18 @@ test("a rate x264 takes for too low is raised to the least it names, and a file 
   assert.ok(fifth.bitrate < 250_000, `${fifth.bitrate} b/s`);
 });
 
+test("a picture x264 brings under the size in none of its rounds is made smaller before the size is refused", { skip: process.platform === "win32" }, () => {
+  // Five times it comes out at one rate, whatever it was asked for.
+  const line = 'echo again >> "$0.count"; if [ $(wc -l < "$0.count") -lt 6 ]; then last=; for a do shift; case "$last" in -b:v|-maxrate) a=540k;; -bufsize) a=1080k;; esac; set -- "$@" "$a"; last=$a; done; fi';
+  const out = outDir(`whole-${(runs += 1)}`);
+  const r = runParams({ video: grainy(8), out, mb: 0.5, json: true }, standIn(`second-${runs}`, line));
+  assert.equal(r.status, 0, r.stderr);
+  const [{ width, height, twoPass }] = JSON.parse(r.stdout).files;
+  assert.equal(twoPass.rounds, 6);
+  assert.ok(width < 300 && width > 160 && Math.abs(width / height / (320 / 180) - 1) < 0.02, `${width}x${height} of 320x180`);
+  assert.ok(fs.statSync(path.join(out, "whole.mp4")).size <= 0.5e6);
+});
+
 test("a picture made smaller as x264 takes its rate for too low stays so, however fine it is then", { skip: process.platform === "win32" }, () => {
   const out = outDir(`whole-${(runs += 1)}`);
   const line = 'echo again >> "$0.count"; if [ $(wc -l < "$0.count") -eq 1 ]; then echo "[libx264 @ 0x55fe4a9aeb80] requested bitrate is too low. estimated minimum is 4000 kbps" >&2; exit 187; fi';
@@ -775,8 +787,9 @@ test("the sound gets what a picture that takes little leaves, and such a picture
 });
 
 test("silent slides whose picture alone is over the size are made by what they take, and not refused as less than any video takes", () => {
-  // Forty of them in 160 s: about 30 kb/s in high quality, of which half a megabyte leaves 23.
-  const film = fixture("slow-slides", { name: "whole", make: (file) => ffmpeg(["-f", "lavfi", "-i", "cellauto=s=320x180:seed=7:r=36,trim=end_frame=3600,select='not(mod(n,90))',setpts=N*4/TB,format=rgb24,scale=1280:720:flags=neighbor,fps=10", "-t", "160", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "12", "-pix_fmt", "yuv420p", file]) });
+  // 35 of them in 140 s: about 34 kb/s in high quality, of which half a megabyte leaves 27.
+  // With 40, x264 held them to the size on most machines and missed it by 4 KB on one.
+  const film = fixture("slow-slides", { name: "whole", make: (file) => ffmpeg(["-f", "lavfi", "-i", "cellauto=s=320x180:seed=7:r=36,trim=end_frame=3600,select='not(mod(n,90))',setpts=N*4/TB,format=rgb24,scale=1280:720:flags=neighbor,fps=10", "-t", "140", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "12", "-pix_fmt", "yuv420p", file]) });
   const { file, files } = made(film, { mb: 0.5 });
   const { bitrate, firstBytes, overAt } = files[0].twoPass;
   assert.ok(firstBytes === undefined && overAt > 100 && bitrate < 30_000, JSON.stringify(files[0].twoPass));

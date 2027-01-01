@@ -1334,11 +1334,15 @@ async function encodeJob(job, ctx) {
     // The largest file so far that keeps to the size, put aside.
     const aside = `aside-${job.id}.mp4`;
     let best = null;
+    // The last round for a picture of this size, and whether it has its first pass yet.
+    let most = 5;
+    let begun = false;
     for (let round = 1; ; round++) {
       log(`  ${file} ${size === null ? `is over ${bytesText(max)} ${soFar(passed.get(max))} of ${end.toFixed(1)}` : `came out at ${besideText(size, max)}, ${size > max ? `${round > 1 ? "still " : ""}over` : best ? "well under" : "within 2% of"} ${bytesText(max)}`}: encoding again at ${rateWords(bitrate, asked)}`);
       if (encoder.name !== "libx264") size = await encode(file, file, { bitrate, heard });
       else {
-        if (round === 1) await firstPass();
+        if (!begun) await firstPass();
+        begun = true;
         size = await secondPass();
         for (;;) {
           const { quantizer: mean, moves } = passStatistics(statistics(0));
@@ -1362,24 +1366,34 @@ async function encodeJob(job, ctx) {
       Object.assign(made, best || one);
       // Each encode counts, also where the file kept is of an earlier one.
       made.twoPass = { ...made.twoPass, rounds: round, ...(tried ? { nearer: true } : {}) };
-      if (round === 5 || lowest) break;
+      const ended = round === most || lowest;
       if (best) {
         // Of a clip of a second one key frame is most, and its file came out at a third of
         // the size with its picture short of bits: once more at a higher rate. Of grain a
         // file grows far faster than its rate, so no step is to more than twice as much.
-        if (!asked || best.size > max * 0.8 || best.mean < FINE) break;
+        if (ended || !asked || best.size > max * 0.8 || best.mean < FINE) break;
         bitrate = Math.floor(Math.min(best.twoPass.bitrate * Math.min(2, share(best.size)), Math.sqrt(best.twoPass.bitrate * tooMuch)));
         continue;
       }
-      // Any other encoder leaves no statistics. Its bits are too few for its pixels where
-      // it is over the size by much, or still over it at a lower rate.
-      if (encoder.name !== "libx264" && (round > 1 || size > max * 1.25) && madeSmaller(smallerBy(drawn, Math.sqrt(share(size))))) continue;
-      if (encoder.name === "libx264" && !held && before && before - size < (before - max * 0.95) / 2 && passStatistics(statistics("first")).peaks < 0.55) {
+      if (encoder.name !== "libx264") {
+        // Any other encoder leaves no statistics. Its bits are too few for its pixels where
+        // it is over the size by much, or still over it at a lower rate.
+        if (ended) break;
+        if ((round > 1 || size > max * 1.25) && madeSmaller(smallerBy(drawn, Math.sqrt(share(size))))) continue;
+        if (bitrate <= floor) break;
+      } else if (!ended && !held && before && before - size < (before - max * 0.95) / 2 && passStatistics(statistics("first")).peaks < 0.55) {
         held = true;
         fromTheStart();
         continue;
+      } else if (ended || bitrate <= floor) {
+        // One x264 brings no further down is made smaller before its size is refused, and has
+        // three rounds more: from the third on, forty slides stood at 498 to 506 KB of 500.
+        if (!madeSmaller(smallerBy(drawn, Math.sqrt(share(smallest))))) break;
+        above = null;
+        most = round + 3;
+        begun = false;
+        continue;
       }
-      if (bitrate <= floor) break;
       last = bitrate;
       before = size;
       bitrate = Math.max(floor, Math.floor(bitrate * share(size)));
