@@ -32,7 +32,7 @@ const refused = (video, params) => {
   const out = outDir(`whole-${(runs += 1)}`);
   const r = runParams({ video, out, ...params });
   assert.notEqual(r.status, 0, r.stdout);
-  return { status: r.status, says: r.stderr.trim().split("\n").filter((line) => /^reframekit: /.test(line)).join("\n"), left: fs.existsSync(out) ? fs.readdirSync(out) : [] };
+  return { status: r.status, said: r.stderr, says: r.stderr.trim().split("\n").filter((line) => /^reframekit: /.test(line)).join("\n"), left: fs.existsSync(out) ? fs.readdirSync(out) : [] };
 };
 const soundRateOf = (file) => Number(spawnSync("ffprobe", ["-v", "error", "-select_streams", "a:0", "-show_entries", "stream=bit_rate", "-of", "csv=p=0", file], { encoding: "utf8" }).stdout.trim());
 
@@ -256,10 +256,19 @@ test("a rate x264 takes for too low is raised to the least it names, and a file 
   assert.ok(fifth.bitrate < 250_000, `${fifth.bitrate} b/s`);
 });
 
+test("a picture made smaller as x264 takes its rate for too low stays so, however fine it is then", { skip: process.platform === "win32" }, () => {
+  const out = outDir(`whole-${(runs += 1)}`);
+  const line = 'echo again >> "$0.count"; if [ $(wc -l < "$0.count") -eq 1 ]; then echo "[libx264 @ 0x55fe4a9aeb80] requested bitrate is too low. estimated minimum is 4000 kbps" >&2; exit 187; fi';
+  const r = runParams({ video: starved(), out, mb: 3 }, standIn(`headers-${runs}`, line));
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stderr, /too few bits for 640x360, so its picture is made smaller, 4\d\dx2\d\d\n/);
+  assert.doesNotMatch(r.stderr, /room for more/);
+});
+
 test("an encoder without x264's statistics makes the picture smaller where its files stay over the size", { skip: process.platform === "win32" }, () => {
   // x264 under the name of Cisco's encoder, which goes no coarser than it likes, and so past its rate.
   const env = standIn(`cisco-${(runs += 1)}`, "", `case "$*" in *" -encoders") "$real" "$@" | sed -e '/libx264rgb/d' -e '/h264_videotoolbox/d' -e 's/ libx264 / libopenh264 /'; exit;; esac
-for a do shift; if [ "$a" = libopenh264 ]; then set -- "$@" libx264 -preset veryfast -qmax 40; else set -- "$@" "$a"; fi; done`);
+skip=; for a do shift; [ -z "$skip" ] || { skip=; continue; }; case "$a" in libopenh264) set -- "$@" libx264 -preset veryfast -qmax 40;; -rc_mode|-qmin|-qmax) skip=1;; *) set -- "$@" "$a";; esac; done`);
   const film = starved();
   const out = outDir(`whole-${(runs += 1)}`);
   const r = runParams({ video: film, out, mb: 0.6, json: true }, env);
@@ -269,6 +278,13 @@ for a do shift; if [ "$a" = libopenh264 ]; then set -- "$@" libx264 -preset very
   assert.ok(fs.statSync(path.join(out, "whole.mp4")).size <= 0.6e6);
   assert.deepEqual([file.twoPass.passes, file.twoPass.ownSize, file.width], [1, { width: 640, height: 360 }, video.width]);
   assert.ok(video.width < 580 && Math.abs(video.width / video.height - 16 / 9) < 0.03, `${video.width}x${video.height}`);
+});
+
+test("Cisco's encoder is given its rate mode and the whole range of quantizers for a file made to a size, and nothing of them for another", () => {
+  const { videoArgs } = require("../skills/reframekit/scripts/lib/render");
+  const args = (more) => videoArgs({ encoder: { name: "libopenh264" }, fps: { num: 30, den: 1 }, maxrate: 12_000_000, width: 1280, height: 720, ...more }).join(" ");
+  assert.match(args({ bitrate: 90_000, whole: true }), /^-c:v libopenh264 -b:v 90000 -maxrate 90000 -bf 0 -g 300 -rc_mode bitrate -qmin 12 -qmax 51$/);
+  for (const other of [args({}), args({ bitrate: 90_000, floor: true }), args({ bitrate: 90_000, encoder: { name: "h264_mf" } })]) assert.doesNotMatch(other, /rc_mode|-qm/);
 });
 
 test("a place whose picture so few megabytes would leave next to nothing is refused with a size that shows something", () => {
@@ -633,7 +649,7 @@ test("which size a picture gets goes by its last pass, and by its first one only
   // What a camera's film came to at 0.6 Mb/s, which held two dB more in half its size.
   assert.equal(smallerSize(own, 45.3, "first"), null);
   const camera = smallerSize(own, 46.3, "last");
-  assert.ok(camera.width < 1600 && camera.width > 1300, JSON.stringify(camera));
+  assert.ok(camera.width < 1650 && camera.width > 1300, JSON.stringify(camera));
   // And a page that scrolls at 0.25, which held four dB more in its own.
   assert.deepEqual([smallerSize(own, 52.6, "first"), smallerSize(own, 36.4, "last")], [null, null]);
   // One that is much too large is not given a last pass first.
@@ -642,10 +658,51 @@ test("which size a picture gets goes by its last pass, and by its first one only
   assert.deepEqual([smallerSize({ width: 256, height: 144 }, 69, "last"), smallerSize({ width: 320, height: 180 }, 69, "last")], [null, { width: 256, height: 144 }]);
 });
 
+test("a picture made smaller than its bits need it to be is made larger again, by what its next first pass foretells", { skip: process.platform === "win32" }, () => {
+  const { largerSize } = require("../skills/reframekit/scripts/lib/render");
+  const own = { width: 1920, height: 1080 };
+  // A recording of pages of text went from its own size to 630x354 by a last pass at 67, and held 2.4 dB more in 810x456.
+  const page = largerSize({ width: 630, height: 354 }, 37.1, own);
+  assert.ok(page.width > 740 && page.width < 800 && Math.abs(page.width / page.height - 16 / 9) < 0.02, JSON.stringify(page));
+  // Not by a little, and never back to what had too few bits.
+  assert.deepEqual([largerSize({ width: 630, height: 354 }, 40.1, own), largerSize({ width: 1700, height: 956 }, 30, own)], [null, null]);
+  assert.equal(largerSize({ width: 1000, height: 562 }, 10, own).width, 1728);
+  // The run does it: a stand-in writes 67 for every frame of the first last pass.
+  const out = outDir(`whole-${(runs += 1)}`);
+  const env = standIn(`larger-${runs}`, `echo again >> "$0.count"; if [ $(wc -l < "$0.count") -eq 1 ]; then log=; last=; for a do [ "$last" = -passlogfile ] && log=$a; last=$a; done; "$real" "$@" || exit; sed 's/ q:[0-9.]* / q:67.00 /' "$log-0.log" > "$log-0.new" && mv "$log-0.new" "$log-0.log"; exit; fi`);
+  const r = runParams({ video: starved(), out, mb: 0.5 }, env);
+  assert.equal(r.status, 0, r.stderr);
+  const [, tooSmall, larger] = /its picture is made smaller, (\d+)x\d+\n.*: room for more than \1x\d+, so its picture is made (\d+)x\d+\n/.exec(r.stderr) || [];
+  const { video } = probe(path.join(out, "whole.mp4"));
+  assert.ok(larger > tooSmall * 1.2 && video.width === Number(larger) && video.width < 576, r.stderr);
+});
+
 test("a page that scrolls by more than a first pass sees keeps its own size", () => {
   const film = fixture("scrolls", { name: "whole", make: (file) => ffmpeg(["-f", "lavfi", "-i", "testsrc2=s=640x3200:r=30:d=10,select='eq(n,0)',noise=all_seed=7:alls=60:allf=u,loop=loop=-1:size=1:start=0,setpts=N/30/TB,crop=640:360:0:'abs(mod(n*28\\,5600)-2800)'", "-t", "10", "-c:v", "libx264", "-preset", "ultrafast", "-qp", "20", "-pix_fmt", "yuv420p", file]) });
   const { files } = made(film, { mb: 0.5 });
   assert.deepEqual([files[0].width, files[0].height, files[0].twoPass.ownSize], [640, 360, undefined]);
+});
+
+test("a page that stands still most of the time keeps its own size where it is a little over its megabytes", () => {
+  const { videoArgs } = require("../skills/reframekit/scripts/lib/render");
+  const args = (more) => videoArgs({ encoder: { name: "libx264" }, fps: { num: 30, den: 1 }, maxrate: 12_000_000, bitrate: 59_000, whole: true, passlog: "p", width: 1280, height: 720, ...more }).join(" ");
+  // The first pass goes by quality, the last one by the rate, and both under the same most of a moment.
+  assert.match(args({ pass: 1, crf: 21.44 }), / -crf 21\.4 -maxrate 12000000 -bufsize 24000000 -pass 1 /);
+  assert.match(args({ pass: 3 }), / -b:v 59000 -maxrate 12000000 -bufsize 24000000 -pass 3 /);
+  // Forty slides, which a first pass at their rate took for far more than it holds: they came out at 354x200.
+  const film = fixture("slides", { name: "whole", make: (file) => ffmpeg(["-f", "lavfi", "-i", "cellauto=s=320x180:seed=7:r=36,trim=end_frame=3600,select='not(mod(n,90))',setpts=N*2.5/TB,format=rgb24,scale=1280:720:flags=neighbor,fps=30", "-t", "100", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "12", "-pix_fmt", "yuv420p", file]) });
+  const { file, files } = made(film, { mb: 0.5 });
+  const { ownSize, rounds, firstBytes } = files[0].twoPass;
+  assert.ok(firstBytes > 0.5e6 && firstBytes < 0.6e6, `${firstBytes} bytes`);
+  assert.deepEqual([files[0].width, files[0].height, ownSize], [1280, 720, undefined]);
+  assert.ok(fs.statSync(file).size <= 0.5e6 && rounds <= 3, `${fs.statSync(file).size} bytes in ${rounds} rounds`);
+  // One whose second round came out a hair over the size again was taken for grain, and ended at 254x144.
+  if (process.platform === "win32") return;
+  const line = 'echo again >> "$0.count"; if [ $(wc -l < "$0.count") -lt 3 ]; then last=; for a do shift; if [ "$last" = -b:v ]; then a=38k; fi; set -- "$@" "$a"; last=$a; done; fi';
+  const r = runParams({ video: film, out: outDir(`whole-${(runs += 1)}`), mb: 0.5, json: true }, standIn(`again-${runs}`, line));
+  assert.equal(r.status, 0, r.stderr);
+  const [again] = JSON.parse(r.stdout).files;
+  assert.deepEqual([again.width, again.height, again.twoPass.rounds], [1280, 720, 3]);
 });
 
 test("the sound gets what a picture that takes little leaves, and such a picture is not refused the little it takes", () => {
@@ -658,17 +715,39 @@ test("the sound gets what a picture that takes little leaves, and such a picture
   const { file, files } = made(film, { mb: 0.6 });
   assert.ok(fs.statSync(file).size <= 0.6e6 && files[0].seconds > 59.9, `${fs.statSync(file).size} bytes, ${files[0].seconds} s`);
   assert.deepEqual([files[0].width, files[0].twoPass.sound], [320, 64_000]);
-  // One whose first encode is ended long before its end: what its picture needs is known by the second alone.
+  // So it is in a place's file.
+  const placed = made(film, { for: "320x320", mb: 0.8 });
+  const { rounds: none, sound: smaller } = placed.files[0].twoPass;
+  assert.deepEqual([none, smaller < 192_000, placed.files[0].bytes <= 0.8e6], [0, true, true]);
+  // A talk over one picture: the picture of the first encode has room beside a smaller sound, and stays as it is.
   const talk = fixture("long-still-with-a-voice", { name: "whole", make: (to) => ffmpeg(["-f", "lavfi", "-i", "color=0x336699:s=1280x720:r=25:d=180,drawbox=x=40:y=40:w=100:h=60:c=white:t=fill", "-f", "lavfi", "-i", "anoisesrc=seed=5:a=0.3:r=48000:d=180,pan=stereo|c0=c0|c1=c0", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "20", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", to]) });
   const long = made(talk, { mb: 3.6 });
-  const { overAt, sound, bitrate } = long.files[0].twoPass;
+  const { passes, rounds, firstBytes, sound } = long.files[0].twoPass;
   const { size } = fs.statSync(long.file);
-  assert.ok(overAt < 162 && sound >= 112_000 && size <= 3.6e6 && size > 2.7e6, `${size} bytes, ${JSON.stringify(long.files[0].twoPass)}`);
+  assert.deepEqual([passes, rounds, firstBytes > 3.6e6], [0, 0, true]);
+  assert.ok(sound >= 112_000 && size <= 3.6e6 && size > 2.7e6, `${size} bytes, sound ${sound}`);
   assert.ok(Math.abs(soundRateOf(long.file) / sound - 1) < 0.15, `${soundRateOf(long.file)} b/s`);
-  assert.match(long.notes, new RegExp(`its sound at ${sound / 1000} kb/s`));
-  assert.ok(bitrate > 0);
-  // Nothing of the sounds tried is left.
+  assert.match(long.notes, new RegExp(`^whole\\.mp4 came out at 4\\.\\d MB, over the 3\\.6 MB asked for, so its sound was made smaller, ${sound / 1000} kb/s, and its picture stayed as it was\\.$`, "m"));
+  const large = made(talk, { for: "whole" });
+  const told = (file, what) => spawnSync("ffprobe", ["-v", "error", "-select_streams", "v:0", "-show_entries", what, "-of", "csv=p=0", file], { encoding: "utf8" }).stdout;
+  const packets = "packet=pts_time,dts_time,size";
+  assert.ok(told(large.file, packets).length > 10_000);
+  assert.equal(told(long.file, packets), told(large.file, packets));
+  const picture = "stream=codec_name,width,height,pix_fmt,color_range,color_space,color_transfer,color_primaries,avg_frame_rate,start_time";
+  assert.equal(told(long.file, picture), told(large.file, picture));
+  // Nothing of the sounds and the first encode is left.
   assert.deepEqual(fs.readdirSync(path.dirname(long.file)).sort(), ["FORMATS.md", "formats.json", "whole-cover.jpg", "whole.mp4"]);
+  // A sound that nearly fills the size is said to leave the picture too little, and not to be over the size itself.
+  const { tooSmall } = require("../skills/reframekit/scripts/lib/render");
+  const near = (asked) => tooSmall("whole.mp4", asked, 110, { heard: 64_400, lists: 7_300, alone: true }).split(". Give ")[0];
+  assert.equal(near(0.9), "whole.mp4 does not fit in 0.9 MB: its sound takes 886 KB of it at 64 kb/s, the least it gets, which leaves the picture next to nothing");
+  assert.equal(near(0.8), "whole.mp4 does not fit in 0.8 MB: its sound alone takes 886 KB at 64 kb/s, the least it gets");
+  // The sound alone is over this size at the least rate it gets, which is said before any encode, with a size that holds both.
+  const no = refused(talk, { mb: 1 });
+  const m = /^reframekit: whole\.mp4 does not fit in 1 MB: its sound alone takes 1\.\d MB at 64 kb\/s, the least it gets\. Give --mb (\d\.\d), or a part of at most (\d+):(\d\d), by --from and --to$/.exec(no.says);
+  assert.ok(m, no.says);
+  assert.deepEqual([no.left, /\d%/.test(no.said)], [[], false]);
+  for (const params of [{ mb: Number(m[1]) }, { mb: 1, from: 0, to: Number(m[2]) * 60 + Number(m[3]) }]) assert.ok(fs.statSync(made(talk, params).file).size <= params.mb * 1e6);
 });
 
 test("a clip of a second uses the size it is given", () => {
@@ -678,6 +757,20 @@ test("a clip of a second uses the size it is given", () => {
   assert.ok(size <= 0.5e6 && size > 0.3e6, `${size} bytes, ${JSON.stringify(files[0].twoPass)}`);
   // Nothing of the tries is left.
   assert.deepEqual(fs.readdirSync(path.dirname(file)).sort(), ["FORMATS.md", "formats.json", "whole-cover.jpg", "whole.mp4"]);
+});
+
+test("each encode is counted where the largest file that fits is not the last one", { skip: process.platform === "win32" }, () => {
+  // The first round comes out at under half of the size, and every one after it over it.
+  const out = outDir(`whole-${(runs += 1)}`);
+  const line = 'echo again >> "$0.count"; if [ $(wc -l < "$0.count") -eq 1 ]; then b=1500k; else b=9000k; fi; last=; for a do shift; case "$last" in -b:v|-maxrate|-bufsize) a=$b;; esac; set -- "$@" "$a"; last=$a; done';
+  const film = fixture("mild-grain", { name: "whole", make: (to) => ffmpeg(["-f", "lavfi", "-i", "testsrc2=s=1280x720:r=30:d=1,noise=all_seed=7:alls=12:allf=t+u", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "10", "-pix_fmt", "yuv420p", to]) });
+  const r = runParams({ video: film, out, mb: 0.5 }, standIn(`second-${runs}`, line));
+  assert.equal(r.status, 0, r.stderr);
+  const { files, notes } = JSON.parse(fs.readFileSync(path.join(out, "formats.json"), "utf8"));
+  const { rounds, nearer, bitrate } = files[0].twoPass;
+  assert.deepEqual([rounds, nearer, r.stderr.match(/encoding again at/g).length], [5, true, 5]);
+  assert.ok(fs.statSync(path.join(out, "whole.mp4")).size < 0.4e6);
+  assert.match(notes.join("\n"), new RegExp(`, so it was encoded again in two passes at a lower bit rate, 5 times in all to use the room there is, the largest that fits at ${(bitrate / 1e6).toFixed(2)} Mb/s\\.`));
 });
 
 test("a film of strong grain is held to its size second by second where x264 went past it", () => {

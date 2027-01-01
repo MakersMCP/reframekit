@@ -269,13 +269,15 @@ function resizedText(f) {
     // A file within 2% of the limit is encoded again too, for room.
     const over = ended(t) || (known(t) && t.firstBytes > t.limit);
     const came = ended(t) ? `was over the ${limitSize(t.limit)} ${whose(t)} ${soFar(t.overAt)}` : known(t) ? `came out at ${sizeBeside(t.firstBytes, t.limit)}, ${over ? "over" : "within 2% of"} the ${limitSize(t.limit)} ${whose(t)}` : "came out over its place's file size limit, or near it";
+    // Its picture had room beside a smaller sound.
+    if (t.passes === 0) return `${f.file} ${came}, so its sound was made smaller, ${Math.round(t.sound / 1000)} kb/s, and its picture stayed as it was.`;
     const how = `encoded again${t.passes === 1 ? "" : " in two passes"} at a lower bit rate`;
     const sound = typeof t.sound === "number" ? `, with its sound at ${Math.round(t.sound / 1000)} kb/s` : "";
     // Fewer pixels, where the bits were too few for the picture's own size.
     const fewer = t.ownSize && typeof f.width === "number" && typeof f.height === "number" ? ` Its picture was made smaller for that, ${f.width}x${f.height} in place of ${t.ownSize.width}x${t.ownSize.height}, as so few bits show one of its own size in blocks.` : "";
     // Or a place's own picture, which takes no fewer pixels, with as few bits.
     const poor = typeof t.would === "number" ? ` So few bits show a picture of ${f.width}x${f.height} in blocks, or hardly at all: look at its cover. ${typeof t.asked === "number" ? `About ${wouldText(t.would)} would do, or a shorter part.` : "A shorter part gets more of them."}` : "";
-    return `${f.file} ${came}, so it was ${t.nearer ? `${how}, ${times(t)} in all to use the room there is, the last at ${rate(t)}` : t.rounds > 1 ? `${how}, ${times(t)} in all as it ${over ? "still" : "then"} came out over, the last at ${rate(t)}` : `${how}, ${rate(t)}`}${sound}.${fewer}${poor}${missed(t, true)}`;
+    return `${f.file} ${came}, so it was ${t.nearer ? `${how}, ${times(t)} in all to use the room there is, the largest that fits at ${rate(t)}` : t.rounds > 1 ? `${how}, ${times(t)} in all as it ${over ? "still" : "then"} came out over, the last at ${rate(t)}` : `${how}, ${rate(t)}`}${sound}.${fewer}${poor}${missed(t, true)}`;
   }
   const r = f.raised;
   const came = known(r) ? `came out at ${size(r.firstBytes)}, under the ${limitSize(r.limit)} ${whose(r)} at least` : "came out under the least file size its place takes";
