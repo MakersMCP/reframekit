@@ -762,10 +762,11 @@ test("a video whose picture lasts less than a quarter of a second under its soun
   // 9.0 fail a run that wrote nothing into one of its outputs, as that one
   // is for a picture of less than a quarter of a second. An MP4 states how
   // long its picture lasts, and of a Matroska file of a muxer that does not
-  // the reading finds it.
+  // the reading finds it. Without B-frames, as ffmpeg 4.4 writes the first two
+  // frames of a picture with them 21 ms early there.
   for (const [seconds, frames, ext] of [[0.6, 7, "mp4"], [0.6, 7, "mkv"], [0.27, 8, "mp4"], [0.6, 8, "mkv"]]) {
     const file = fixture(`picture-${frames}`, { name: ext, ext, make: (out) => {
-      ffmpeg(["-f", "lavfi", "-i", `testsrc2=s=320x180:r=30:d=1,trim=end_frame=${frames}`, "-f", "lavfi", "-i", `sine=f=440:r=48000:d=${seconds}`, ...ENCODE, ...SOUND, out]);
+      ffmpeg(["-f", "lavfi", "-i", `testsrc2=s=320x180:r=30:d=1,trim=end_frame=${frames}`, "-f", "lavfi", "-i", `sine=f=440:r=48000:d=${seconds}`, ...ENCODE, "-bf", "0", ...SOUND, out]);
       if (ext === "mkv") fs.writeFileSync(out, Buffer.from(fs.readFileSync(out).toString("latin1").replaceAll("DURATION", "XXXXXXXX"), "latin1"));
     } });
     const counted = spawnSync("ffprobe", ["-v", "error", "-select_streams", "v", "-count_packets", "-show_entries", "stream=nb_read_packets", "-of", "csv=p=0", file], { encoding: "utf8" }).stdout.trim();
