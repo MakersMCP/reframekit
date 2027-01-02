@@ -16,6 +16,7 @@
   "main": "skills/reframekit/scripts/lib/reframe.js",
   "files": [
     "skills",
+    "cordis.patch.yml",
     "README.md",
     "LICENSE"
   ],
@@ -46,8 +47,24 @@
     "loudness",
     "ffmpeg",
     "agent-skills",
+    "skills",
     "claude-code",
     "codex",
-    "cursor"
-  ]
+    "cursor",
+    "pi-package",
+    "tanstack-intent",
+    "dsh-plugin",
+    "deepseek-harness"
+  ],
+  "pi": {
+    "skills": [
+      "./skills"
+    ],
+    "image": "https://raw.githubusercontent.com/MakersMCP/reframekit/main/.github/assets/formats.jpg"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  }
 }

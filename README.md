@@ -146,6 +146,18 @@ copilot plugin marketplace add MakersMCP/reframekit
 copilot plugin install reframekit@reframekit
 ```
 
+In Pi it is one package:
+
+```bash
+pi install npm:reframekit
+```
+
+In DeepSeek Harness it is a plugin of a profile, here of `web`:
+
+```bash
+dsh plugin --profile web add reframekit
+```
+
 Then ask as usual:
 
 > Make the TikTok, Reels and square versions of launch.mp4
